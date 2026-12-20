@@ -1,0 +1,15 @@
+.packages/
+dist/
+我的资料/
+资料缓存/
+本地目录/
+扩展/
+阅视听设置.txt
+*.log
+*.dll
+*.exe
+*.zip
+*.nupkg
+*.ystshare
+.env*
+__pycache__/

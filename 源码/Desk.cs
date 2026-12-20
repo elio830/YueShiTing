@@ -1,0 +1,1090 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Threading;
+using Microsoft.Win32;
+using static Journal.UI;
+
+namespace Journal
+{
+    public class Row : System.ComponentModel.INotifyPropertyChanged
+    {
+        public string Id { get; set; }
+
+        readonly Pick source;
+        bool mayTranslate;
+        string shown;
+        public event System.ComponentModel.PropertyChangedEventHandler PropertyChanged;
+        public string Title
+        {
+            get
+            {
+                if (mayTranslate)
+                {
+                    mayTranslate = false;
+                    _ = Localize();
+                }
+
+                return shown;
+            }
+        }
+
+        async System.Threading.Tasks.Task Localize()
+        {
+            var z = await ChineseTitles.Get(source, CancellationToken.None);
+            if (z != null && z != shown)
+            {
+                shown = z;
+                PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs("Title"));
+            }
+        }
+
+        public string Date { get; set; }
+        public string ExperienceTime { get; set; }
+        public bool HasExperienceTime => Data.Filled(ExperienceTime);
+        public string RecordedDate { get; set; }
+        public string RecordedLabel => HasRecordedDate ? "记录于 " + RecordedDate : "";
+        public string RecordedTime { get; set; }
+        public bool HasRecordedDate => Data.Filled(RecordedDate);
+        public bool HasTimes => HasRecordedDate || HasExperienceTime;
+        public string Mark { get; set; }
+        public string Tint { get; set; }
+        public string Ink { get; set; }
+        public string Sub { get; set; }
+        public string ShortReview { get; set; }
+        public bool HasShortReview => Data.Filled(ShortReview);
+        public string Score { get; set; }
+
+        readonly byte[] thumb;
+        Func<Task<byte[]>> loadCover;
+        ImageSource poster;
+        public ImageSource Poster
+        {
+            get
+            {
+                if (poster == null && thumb != null) poster = Pictures.Safe(thumb);
+                if (poster == null && loadCover != null)
+                {
+                    var load = loadCover;
+                    loadCover = null;
+                    _ = ShowCover(load);
+                }
+                return poster;
+            }
+        }
+
+        async Task ShowCover(Func<Task<byte[]>> load)
+        {
+            var bytes = await load();
+            if (bytes == null) return;
+            poster = Pictures.Safe(bytes);
+            if (poster != null)
+                PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Poster)));
+        }
+
+        internal void UpdateCover(byte[] bytes)
+        {
+            if (bytes == null) return;
+            poster = Pictures.Safe(bytes);
+            if (poster != null) PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Poster)));
+        }
+
+        public Row(Work w, bool online = false, Func<Task<byte[]>> loadCover = null)
+        {
+            Id = w.Id;
+            thumb = w.External?.Thumbnail;
+            this.loadCover = loadCover;
+            source = ChineseTitles.For(w);
+            shown = ChineseTitles.Caption(source);
+            mayTranslate = online && ChineseTitles.Known(source) == null;
+            Date = Experience.TimeLabel(w.Date);
+            ExperienceTime = Data.Filled(w.Date) ? "体验于 " + w.Date : "";
+            RecordedDate = Experience.RecordedDay(w.RecordedAt ?? w.RecordedOn);
+            RecordedTime = Data.Filled(w.RecordedAt ?? w.RecordedOn) ? "记录于 " + Experience.When(w.RecordedAt ?? w.RecordedOn) : "";
+            Mark = UI.Mark(w.Kind);
+            Tint = UI.ColorFor(UI.Tint(w.Kind));
+            Ink = UI.ColorFor(UI.Accent(w.Kind));
+            Score = Data.ScoreText(w.Score);
+            Sub = string.Join(" · ", new[] { WorkTypes.Of(w) ?? w.Kind, w.Creator }.Where(Data.Filled));
+            ShortReview = w.Impression;
+        }
+    }
+
+    partial class Desk : Window
+    {
+        Library lib;
+        readonly string path;
+        internal string LibraryPath => path;
+        string kind = null, term = "", openId = null;
+        string typeFilter = WorkTypes.All;
+        int order = 0;
+        readonly Grid frame = Columns("186", "*");
+        readonly ContentControl rail = new ContentControl(), page = new ContentControl();
+        readonly TextBlock noticeText = T("", 14, "#FFFFFF", true);
+        readonly Border notice;
+        readonly DispatcherTimer noticeTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        TextBox finder;
+        ListBox list;
+        TextBlock resultText;
+        FrameworkElement blank;
+        Lens details;
+        readonly bool online;
+        readonly CancellationTokenSource coverStop = new CancellationTokenSource();
+        readonly SemaphoreSlim coverSlots = new SemaphoreSlim(3);
+        readonly Dictionary<string,Task<byte[]>> coverRequests = new Dictionary<string,Task<byte[]>>();
+        readonly Dictionary<string,DateTime> coverMisses = new Dictionary<string,DateTime>();
+        readonly DispatcherTimer coverSave = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        public Desk(string path, Library l, bool online = true)
+        {
+            this.path = path;
+            this.online = online;
+            coverSave.Tick += (o,e) => FlushCovers();
+            Closing += (o,e)=>{ if(!MayLeaveRecord())e.Cancel=true; };
+            Loaded += (o, e) => { QueueDirectoryRepairs(); StartChartQueue(); StartScheduledBackup(); };
+            Closed += (o, e) =>
+            {
+                scheduledBackupTimer.Stop();
+                coverStop.Cancel();
+                FlushCovers();
+                coverSave.Stop();
+                noticeTimer.Stop();
+                details?.Stop();
+                StopNine();
+                StopDiscovery();
+            };
+            lib = l;
+            Catalog.IndexLibrary(lib.Works);
+            LoadAppearance();
+            Title = "阅视听 · 1.29.0-preview.10";
+            Width = Math.Min(1110, SystemParameters.WorkArea.Width);
+            Height = Math.Min(770, SystemParameters.WorkArea.Height);
+            MinWidth = 765;
+            MinHeight = 500;
+            WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            Content = frame;
+            At(frame, rail, 0);
+            At(frame, new Border { Child = backdrop, ClipToBounds = true, IsHitTestVisible = false }, 1);
+            At(frame, page, 1);
+            var mark = T("✓", 17, "#C0E9D0", true);
+            var message = new DockPanel();
+            message.Children.Add(Gap(mark, 0, 0, 10));
+            message.Children.Add(noticeText);
+            notice = Card(message, "#24483E", 12, "#507A68");
+            notice.Margin = new Thickness(16, 0, 16, 16);
+            notice.MaxWidth = 490;
+            notice.HorizontalAlignment = HorizontalAlignment.Center;
+            notice.VerticalAlignment = VerticalAlignment.Bottom;
+            notice.IsHitTestVisible = false;
+            notice.Visibility = Visibility.Collapsed;
+            AutomationProperties.SetLiveSetting(noticeText, AutomationLiveSetting.Polite);
+            noticeTimer.Tick += (o, e) => { noticeTimer.Stop(); notice.Visibility = Visibility.Collapsed; };
+            At(frame, notice, 1);
+            ShowHome();
+            PreviewKeyDown += (o, e) =>
+            {
+                if (Keyboard.Modifiers != ModifierKeys.Control)
+                    return;
+                if(EditingRecord && (e.Key==Key.N || e.Key==Key.F))
+                {
+                    e.Handled=true;
+                    Notify("请先保存或取消当前记录。");
+                    return;
+                }
+                if (e.Key == Key.N)
+                {
+                    e.Handled = true;
+                    Add();
+                }
+                else if (e.Key == Key.F)
+                {
+                    e.Handled = true;
+                    if (openId != null || discovering || appearancePage)
+                        ShowHome();
+                    var search = nineSearch ?? finder;
+                    search.Focus();
+                    search.SelectAll();
+                }
+            };
+        }
+
+        void Notify(string text)
+        {
+            noticeTimer.Stop();
+            noticeText.Text = text;
+            notice.Visibility = Visibility.Visible;
+            noticeTimer.Start();
+            if (AutomationPeer.ListenerExists(AutomationEvents.LiveRegionChanged))
+                UIElementAutomationPeer.CreatePeerForElement(noticeText)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        }
+
+        static Grid Logo()
+        {
+            var g = Columns("42", "*");
+            var bitmap = new System.Windows.Media.Imaging.BitmapImage();
+            using (var stream = typeof(Desk).Assembly.GetManifestResourceStream("AppLogo"))
+            {
+                bitmap.BeginInit();
+                bitmap.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+                bitmap.DecodePixelWidth = 144;
+                bitmap.StreamSource = stream;
+                bitmap.EndInit();
+            }
+            bitmap.Freeze();
+            At(g, new Image { Source = bitmap, Width = 36, Height = 36, Stretch = Stretch.Uniform,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Clip = new RectangleGeometry(new Rect(0, 0, 36, 36), 8, 8),
+                ToolTip = "阅视听 · 晃膀子的loafer" }, 0);
+            At(g, T("阅视听", 24, "#FFF9EB", true), 1);
+            return g;
+        }
+
+        void Sidebar()
+        {
+            var box = new DockPanel
+            {
+                Background = B("#213F35"),
+                LastChildFill = true
+            };
+            rail.Content = box;
+            var bottom = V();
+            bottom.Margin = new Thickness(15, 0, 15, 18);
+            DockPanel.SetDock(bottom, Dock.Bottom);
+            box.Children.Add(bottom);
+            var backups = NavButton("backup", "备份与恢复", "", false, () => BackupMenu());
+            bottom.Children.Add(Gap(NavButton("appearance", "外观设置", "", appearancePage, ShowAppearance), 0, 0, 0, 5));
+            bottom.Children.Add(backups);
+            bottom.Children.Add(NavButton("appearance", "资料来源与关于", "", false, ()=>OptionsWindow().ShowDialog()));
+            bottom.Children.Add(NavButton("search", "检查更新", "", false, ()=>CheckRelease()));
+            bottom.Children.Add(Gap(new Border { Height = 1, Background = B("#466052") }, 5, 11, 5, 12));
+            bottom.Children.Add(Gap(T("手记保存在本机", 12, "#C6D6C9"), 8));
+            var col = V();
+            col.Margin = new Thickness(13, 26, 13, 0);
+            box.Children.Add(Scroll(col));
+            col.Children.Add(Gap(Logo(), 7, 0, 0, 35));
+            col.Children.Add(Gap(T("我的记录", 12, "#BDD1C3"), 9, 0, 0, 10));
+            foreach (var k in new string[]
+            {
+                null,
+                "书籍",
+                "影视",
+                "音乐"
+            }
+
+            )
+            {
+                var current = k;
+                var count = lib.Works.Count(w => k == null || w.Kind == k);
+                col.Children.Add(Gap(NavButton(k ?? "all", k ?? "全部作品", count.ToString(), !appearancePage && !discovering && ninePage == null && kind == k, () =>
+                {
+                    kind = current;
+                    typeFilter = WorkTypes.All;
+                    term = "";
+                    ShowHome();
+                }), 0, 0, 0, 5));
+            }
+
+            col.Children.Add(Gap(NavButton("search", "发现", "", discovering, () => Discovery()), 0, 9));
+            col.Children.Add(Gap(NavButton("nine", "构成我的九部", "", ninePage != null, ShowNine), 0, 5));
+            col.Children.Add(Gap(NavButton("backup", "接收分享", "", false, ReceiveShareMenu), 0, 5));
+        }
+
+        Button NavButton(string icon, string label, string num, bool active, Action click)
+        {
+            var b = Btn(label, () => {
+                if(EditingRecord && icon=="backup"){Notify("请先保存或取消当前记录。");return;}
+                if(MayLeaveRecord())click();
+            });
+            b.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            b.Padding = new Thickness(11, 10, 10, 10);
+            b.Background = B(active ? "#375D50" : "#213F35");
+            var c = active ? "#FFF9E9" : "#DBE3D2";
+            var g = Columns("29", "*", "Auto");
+            At(g, Icon(icon, c, 17), 0);
+            At(g, T(label, 14, c, active), 1);
+            if (Data.Filled(num))
+                At(g, new Border { Background = B(active ? "#DBEBDC" : "#304F44"), CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(6, 1, 6, 1), Child = T(num, 12, active ? "#24483A" : "#D5E2D8", true) }, 2);
+            b.Content = g;
+            return b;
+        }
+
+        static DockPanel BasePage()
+        {
+            return new DockPanel
+            {
+                Margin = new Thickness(30, 23, 30, 20)
+            };
+        }
+
+        internal static void DockTop(DockPanel d, FrameworkElement e)
+        {
+            DockPanel.SetDock(e, Dock.Top);
+            d.Children.Add(e);
+        }
+
+        string Heading()
+        {
+            return kind == null ? "我的作品库" : kind == "书籍" ? "我的书架" : kind == "影视" ? "我的片单" : "我的乐库";
+        }
+
+        string IndexTitle()
+        {
+            return kind == null ? "全部记录" : kind == "书籍" ? "阅读记录" : kind == "影视" ? "观影记录" : "聆听记录";
+        }
+
+        void Add()
+        {
+            Capture.Open(this, ninePage == null ? kind : NineWorks.Kind(nineTheme), SaveWork, online);
+        }
+
+        internal void ShowHome()
+        {
+            appearancePage = false;
+            StopNine();
+            StopDiscovery();
+            details?.Stop();
+            details = null;
+            openId = null;
+            Sidebar();
+            var p = BasePage();
+            page.Content = p;
+            var entries = lib.Works.Where(w => kind == null || w.Kind == kind).ToList();
+            var stats = entries.Count == 0 ? "保存你的第一条体验记录" :
+                "已记录 " + entries.Count + " 部作品   ·   已评分 " + entries.Count(w => w.Score.HasValue) + " 部";
+            var add = Btn("＋  记一部作品", Add, true);
+            add.HorizontalAlignment = HorizontalAlignment.Left;
+            add.Background = B("#F4DFAB"); add.Foreground = B("#253D32");
+            var words = V(T(Heading(), 32, "#FFFFFF", true), Gap(T(stats, 13, "#E0E9DA"), 0, 4, 0, 11), add);
+            var hero = Card(words, Green, 19, null);
+            hero.Background = Assets.Has("LibraryCover") ? (Brush)UI.LibraryArt.Value : new LinearGradientBrush(Color.FromRgb(25,64,55),Color.FromRgb(59,103,83),12);
+            DockTop(p, Gap(hero, 0, 0, 0, 18));
+            finder = Name(Box(term), "搜索标题、创作者、感想");
+            finder.Padding = new Thickness(31, 5, 9, 5);
+            var search = new Grid();
+            search.Children.Add(finder);
+            var sg = Icon("search", Muted, 14);
+            sg.HorizontalAlignment = HorizontalAlignment.Left;
+            sg.IsHitTestVisible = false;
+            search.Children.Add(Gap(sg, 10));
+            var hint = Gap(T("搜索标题、创作者、感想…", 12, Muted), 34);
+            finder.ToolTip="Ctrl+F 搜索，Esc 清空关键词";
+            hint.IsHitTestVisible = false;
+            hint.Visibility = term.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            search.Children.Add(hint);
+            var sort = Name(Combo(new[] { "按记录时间", "按我的评分", "按作品名称" }), "排序");
+            sort.SelectedIndex = order;
+            sort.MinWidth = 112;
+            var types = new[]{WorkTypes.All}.Concat(WorkTypes.Options(kind))
+                .Concat(lib.Works.Where(w=>kind==null || w.Kind==kind).Select(WorkTypes.Of).Where(Data.Filled))
+                .Concat(new[]{WorkTypes.Unknown}).Distinct().ToArray();
+            if (!types.Contains(typeFilter)) typeFilter=WorkTypes.All;
+            var typeBox = Name(Combo(types,typeFilter),"筛选细分类");
+            DockTop(p, Gap(Ends(search, H(Gap(typeBox,8), Gap(sort, 8))), 0, 0, 0, 16));
+            resultText = T("", 12, Muted);
+            DockTop(p, Gap(Ends(T(IndexTitle(), 18, Ink, true), resultText), 0, 0, 0, 9));
+            var body = new Grid();
+            p.Children.Add(body);
+            list = new ListBox
+            {
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(0),
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                ItemTemplate = (DataTemplate)Application.Current.FindResource("EntryRow")
+            };
+            var itemStyle = new Style(typeof(ListBoxItem));
+            itemStyle.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(0)));
+            itemStyle.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch));
+            itemStyle.Setters.Add(new Setter(Control.TemplateProperty, new ControlTemplate(typeof(ListBoxItem)) { VisualTree = new FrameworkElementFactory(typeof(ContentPresenter)) }));
+            list.ItemContainerStyle = itemStyle;
+            ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
+            list.AddHandler(Button.ClickEvent, new RoutedEventHandler((o, e) =>
+            {
+                var b = e.OriginalSource as Button;
+                if (b != null && b.Tag is string)
+                    ShowDetail((string)b.Tag);
+            }));
+            body.Children.Add(list);
+            blank = new ContentControl
+            {
+                VerticalContentAlignment = VerticalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch
+            };
+            body.Children.Add(blank);
+            finder.PreviewKeyDown += (o,e) =>
+            {
+                if(e.Key==Key.Escape && finder.Text.Length>0){e.Handled=true;finder.Clear();}
+            };
+            finder.TextChanged += (o, e) =>
+            {
+                term = finder.Text;
+                hint.Visibility = term.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+                RefreshRows();
+            };
+            sort.SelectionChanged += (o, e) =>
+            {
+                order = sort.SelectedIndex;
+                RefreshRows();
+            };
+            typeBox.SelectionChanged += (o,e) => { typeFilter=Val(typeBox); RefreshRows(); };
+            RefreshRows();
+        }
+
+        void RefreshRows()
+        {
+            var rows = Data.Query(lib, kind, term, order,typeFilter).Select(w => new Row(w, online,
+                online && w.External?.Item != null ? () => LibraryCover(w) : (Func<Task<byte[]>>)null)).ToList();
+            list.ItemsSource = rows;
+            resultText.Text = rows.Count + " 部作品";
+            blank.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            list.Visibility = rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (rows.Count != 0)
+                return;
+            bool filtering = Data.Filled(term);
+            if (typeFilter!=WorkTypes.All)
+            {
+                ((ContentControl)blank).Content=Card(V(T("当前细分类没有匹配的记录",17,Ink,true),Gap(Small("查看全部细分类",()=>{typeFilter=WorkTypes.All;ShowHome();}),0,9)));
+                return;
+            }
+            var title = filtering ? "没有找到相关记录" : kind == null ? "从一部作品开始" : kind == "书籍" ? "这里还没有读书记录" : kind == "影视" ? "这里还没有观影记录" : "这里还没有聆听记录";
+            var text = filtering ? "库里还没有这条记录，可直接用当前关键词联网找作品。" : "记下读过、看过、听过的作品。评分、短评与感想都可以慢慢补。";
+            var go = Small(filtering ? "联网找作品并记录  ›" : "＋  写下第一条", () =>
+            {
+                if (filtering)
+                    Capture.Open(this, kind, SaveWork, online, term);
+                else
+                    Add();
+            });
+            go.HorizontalAlignment = HorizontalAlignment.Left;
+            var v = V(Gap(T(title, 19, Ink, true), 0, 1, 0, 5), T(text, 13, Muted), Gap(go, 0, 13, 0, 0));
+            var card = Card(v, White, 19);
+            card.VerticalAlignment = VerticalAlignment.Top;
+            ((ContentControl)blank).Content = Scroll(card);
+        }
+
+        void SaveLibrary(Library next, bool backup = true)
+        {
+            Data.Write(path, next, backup || !File.Exists(path + ".bak"), compact: true);
+            lib = next;
+            Catalog.IndexLibrary(lib.Works);
+            coverSave.Stop();
+        }
+
+        void FlushCovers()
+        {
+            if (!coverSave.IsEnabled) return;
+            try { SaveLibrary(lib, false); }
+            catch (Exception ex)
+            {
+                coverSave.Stop();
+                Notify("封面已显示，保存到作品库失败：" + ex.Message);
+            }
+        }
+
+        Task<byte[]> FetchCover(Pick pick, MatchItem item) => FetchCover(pick, item, coverStop.Token);
+
+        async Task<byte[]> FetchCover(Pick pick, MatchItem item, CancellationToken token)
+        {
+            await coverSlots.WaitAsync(token);
+            try
+            {
+                return await Task.Run(() => Catalog.FindCover(pick, item, token), token);
+            }
+            finally { coverSlots.Release(); }
+        }
+
+        async Task<byte[]> LibraryCover(Work work)
+        {
+            int generation=libraryGeneration;
+            var item = work.External.Item;
+            var key = item.Key;
+            if (work.External.Thumbnail != null && Pictures.Safe(work.External.Thumbnail) != null)
+                return work.External.Thumbnail;
+            if (coverMisses.TryGetValue(key, out var until) && until > DateTime.UtcNow) return null;
+            if (!coverRequests.TryGetValue(key, out var request))
+                coverRequests[key] = request = FetchCover(Pick.From(work), item);
+            try
+            {
+                var bytes = await request;
+                if (generation!=libraryGeneration || coverStop.IsCancellationRequested) return null;
+                if (bytes == null)
+                {
+                    coverMisses[key] = DateTime.UtcNow.AddMinutes(2);
+                    return null;
+                }
+                var live = lib.Works.FirstOrDefault(w => w.Id == work.Id);
+                if (live?.External?.Item?.Key != key) return null;
+                if (live.External.Thumbnail == null || Pictures.Safe(live.External.Thumbnail) == null)
+                {
+                    live.External.Thumbnail = bytes;
+                    coverSave.Start();
+                }
+                return live.External.Thumbnail;
+            }
+            catch (OperationCanceledException) when (coverStop.IsCancellationRequested) { return null; }
+            catch
+            {
+                if(generation==libraryGeneration)coverMisses[key] = DateTime.UtcNow.AddMinutes(2);
+                return null;
+            }
+            finally { if (coverRequests.TryGetValue(key, out var active) && active == request) coverRequests.Remove(key); }
+        }
+
+        internal void SaveWork(Work v) => SaveWork(v, true);
+
+        void SaveWork(Work v, bool openDetail, Snapshot selected = null)
+        {
+            if (!lib.Works.Any(w=>w.Id==v.Id) && v.RecordedAt==null && v.RecordedOn==null) v.RecordedAt=Experience.Now;
+            v = JournalMedia.Commit(path, v);
+            var next = lib.Next();
+            int i = next.Works.FindIndex(w => w.Id == v.Id);
+            if (i >= 0)
+            {
+                var live = next.Works[i];
+                bool changed = v.Title != live.Title || v.Kind != live.Kind ||
+                    (v.Creator ?? "") != (live.Creator ?? "") || WorkTypes.DifferentMedium(live,v);
+                if (!changed && !WorkTypes.IsMusical(v))
+                {
+                    v.External = live.External;
+                    v.Discovered = live.Discovered;
+                    v.ChartLookupQueued = live.ChartLookupQueued;
+                }
+                else
+                {
+                    v.ChartLookupQueued = false;
+                    if(changed)
+                    {
+                        v.External=null; v.Discovered=null; v.ChartOrigin=null;
+                    }
+                }
+            }
+            if (selected != null) ApplyPreview(v, selected);
+            if(online && v.External?.Pending==true && HasPublicSource(v))v.ChartLookupQueued=true;
+            var picked = Pick.From(v);
+            next.Wishes.RemoveAll(p => SameChartRecord(p, picked, v.External?.ReferenceEdition==true));
+            if (i < 0)
+                next.Works.Add(v);
+            else
+                next.Works[i] = v;
+            SaveLibrary(next);
+            if (kind != null)
+                kind = v.Kind;
+            if (openDetail) ShowDetail(v.Id);
+            if(v.ChartLookupQueued)StartChartQueue();
+            Notify("《" + v.Title + "》" + (i < 0 ? "已加入作品库" : "的修改已保存"));
+        }
+
+        void Change(Work w, Action<Work> edit)
+        {
+            var copy = Data.Copy(w);
+            edit(copy);
+            SaveWork(copy);
+        }
+
+        void Delete(Work w)
+        {
+            if (!Confirm(this, "删除《" + w.Title + "》及其手记、平台评分和精选评论？原附件保留在资料夹，便于从上一版备份恢复。"))
+                return;
+            try
+            {
+                var next = lib.Next();
+                next.Works.RemoveAll(x => x.Id == w.Id);
+                foreach (var ids in next.NineBoards.Values) ids.RemoveAll(id => string.Equals(id, w.Id, StringComparison.OrdinalIgnoreCase));
+                next.NineCovers.Remove(w.Id);
+                SaveLibrary(next);
+                ShowHome();
+                Notify("已删除《" + w.Title + "》");
+            }
+            catch (Exception ex)
+            {
+                Warn(this, ex);
+            }
+        }
+
+        static UIElement Section(string badge, string name, Button action = null)
+        {
+            var title = H(Gap(Eyebrow(badge, Rust), 0, 0, 9, 0), T(name, 18, Ink, true));
+            return Gap(action == null ? (FrameworkElement)title : Ends(title, action), 0, 17, 0, 9);
+        }
+
+        internal void ShowDetail(string id)
+        {
+            appearancePage = false;
+            StopNine();
+            StopDiscovery();
+            var w = lib.Works.First(v => v.Id == id);
+            details?.Stop();
+            details = null;
+            openId = id;
+            Sidebar();
+            var root = BasePage();
+            page.Content = root;
+            root.PreviewKeyDown += (o,e) =>
+            {
+                if (Keyboard.Modifiers==ModifierKeys.Alt && (e.Key==Key.System ? e.SystemKey : e.Key)==Key.Left)
+                { e.Handled=true; ShowHome(); }
+            };
+            var back = Small("‹  返回作品库", ShowHome);
+            back.HorizontalAlignment = HorizontalAlignment.Left;
+            DockTop(root, Gap(back, 0, 0, 0, 10));
+            var v = V();
+            root.Children.Add(Scroll(Gap(v, 0, 0, 6, 0)));
+            var meta = string.Join("   ·   ", new[] { w.Kind, WorkTypes.Of(w) ?? WorkTypes.Unknown, w.Creator }.Where(Data.Filled));
+            var stamp = V(T("我的评分 / 10", 12, "#EBF2E6"), Gap(T(Data.ScoreText(w.Score), w.Score.HasValue ? 30 : 16, "#FFEDBD", true), 0, 2));
+            var scoreCard = Card(stamp, Green, 12, null);
+            scoreCard.MinWidth = 88;
+            scoreCard.VerticalAlignment = VerticalAlignment.Top;
+            var title = V(T(meta, 13, Accent(w.Kind), true), Gap(ChineseTitles.Label(ChineseTitles.For(w), online, 29, Ink), 0, 5, 0, 5));
+            if (Data.Filled(w.Date)) title.Children.Add(T("体验时间：" + w.Date, 12, Muted));
+            if (Data.Filled(w.RecordedAt ?? w.RecordedOn)) title.Children.Add(T("记录于  " + Experience.When(w.RecordedAt ?? w.RecordedOn), 12, Muted));
+            var actions = Wrap(Btn("编辑作品", () => Forms.WorkEdit(this, lib.Works.First(v => v.Id == id), false, SaveWork), true), Small("分享给朋友", () => Sharing.Open(this, w, details?.Current, online)), Small("删除作品", () => Delete(w)));
+            actions.Children.Add(Gap(Small("查看封面", () => {
+                var snap = details?.Current ?? w.External;
+                Pictures.ShowCover(this, Pick.From(w), snap?.Item, snap?.Thumbnail, online);
+            }), 8));
+            if (Data.Filled(w.Creator))
+                actions.Children.Add(Gap(Small("探索创作者", () => DiscoveryCreator(w.Kind, w.Creator.Split('、')[0])), 8));
+            if (w.ChartOrigin != null)
+                actions.Children.Add(Gap(Small(w.ChartOrigin.Label + " ↗", () => Browse(this, w.ChartOrigin.Url)), 8));
+            var cover = V(Ends(Gap(title, 0, 0, 12, 0), scoreCard), Gap(actions, 0, 15, 0, 0));
+            v.Children.Add(Card(cover, Tint(w.Kind), 17, null));
+            var personalTitle = T("我的手记", 20, Ink, true);
+            var personal = V();
+            if (Data.Filled(w.Impression))
+            {
+                personal.Children.Add(T("一句话短评", 11, Rust, true));
+                personal.Children.Add(Gap(T(w.Impression, 17, Ink, true), 0, 4, 0, Data.Filled(w.Notes) ? 13 : 0));
+            }
+
+            if (Data.Filled(w.Notes))
+            {
+                personal.Children.Add(T(JournalMedia.Reflection(w.Kind), 11, Muted, true));
+                personal.Children.Add(Gap(T(w.Notes, 14), 0, 4));
+            }
+
+            if (w.Attachments?.Count > 0)
+                personal.Children.Add(JournalMedia.Display(this, path, w.Attachments));
+            if (personal.Children.Count == 0)
+                personal.Children.Add(T("还没有写下感想。点「编辑作品」，记住此刻最想留下的一句。", 13, Muted));
+            var noteCard = Card(V(Gap(Ends(personalTitle, Small("写下感想", () => Forms.LogExperience(this, Data.Copy(lib.Works.First(z => z.Id == id)), SaveWork))), 0, 0, 0, 10), personal), "#F5EEDF", 15, "#E3DAC6");
+            actions.Children.Add(Gap(Small("再记一次",()=>Forms.LogExperience(this,Experience.Again(lib.Works.First(z=>z.Id==id)),SaveWork)),8));
+            if(w.Experiences?.Count>0)
+            {
+                personal.Children.Add(Gap(T("以前的记录 · "+w.Experiences.Count+" 次",16,Ink,true),0,18));
+                for(int i=w.Experiences.Count-1;i>=0;i--)
+                {
+                    int entryIndex=i;var entry=w.Experiences[i];
+                    var body=V(T("体验时间："+Experience.TimeLabel(entry.Date)+" · 记录于 "+Experience.When(entry.RecordedAt ?? entry.RecordedOn),12,Muted),T("我的评分 · "+Data.ScoreText(entry.Score),13,Rust,true));
+                    if(Data.Filled(entry.Impression))body.Children.Add(T(entry.Impression,16,Ink,true));
+                    if(Data.Filled(entry.Notes))body.Children.Add(Gap(T(entry.Notes,14),0,7));
+                    body.Children.Add(JournalMedia.Display(this,path,entry.Attachments));
+                    body.Children.Add(Small("编辑这次记录",()=>Experience.Edit(this,lib.Works.First(z=>z.Id==id),entryIndex,SaveWork)));
+                    personal.Children.Add(Gap(Card(body,White,12),0,10));
+                }
+            }
+            bool stage = WorkTypes.IsMusical(w);
+            var generation=libraryGeneration;
+            if (!stage) details = new Lens(this, online, snap =>
+            {
+                if (generation!=libraryGeneration || openId != id || coverStop.IsCancellationRequested)
+                    return;
+                var live = lib.Works.FirstOrDefault(z => z.Id == id);
+                if (live == null || live.Title != w.Title || live.Kind != w.Kind || live.Creator!=w.Creator || WorkTypes.DifferentMedium(live,w))
+                    return;
+                var updated = Data.Copy(live);
+                if (snap.Thumbnail == null && live.External?.Item?.Key == snap.Item.Key) snap.Thumbnail = live.External.Thumbnail;
+                updated.External = snap;
+                updated.ChartLookupQueued = snap.Pending;
+                if (updated.Discovered != null && !updated.Discovered.Same(Pick.From(snap.Item)) &&
+                    !(live.External?.ReferenceEdition == true && live.External.Item.Key == snap.Item.Key))
+                    updated.Discovered = null;
+                if(updated.Discovered!=null && Catalog.DoubanBook(snap.Item))
+                {
+                    updated.Discovered.Item=Data.Copy(snap.Item);
+                    if(Catalog.DbPage(snap.Item,updated.Discovered.Url)!=null)updated.Discovered.Url=snap.Item.Douban;
+                }
+                var next = lib.Next();
+                next.Works[next.Works.FindIndex(z => z.Id == id)] = updated;
+                SaveLibrary(next, false);
+                w.External = snap;
+            });
+            var spread = new Grid();
+            spread.ColumnDefinitions.Add(new ColumnDefinition());
+            spread.ColumnDefinitions.Add(new ColumnDefinition());
+            spread.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            spread.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var press = Card(stage ? V(T("舞台音乐剧", 18, Ink, true), Gap(T("可在手记写下剧团、场次、卡司和观看方式。暂不自动套用同名电影或原声专辑的评分。", 13, Muted), 0, 7)) : (UIElement)details, White, 16);
+            press.VerticalAlignment = VerticalAlignment.Top;
+            noteCard.VerticalAlignment = VerticalAlignment.Top;
+            spread.Children.Add(noteCard);
+            spread.Children.Add(press);
+            Action arrange = () =>
+            {
+                bool wide = spread.ActualWidth >= 880;
+                spread.ColumnDefinitions[0].Width = new GridLength(wide ? 1.45 : 1, GridUnitType.Star);
+                spread.ColumnDefinitions[1].Width = wide ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+                Grid.SetColumn(press, wide ? 1 : 0);
+                Grid.SetRow(press, wide ? 0 : 1);
+                press.Margin = wide ? new Thickness(12, 0, 0, 0) : new Thickness(0, 12, 0, 0);
+            };
+            spread.SizeChanged += (o, e) => arrange();
+            arrange();
+            v.Children.Add(Gap(spread, 0, 13));
+            var external = w.External ?? (w.Discovered == null ? null : EmbeddedChartSnapshot(w.Discovered));
+            if(details!=null){details.MediumFilter=WorkTypes.Of(w);details.SavedRatings=w.Ratings;}
+            details?.Bind(w.Title, w.Kind, w.Creator, external,
+                !HasPublicSource(w) ? (Func<Task<Snapshot>>)null : () => RefreshChartWork(id),
+                online && NeedsChartLookup(w) && (w.ChartLookupQueued || external?.Pending == true ||
+                    w.Discovered != null && external?.ChartChecked != true || external?.SourcesVersion < Catalog.PublicSourcesVersion));
+            v.Children.Add(Gap(Wrap(Small("添加平台评分",()=>Forms.RateEdit(this,w,null,x=>Change(w,z=>z.Ratings.Add(x)))),
+                Small("收藏一则评论",()=>Forms.ClipEdit(this,null,x=>Change(w,z=>z.Clips.Add(x)))),
+                T("请核对版本和出处，仅保存有权使用的内容。",12,Muted)),0,12));
+            if (w.Ratings.Count > 0)
+                v.Children.Add(Section("+", "我收藏的平台评分"));
+            for (int i = 0; i < w.Ratings.Count; i++)
+            {
+                int index = i;
+                var r = w.Ratings[i];
+                var left = V(T(r.Site, 15, Ink, true), Gap(T("记录于  " + r.Date, 12, Muted), 0, 3));
+                var score = T(Data.F(r.Value) + " / " + Data.F(r.Scale), 18, Rust, true);
+                var tools = SourceTools(r.Url, () => Forms.RateEdit(this, w, r, x => Change(w, z => z.Ratings[index] = x)), () => RemoveSource(w, z => z.Ratings.RemoveAt(index)));
+                v.Children.Add(Gap(Card(V(Ends(left, score), Gap(tools, 0, 8)), White, 13), 0, 0, 0, 6));
+            }
+
+            if (w.Clips.Count > 0)
+                v.Children.Add(Section("+", "我收藏的评论"));
+            for (int i = 0; i < w.Clips.Count; i++)
+            {
+                int index = i;
+                var c = w.Clips[i];
+                var s = V(T(c.Kind + "  /  " + c.Site + "  ·  " + (Data.Filled(c.Author) ? c.Author : "作者未记"), 12, Rust, true));
+                if (Data.Filled(c.Title))
+                    s.Children.Add(Gap(T(c.Title, 16, Ink, true), 0, 5));
+                s.Children.Add(Gap(T(c.Text, 14), 0, 6, 0, 10));
+                s.Children.Add(SourceTools(c.Url, () => Forms.ClipEdit(this, c, x => Change(w, z => z.Clips[index] = x)), () => RemoveSource(w, z => z.Clips.RemoveAt(index))));
+                v.Children.Add(Gap(Card(s), 0, 0, 0, 7));
+            }
+        }
+
+        void RemoveSource(Work w, Action<Work> change)
+        {
+            if (!Confirm(this, "移除这条来源记录？作品和我的手记不会受影响。"))
+                return;
+            try
+            {
+                Change(w, change);
+            }
+            catch (Exception ex)
+            {
+                Warn(this, ex);
+            }
+        }
+
+        FrameworkElement SourceTools(string url, Action edit, Action remove)
+        {
+            var link = Small("查看原文 ↗", () => Browse(this, url));
+            link.ToolTip = url;
+            return H(link, Gap(Small("编辑", edit), 7), Gap(Small("移除", remove), 7));
+        }
+
+        internal void ReceiveShareArgument(string argument)
+        {
+            try
+            {
+                if(EditingRecord || OwnedWindows.OfType<Window>().Any(w=>w.IsVisible))
+                { Notify("请先完成当前操作，再从「接收分享」打开文件。"); return; }
+                var payload = SharePackage.ReadArgument(argument);
+                if (!PreviewReceivedShare(payload))
+                    return;
+                var next = lib.Next();
+                var result = SharePackage.Merge(next, payload);
+                if (result.Added > 0)
+                    SaveLibrary(next);
+                if (payload.Type == "work" && result.Opened != null)
+                    ShowDetail(result.Opened.Id);
+                else
+                    ShowHome();
+                Notify("分享导入完成 · 新增 " + result.Added + " 条，跳过 " + result.Skipped + " 条已有手记");
+            }
+            catch (Exception e)
+            {
+                Warn(this, e);
+            }
+        }
+
+        bool PreviewReceivedShare(SharePayload payload)
+        {
+            var one = payload.Type == "work" ? payload.Works[0] : null;
+            var d = new Window { Title = "朋友分享 · 阅视听", Owner = this, Style = Style, ShowInTaskbar = false,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner, Width = Math.Min(570,SystemParameters.WorkArea.Width), Height = Math.Min(610,SystemParameters.WorkArea.Height-20) };
+            var box = new DockPanel { Margin = new Thickness(20) };
+            d.Content = box;
+            DockTop(box, Gap(V(T("来自朋友的分享", 24, Ink, true),
+                Gap(T("只查看不会改变你的作品库。导入时不覆盖已有手记。", 13, Muted), 0, 6)), 0, 0, 0, 12));
+            var close = Btn("关闭（不导入）", () => d.Close());
+            close.IsCancel = true;
+            var actions = Gap(Wrap(Btn(one != null ? "导入我的作品库" : "导入这批记录", () => d.DialogResult = true, true), close), 0, 12);
+            DockPanel.SetDock(actions, Dock.Bottom);
+            box.Children.Add(actions);
+            if(one!=null) box.Children.Add(Scroll(SharedNote.Build(one, one.External, true, true, true).CardView()));
+            else
+            {
+                var view=new ContentControl();
+                var choices=Name(new ComboBox{ItemsSource=payload.Works.Select((w,i)=>(i+1)+" · "+w.Kind+" · "+w.Title+
+                    (Data.Filled(w.Creator)?" / "+w.Creator:"")).ToArray(),MaxDropDownHeight=260},"选择分享中的作品");
+                choices.SelectionChanged+=(s,e)=>{
+                    if(choices.SelectedIndex<0)return;
+                    var work=payload.Works[choices.SelectedIndex];
+                    view.Content=Scroll(SharedNote.Build(work,work.External,true,true,true).CardView());
+                };
+                DockTop(box,Gap(V(T("共 "+payload.Works.Count+" 条，可逐条查看。导入时会加入整批记录。",13,Muted),choices),0,0,0,8));
+                box.Children.Add(view);
+                choices.SelectedIndex=0;
+            }
+            return d.ShowDialog() == true;
+        }
+
+        void ReceiveShareMenu()
+        {
+            var d = new Window { Title = "接收分享 · 阅视听", Owner = this, Style = Style, ShowInTaskbar = false,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner, Width = 488, SizeToContent = SizeToContent.Height };
+            var open = Btn("选择 .ystshare 文件…", () =>
+            {
+                var file = new OpenFileDialog { Filter = "阅视听分享包 (*.ystshare)|*.ystshare" };
+                if (file.ShowDialog(d) != true) return;
+                d.Close();
+                ReceiveShareArgument(file.FileName);
+            }, true);
+            var paste = Small("打开旧版链接（从剪贴板）", () =>
+            {
+                try
+                {
+                    var text = Clipboard.GetText().Trim();
+                    Data.Check(SharePackage.IsLink(text), "请先复制朋友发来的整条旧版 yst://share/ 链接。");
+                    d.Close();
+                    ReceiveShareArgument(text);
+                }
+                catch (Exception ex) { Warn(d.IsVisible ? d : this, ex); }
+            });
+            d.Content = Gap(V(T("接收朋友的分享", 23, Ink, true),
+                Gap(T("先把微信或 QQ 收到的 .ystshare 文件保存到电脑，再从这里选择。可以只看，不必导入。", 13, Muted), 0, 8, 0, 12),
+                Wrap(open, paste)), 18);
+            d.ShowDialog();
+        }
+
+        int libraryGeneration;
+        internal void RestoreLibrary(Library next)
+        {
+            SaveLibrary(next);
+            libraryGeneration++;
+            coverRequests.Clear(); coverMisses.Clear();
+            StopDiscovery();
+            previewSnapshots.Clear(); matched.Clear(); ratings.Clear(); directoryCovers.Clear(); previewsDone.Clear();
+            kind=null; typeFilter=WorkTypes.All; term="";
+            ShowHome();
+            chartQueuePaused=false;
+            QueueDirectoryRepairs(); StartChartQueue();
+        }
+
+        void BackupMenu()
+        {
+            var dialog = new Window
+            {
+                Owner = this,
+                Style = (Style)Application.Current.FindResource(typeof(Window)),
+                Title = "备份与恢复 · 阅视听",
+                Width = 535,
+                SizeToContent = SizeToContent.Height,
+                ResizeMode = ResizeMode.NoResize,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                ShowInTaskbar = false
+            };
+            var body = Gap(V(Eyebrow("ARCHIVE   /   DATA CARE"), Gap(T("备份与恢复", 24, Ink, true), 0, 4, 0, 13), T("作品、感想与来源都保存在本机。导出完整备份，可在其他电脑上恢复。", 14), Gap(T("作品库位置", 12, Rust, true), 0, 15), new TextBox { Text = path, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 13) }, T("手动保存另留上一版（.bak）。建议定期把备份导出到其他磁盘。", 12, Muted)), 22, 20, 22, 20);
+            Button export = null, import = null;
+            var busy = T("", 12, Muted);
+            export = Btn("导出完整备份…", async () =>
+            {
+                try
+                {
+                    var fd = new SaveFileDialog
+                    {
+                        Filter = "阅视听完整备份 (*.ystbackup)|*.ystbackup",
+                        FileName = "阅视听备份-" + Data.Today + ".ystbackup",
+                        DefaultExt = ".ystbackup",
+                        AddExtension = true
+                    };
+                    if (fd.ShowDialog(dialog) != true)
+                        return;
+                    var dest = Path.GetFullPath(fd.FileName);
+                    Data.Check(!string.Equals(dest, path, StringComparison.OrdinalIgnoreCase) && !string.Equals(dest, path + ".bak", StringComparison.OrdinalIgnoreCase), "请选择主库和自动备份以外的位置。");
+                    body.IsEnabled = false;
+                    busy.Text = "正在打包记录与原始附件，请稍候…";
+                    var snapshot = Data.Copy(lib);
+                    await Task.Run(() => JournalBackup.Export(dest, path, snapshot));
+                    busy.Text = "备份已保存（含 " + JournalBackup.Files(snapshot).Count() + " 个原始附件）。";
+                    MessageBox.Show(dialog, "已导出 " + snapshot.Works.Count + " 条手记、" + snapshot.Wishes.Count + " 个待体验条目、" + snapshot.Favorites.Count + " 张收藏选集及全部记录附件。", "备份完成");
+                }
+                catch (Exception e)
+                {
+                    busy.Text = "导出未完成。";
+                    Warn(dialog, e);
+                }
+                finally { body.IsEnabled = true; }
+            }, true);
+            import = Btn("从备份恢复…", async () =>
+            {
+                try
+                {
+                    var fd = new OpenFileDialog
+                    {
+                        Filter = "阅视听备份 (*.ystbackup;*.json;*.bak)|*.ystbackup;*.json;*.bak"
+                    };
+                    if (fd.ShowDialog(dialog) != true)
+                        return;
+                    body.IsEnabled = false;
+                    busy.Text = "正在检查备份…";
+                    var next = await Task.Run(() => JournalBackup.Read(fd.FileName));
+                    if (!Confirm(dialog, "备份含 " + next.Works.Count + " 条手记、" + next.Wishes.Count + " 个待体验条目和 " + next.Favorites.Count + " 张收藏选集，将替换当前的 " + lib.Works.Count + " 条手记、" + lib.Wishes.Count + " 个待体验条目和 " + lib.Favorites.Count + " 张收藏选集。\n恢复前将自动保存当前库到资料夹中的「安全备份」，备份失败则停止。继续？"))
+                    { busy.Text = "已取消恢复。"; return; }
+                    busy.Text = "正在备份当前库并校验附件…";
+                    var prior=Data.Copy(lib);
+                    await Task.Run(() => { if(File.Exists(path))PublicOptions.Protect(path,prior,"恢复前"); JournalBackup.Install(fd.FileName, path, next); });
+                    RestoreLibrary(next);
+                    body.IsEnabled = true;
+                    dialog.Close();
+                }
+                catch (Exception e)
+                {
+                    busy.Text = "恢复未完成，当前作品库保留。";
+                    Warn(dialog, e);
+                }
+                finally { body.IsEnabled = true; }
+            });
+            var shareAll = Btn("分享作品集…", () => { if (export.IsEnabled) SharePackage.ExportLibrary(dialog, lib); }, true);
+            var importShare = Btn("接收分享…", () => { if (!export.IsEnabled) return; dialog.Close(); ReceiveShareMenu(); });
+            var actions = new WrapPanel();
+            actions.Children.Add(shareAll);
+            actions.Children.Add(Gap(importShare, 9));
+            actions.Children.Add(Gap(export, 9));
+            actions.Children.Add(Gap(import, 9));
+            body.Children.Add(Gap(actions, 0, 15));
+            body.Children.Add(busy);
+            body.Children.Add(BackupExtras(dialog,body,busy));
+            dialog.Closing += (s,e) => { if (!body.IsEnabled) e.Cancel = true; };
+            dialog.MaxHeight = SystemParameters.WorkArea.Height-40;
+            dialog.Content = Scroll(body);
+            dialog.ShowDialog();
+        }
+    }
+
+    static class Program
+    {
+        static Library RecoverLibrary(string path, Exception error)
+        {
+            if (MessageBox.Show("无法读取主库，尚未修改任何资料。\n" + error.Message +
+                "\n\n是否检查可用备份？取消将安全退出。", "阅视听 · 恢复作品库", MessageBoxButton.YesNo,
+                MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return null;
+            string backup = path + ".bak";
+            while (true)
+            {
+                if (!File.Exists(backup))
+                {
+                    var picker = new OpenFileDialog { Title = "选择一份阅视听备份",
+                        Filter = "阅视听备份 (*.ystbackup;*.json;*.bak)|*.ystbackup;*.json;*.bak" };
+                    if (picker.ShowDialog() != true) return null;
+                    backup = picker.FileName;
+                }
+                try
+                {
+                    var library = Data.Recover(path, backup, copy => MessageBox.Show(
+                        "备份：" + backup + "\n含 " + copy.Works.Count + " 条记录和 " + copy.Wishes.Count +
+                        " 个待体验条目。\n\n恢复不会修改所选备份；原主库若存在，将另存损坏副本。是否继续？",
+                        "确认恢复", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes,
+                        out var retained);
+                    if (Data.Filled(retained)) MessageBox.Show("已恢复。原主库保存在：\n" + retained, "备份恢复");
+                    return library;
+                }
+                catch (Exception ex)
+                {
+                    if (MessageBox.Show("未能恢复：" + ex.Message + "\n是否选择另一份备份？", "备份恢复",
+                        MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return null;
+                    backup = null;
+                }
+            }
+        }
+
+        [STAThread]
+        public static void Main(string[] args)
+        {
+            using (var guard = new Mutex(false, "Local\\YueShiTing.PersonalJournal.v1"))
+            {
+                bool locked;
+                try
+                {
+                    locked = guard.WaitOne(0);
+                }
+                catch (AbandonedMutexException)
+                {
+                    locked = true;
+                }
+
+                if (!locked)
+                {
+                    if (ShareProtocol.Forward(args))
+                        return;
+                    MessageBox.Show("阅视听已经打开，请从任务栏切回已有窗口。", "阅视听");
+                    return;
+                }
+
+                try
+                {
+                    CultureInfo.DefaultThreadCurrentUICulture = CultureInfo.GetCultureInfo("zh-CN");
+                    var app = new Application();
+                    UI.Resources(app);
+                    string path = null;
+                    try
+                    {
+                        PublicOptions.Load(); path=Path.Combine(PublicOptions.Folder, "作品库.json");
+                        Library library;
+                        try { library = Data.Load(path); }
+                        catch (Exception ex)
+                        {
+                            library = RecoverLibrary(path, ex);
+                            if (library == null) return;
+                        }
+                        PublicOptions.GuardVersion(path,library);
+                        Shelves.LoadImported(path);
+                        var win = new Desk(path, library);
+                        // Keep existing file associations intact.
+                        ShareProtocol.Start(win);
+                        win.Closed += (o, e) => ShareProtocol.Stop();
+                        var incoming = args == null ? null : args.FirstOrDefault(SharePackage.IsArgument);
+                        if (Data.Filled(incoming))
+                            win.Dispatcher.BeginInvoke(new Action(() => win.ReceiveShareArgument(incoming)));
+                        if(PublicOptions.Has("startup"))win.Loaded+=(o,e)=>win.CheckRelease(true);
+                        app.Run(win);
+                    }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show("无法打开作品库或窗口，未重建作品库。\n" + ex.Message + "\n\n资料位置：" + path + "\n若资料损坏，请先复制整个资料文件夹，再按使用说明从备份恢复。", "阅视听", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    }
+                }
+                finally
+                {
+                    guard.ReleaseMutex();
+                }
+            }
+        }
+    }
+}

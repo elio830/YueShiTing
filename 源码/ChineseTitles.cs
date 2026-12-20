@@ -1,0 +1,261 @@
+﻿using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Controls;
+
+namespace Journal
+{
+    static class ChineseTitles
+    {
+        public static bool Chinese(string s) => !string.IsNullOrEmpty(s) && Regex.IsMatch(s, @"[\u3400-\u9fff]") && !Regex.IsMatch(s, @"[\u3040-\u30ff\uac00-\ud7af]");
+        static readonly Lazy<List<Pick>> built = new Lazy<List<Pick>>(() => Shelves.All.SelectMany(a => a.Rows).Select(r => r.Value).Where(p => p.Kind != "音乐" && Chinese(p.Local)).ToList());
+        static readonly ConcurrentDictionary<string, string> originals = new ConcurrentDictionary<string, string>();
+        static readonly ConcurrentDictionary<string, string> cached = new ConcurrentDictionary<string, string>();
+        static readonly ConcurrentDictionary<string, DateTime> retry = new ConcurrentDictionary<string, DateTime>();
+        static readonly SemaphoreSlim gate = new SemaphoreSlim(2, 2);
+        static string Identity(Pick p) => p.Kind + "|" + p.Imdb + "|" + p.Url + "|" + p.Title + "|" + p.By + "|" + p.Year;
+        static string FileName(string k)
+        {
+            using (var sha = SHA256.Create())
+                return Path.Combine(Catalog.CacheDir, "中文参考译名", BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(k))).Replace("-", "") + ".txt");
+        }
+
+        static string Reference(string s) => s + "（参考译名）";
+        static string BuiltName(Pick p)
+        {
+            var match = built.Value.FirstOrDefault(x => x.Same(p));
+            return match == null ? "" : match.ReferenceTitle ? Reference(match.Local) : match.Local;
+        }
+
+        public static Pick For(Work w)
+        {
+            var p = Pick.From(w);
+            // An explicitly stored Chinese title, e.g. a user's corrected translation, takes precedence.
+            if (w.Kind != "音乐" && Chinese(w.Title) && !string.Equals(w.Title, p.Local, StringComparison.Ordinal))
+                return new Pick
+                {
+                    Kind = w.Kind,
+                    Title = p.Title,
+                    Local = w.Title,
+                    By = p.By,
+                    Year = p.Year,
+                    Imdb = p.Imdb,
+                    Item = p.Item
+                };
+            if (w.Kind == "音乐")
+                return new Pick
+                {
+                    Kind = w.Kind,
+                    Title = w.Title, Local = w.Title, By = w.Creator ?? p.By, Form = p.Form,
+                    Item = p.Item ?? w.External?.Item, Year = p.Year, Url = p.Url
+                };
+            if (w.Discovered != null && w.External?.Item != null && p.Same(Pick.From(w.External.Item)))
+                FromMatch(p, w.External.Item);
+            return p;
+        }
+
+        public static void FromMatch(Pick p, MatchItem m)
+        {
+            if (p == null || m == null || p.Kind == "音乐" || m.Kind != p.Kind)
+                return;
+            var real = Chinese(m.ChineseName) ? m.ChineseName : Chinese(m.Name) ? m.Name : null;
+            if (real == null)
+                return;
+            originals[Identity(p)] = real;
+        }
+
+        public static string Known(Pick p)
+        {
+            if (p.Kind == "音乐")
+                return Data.Filled(p.Local) ? p.Local : p.Title;
+            if (Chinese(p.Item?.ChineseName) && (p.ReferenceTitle || !Chinese(p.Local)))
+                return p.Item.ChineseName;
+            if (Chinese(p.Local) || p.PublishedLocalTitle && Data.Filled(p.Local))
+                return p.ReferenceTitle ? Reference(p.Local) : p.Local;
+            if (Chinese(p.Title))
+                return p.Title;
+            string k = Identity(p);
+            string exact = originals.GetOrAdd(k, _ => BuiltName(p));
+            if (exact != "")
+                return exact;
+            string tr = cached.GetOrAdd(k, _ =>
+            {
+                try
+                {
+                    string f = FileName(k);
+                    if (File.Exists(f) && new FileInfo(f).Length <= 2048)
+                    {
+                        string z = File.ReadAllText(f);
+                        if (Chinese(z))
+                            return z;
+                    }
+                }
+                catch (IOException)
+                {
+                }
+                catch (UnauthorizedAccessException)
+                {
+                }
+
+                return "";
+            });
+            return tr.Length > 0 ? tr : null;
+        }
+
+        public static string Caption(Pick p) => Known(p) ?? (Data.Filled(p.Local) ? p.Local : p.Title);
+        public static async Task<string> Get(Pick p, CancellationToken t)
+        {
+            var k = Identity(p);
+            var known = Known(p);
+            if (known != null)
+                return known;
+            // Only public titles go to the translation service, never author, notes, scores, or work IDs.
+            if (string.IsNullOrWhiteSpace(p.Title) || Encoding.UTF8.GetByteCount(p.Title) > 500)
+                return null;
+            await gate.WaitAsync(t).ConfigureAwait(false);
+            try
+            {
+                known = Known(p);
+                if (known != null)
+                    return known;
+                DateTime after;
+                if (retry.TryGetValue(k, out after) && after > DateTime.UtcNow)
+                    return null;
+                // Use the Chinese name from the same catalog item whenever available, before translating the words.
+                string confirmed = null;
+                try
+                {
+                    confirmed = await Catalog.EditionName(p, t).ConfigureAwait(false);
+                }
+                catch
+                {
+                    t.ThrowIfCancellationRequested();
+                }
+
+                var z = confirmed ?? await Catalog.TranslateTitle(p.Title, t).ConfigureAwait(false);
+                if (Chinese(z) && z.Length <= 300)
+                {
+                    z = confirmed != null ? z : Reference(z);
+                    cached[k] = z;
+                    try
+                    {
+                        string file = FileName(k);
+                        Directory.CreateDirectory(Path.GetDirectoryName(file));
+                        if (!File.Exists(file))
+                        {
+                            using (var f = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                            using (var wr = new StreamWriter(f))
+                                wr.Write(z);
+                        }
+                    }
+                    catch (IOException)
+                    {
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                    }
+
+                    return z;
+                }
+            }
+            catch
+            {
+                t.ThrowIfCancellationRequested();
+            }
+            finally
+            {
+                gate.Release();
+            }
+
+            retry[k] = DateTime.UtcNow.AddMinutes(3);
+            return null;
+        }
+
+        public static TextBlock Label(Pick p, bool online, int size, string color, bool bold = true)
+        {
+            var b = UI.T(Caption(p), size, color, bold);
+            void SourceHint()
+            {
+                var shown = b.Text;
+                b.ToolTip = p.Kind == "音乐" ? p.Title : (p.Title == shown ? "名称：" : "原名：") + p.Title +
+                    (shown.Contains("（参考译名）") ? "\n参考译名，不代表发行或出版用名。" : p.PublishedLocalTitle || Chinese(p.Item?.ChineseName) && shown == p.Item.ChineseName ? "\n中文名来自条目或出版/发行目录。" : "");
+            }
+            SourceHint();
+            if (p.Kind == "音乐" || Known(p) != null)
+                return b;
+            CancellationTokenSource c = null;
+            b.Loaded += async (o, e) =>
+            {
+                c?.Cancel();
+                var mine = new CancellationTokenSource();
+                c = mine;
+                try
+                {
+                    var z = online ? await Get(p, mine.Token) : Known(p);
+                    if (!mine.IsCancellationRequested)
+                    {
+                        b.Text = Known(p) ?? z ?? (p.Title + "（暂无中文译名）");
+                        SourceHint();
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                finally
+                {
+                    if (c == mine)
+                        c = null;
+                    mine.Dispose();
+                }
+            };
+            b.Unloaded += (o, e) => c?.Cancel();
+            return b;
+        }
+    }
+
+    static partial class Catalog
+    {
+        internal static async Task<string> EditionName(Pick p, CancellationToken t)
+        {
+            var id = First(p.Item?.Wikidata, G(p.Url, @"^https://www\.wikidata\.org/wiki/(Q\d+)$"));
+            if (Is(id, @"^Q[1-9]\d{0,12}$"))
+            {
+                var wd = (await Wd(new[] { id }, t).ConfigureAwait(false)).FirstOrDefault(x => S(x, "id") == id);
+                if (wd != null && (!Data.Filled(p.Imdb) || Claims(wd, "P345").Contains(p.Imdb)))
+                {
+                    var labels = Obj(wd, "labels");
+                    var label = new[]
+                    {
+                        "zh-hans",
+                        "zh"
+                    }.Select(l => S(Obj(labels, l), "value")).FirstOrDefault(ChineseTitles.Chinese);
+                    if (label != null)
+                        return label;
+                }
+            }
+
+            var work = First(G(p.Url, @"^https://openlibrary\.org/works/(OL\d+W)$"), p.Item?.Ol);
+            if (p.Kind != "书籍" || !Is(work, @"^OL\d+W$"))
+                return null;
+            var j = await Get("https://openlibrary.org/search.json?lang=zh&limit=1&fields=key,editions,editions.title,editions.language&q=" + E("key:/works/" + work), t).ConfigureAwait(false);
+            var doc = Rows(j, "docs").FirstOrDefault(r => S(r, "key") == "/works/" + work);
+            return Rows(Obj(doc, "editions"), "docs").Where(r => Arr(r, "language").OfType<string>().Any(l => l == "chi" || l == "zho" || l == "zh")).Select(r => S(r, "title")).FirstOrDefault(ChineseTitles.Chinese);
+        }
+
+        internal static async Task<string> TranslateTitle(string title, CancellationToken t)
+        {
+            var bytes = await Bytes("https://api.mymemory.translated.net/get?langpair=Autodetect%7Czh-CN&q=" + E(title), t, null, 6, 150000).ConfigureAwait(false);
+            var j = Parse(Encoding.UTF8.GetString(bytes));
+            var tr = WebUtility.HtmlDecode(S(Obj(j, "responseData"), "translatedText")).Trim();
+            return S(j, "responseStatus") == "200" && !string.Equals(S(j, "quotaFinished"), "true", StringComparison.OrdinalIgnoreCase) && !Regex.IsMatch(tr, "MYMEMORY WARNING|INVALID LANGUAGE", RegexOptions.IgnoreCase) ? tr : null;
+        }
+    }
+}

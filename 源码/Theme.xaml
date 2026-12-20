@@ -1,0 +1,170 @@
+﻿<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <SolidColorBrush x:Key="Ink" Color="#203A30"/>
+  <Style TargetType="{x:Type Window}">
+    <Setter Property="FontFamily" Value="Microsoft YaHei UI"/>
+    <Setter Property="FontSize" Value="14"/>
+    <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+    <Setter Property="Background" Value="#F6F5EF"/>
+    <Setter Property="UseLayoutRounding" Value="True"/>
+    <Setter Property="TextOptions.TextFormattingMode" Value="Display"/>
+  </Style>
+  <Style TargetType="{x:Type Button}">
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="MinHeight" Value="36"/>
+    <Setter Property="Background" Value="#EEF2EA"/>
+    <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+    <Setter Property="Padding" Value="14,8"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="HorizontalContentAlignment" Value="Center"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="{x:Type Button}">
+          <Grid x:Name="surface" SnapsToDevicePixels="True">
+            <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="9"/>
+            <Border x:Name="wash" CornerRadius="9" IsHitTestVisible="False"/>
+            <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" RecognizesAccessKey="True"/>
+            <Border x:Name="ring" CornerRadius="9" BorderThickness="2" IsHitTestVisible="False"/>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="wash" Property="Background" Value="#174F795F"/><Setter TargetName="ring" Property="BorderBrush" Value="#7788A892"/></Trigger>
+            <Trigger Property="IsPressed" Value="True"><Setter TargetName="wash" Property="Background" Value="#404B735F"/><Setter TargetName="surface" Property="RenderTransform"><Setter.Value><TranslateTransform Y="1"/></Setter.Value></Setter></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="ring" Property="BorderBrush" Value="#B66A32"/></Trigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="surface" Property="Opacity" Value=".48"/><Setter Property="Cursor" Value="Arrow"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style TargetType="{x:Type TextBox}">
+    <Setter Property="Background" Value="#FFFFFC"/><Setter Property="Foreground" Value="{StaticResource Ink}"/>
+    <Setter Property="BorderBrush" Value="#BBC7B9"/><Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="Padding" Value="10,6"/><Setter Property="VerticalContentAlignment" Value="Center"/>
+    <Setter Property="SelectionBrush" Value="#71AD93"/>
+    <Setter Property="Template"><Setter.Value>
+      <ControlTemplate TargetType="{x:Type TextBox}">
+        <Grid><Border x:Name="edge" Background="{TemplateBinding Background}" CornerRadius="9" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"/>
+          <ScrollViewer x:Name="PART_ContentHost" Margin="1" Focusable="False"/>
+        </Grid>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="edge" Property="BorderBrush" Value="#42765E"/><Setter TargetName="edge" Property="BorderThickness" Value="2"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="edge" Property="Background" Value="#E8EAE4"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate>
+    </Setter.Value></Setter>
+  </Style>
+  <Style TargetType="{x:Type CheckBox}">
+    <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+    <Setter Property="Template"><Setter.Value>
+      <ControlTemplate TargetType="{x:Type CheckBox}">
+        <Grid Background="Transparent">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+          <Border x:Name="square" Width="17" Height="17" Margin="1,2,6,2" VerticalAlignment="Center"
+                  CornerRadius="4" BorderThickness="1" Background="#FFFFFC" BorderBrush="#859888">
+            <Grid>
+              <Path x:Name="tick" Data="M1,5 L4,8 10,1" StrokeThickness="2" Stroke="White"
+                    HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+              <Border x:Name="dash" Width="9" Height="2" Background="#FFFFFF" Visibility="Collapsed"/>
+            </Grid>
+          </Border>
+          <ContentPresenter Grid.Column="1" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" RecognizesAccessKey="True"/>
+        </Grid>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="square" Property="BorderBrush" Value="#356446"/></Trigger>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="square" Property="Background" Value="#326449"/><Setter TargetName="tick" Property="Visibility" Value="Visible"/></Trigger>
+          <Trigger Property="IsChecked" Value="{x:Null}"><Setter TargetName="square" Property="Background" Value="#326449"/><Setter TargetName="dash" Property="Visibility" Value="Visible"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="square" Property="BorderBrush" Value="#B66A32"/><Setter TargetName="square" Property="BorderThickness" Value="2"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter Property="Foreground" Value="#667168"/><Setter TargetName="square" Property="Opacity" Value=".52"/><Setter Property="Cursor" Value="Arrow"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate>
+    </Setter.Value></Setter>
+  </Style>
+  <Style TargetType="{x:Type ComboBox}">
+    <Setter Property="MinHeight" Value="33"/><Setter Property="Padding" Value="9,4"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="Foreground" Value="{StaticResource Ink}"/>
+    <Setter Property="Background" Value="#FFFFFC"/><Setter Property="BorderBrush" Value="#BBC7B9"/>
+    <Style.Triggers><Trigger Property="IsEditable" Value="False"><Setter Property="Template"><Setter.Value>
+      <ControlTemplate TargetType="{x:Type ComboBox}">
+        <Grid>
+          <ToggleButton Focusable="False" ClickMode="Press" IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+            <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
+              <Border x:Name="shell" CornerRadius="9" Background="#FFFFFC" BorderThickness="1" BorderBrush="#BBC7B9"/>
+              <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="shell" Property="BorderBrush" Value="#60846B"/></Trigger></ControlTemplate.Triggers>
+            </ControlTemplate></ToggleButton.Template>
+          </ToggleButton>
+          <ContentPresenter Margin="10,4,26,4" VerticalAlignment="Center" IsHitTestVisible="False" Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"/>
+          <Path Data="M0,0 L4,4 8,0" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0" Stroke="#546E60" StrokeThickness="1.5" IsHitTestVisible="False"/>
+          <Border x:Name="focus" CornerRadius="9" BorderThickness="2" IsHitTestVisible="False"/>
+          <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True">
+            <Border MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" MaxHeight="{TemplateBinding MaxDropDownHeight}" Margin="0,2" Padding="2" CornerRadius="6" BorderThickness="1" BorderBrush="#ADBDAD" Background="#FFFFFC">
+              <ScrollViewer CanContentScroll="True"><ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/></ScrollViewer>
+            </Border>
+          </Popup>
+        </Grid>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="focus" Property="BorderBrush" Value="#518166"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".48"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate>
+    </Setter.Value></Setter></Trigger></Style.Triggers>
+  </Style>
+  <Style TargetType="{x:Type ScrollBar}">
+    <Setter Property="Width" Value="10"/>
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="Template"><Setter.Value>
+      <ControlTemplate TargetType="{x:Type ScrollBar}">
+        <Grid Background="{TemplateBinding Background}">
+          <Track x:Name="PART_Track" Orientation="{TemplateBinding Orientation}" IsDirectionReversed="True"
+                 Minimum="{TemplateBinding Minimum}" Maximum="{TemplateBinding Maximum}" ViewportSize="{TemplateBinding ViewportSize}"
+                 Value="{Binding Value, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+            <Track.DecreaseRepeatButton><RepeatButton x:Name="before" Command="ScrollBar.PageUpCommand" Focusable="False"><RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.DecreaseRepeatButton>
+            <Track.Thumb><Thumb x:Name="thumb" MinHeight="24" Opacity=".7"><Thumb.Template><ControlTemplate TargetType="Thumb"><Border Margin="2" CornerRadius="3" Background="#ADBDAD"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+            <Track.IncreaseRepeatButton><RepeatButton x:Name="after" Command="ScrollBar.PageDownCommand" Focusable="False"><RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.IncreaseRepeatButton>
+          </Track>
+        </Grid>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="thumb" Property="Opacity" Value="1"/></Trigger>
+          <Trigger Property="Orientation" Value="Horizontal"><Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="False"/><Setter TargetName="before" Property="Command" Value="ScrollBar.PageLeftCommand"/><Setter TargetName="after" Property="Command" Value="ScrollBar.PageRightCommand"/><Setter TargetName="thumb" Property="MinHeight" Value="0"/><Setter TargetName="thumb" Property="MinWidth" Value="24"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate>
+    </Setter.Value></Setter>
+    <Style.Triggers><Trigger Property="Orientation" Value="Horizontal"><Setter Property="Width" Value="Auto"/><Setter Property="Height" Value="10"/></Trigger></Style.Triggers>
+  </Style>
+  <DataTemplate x:Key="EntryRow">
+    <Button Tag="{Binding Id}" Padding="0" Margin="0,0,2,8" Background="#FFFFFC" BorderBrush="#DADFD5" BorderThickness="1" HorizontalContentAlignment="Stretch" AutomationProperties.Name="{Binding Title}">
+      <Grid Margin="14,10">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="56"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="70"/></Grid.ColumnDefinitions>
+        <Border Width="48" Height="48" CornerRadius="4" Background="{Binding Tint}" HorizontalAlignment="Left">
+          <Grid ClipToBounds="True"><Border Width="3" Margin="3,4" HorizontalAlignment="Left" Background="{Binding Ink}" Opacity=".28"/>
+            <TextBlock Text="{Binding Mark}" FontFamily="SimSun" FontSize="20" Foreground="{Binding Ink}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            <Image Source="{Binding Poster}" Stretch="Uniform"/></Grid>
+        </Border>
+        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,8,0">
+          <TextBlock Text="{Binding Title}" FontWeight="DemiBold" FontSize="17" TextTrimming="CharacterEllipsis"/>
+          <TextBlock Text="{Binding Sub}" Foreground="#58685E" FontSize="12" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
+          <Border x:Name="shortReview" BorderBrush="#945232" BorderThickness="2,0,0,0" Padding="8,1,0,1" Margin="0,8,0,0" ToolTip="{Binding ShortReview}">
+            <TextBlock Text="{Binding ShortReview}" Foreground="#203A30" FontWeight="DemiBold" FontSize="14" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="44" LineHeight="21" LineStackingStrategy="BlockLineHeight"/>
+          </Border>
+        </StackPanel>
+        <StackPanel x:Name="times" Grid.Column="2" VerticalAlignment="Center" Margin="8,0,8,0" MaxWidth="155">
+          <TextBlock x:Name="recorded" Text="{Binding RecordedLabel}" ToolTip="{Binding RecordedTime}" FontSize="11" Foreground="#58685E" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis"/>
+          <TextBlock x:Name="experienced" Text="{Binding ExperienceTime}" ToolTip="{Binding ExperienceTime}" FontSize="11" Foreground="#58685E" HorizontalAlignment="Right" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
+        </StackPanel>
+        <Border x:Name="scoreBadge" Grid.Column="3" CornerRadius="9" HorizontalAlignment="Right" VerticalAlignment="Center" Padding="9,4" Background="#F4EAD8">
+          <TextBlock x:Name="scoreText" Text="{Binding Score}" FontWeight="SemiBold" Foreground="#80512F" FontSize="15"/>
+        </Border>
+      </Grid>
+    </Button>
+    <DataTemplate.Triggers><DataTrigger Binding="{Binding Score}" Value="未评分">
+      <Setter TargetName="scoreBadge" Property="Background" Value="#EDF0E9"/><Setter TargetName="scoreText" Property="Foreground" Value="#607065"/><Setter TargetName="scoreText" Property="FontSize" Value="12"/>
+    </DataTrigger>
+    <DataTrigger Binding="{Binding HasShortReview}" Value="False"><Setter TargetName="shortReview" Property="Visibility" Value="Collapsed"/></DataTrigger>
+    <DataTrigger Binding="{Binding HasRecordedDate}" Value="False"><Setter TargetName="recorded" Property="Visibility" Value="Collapsed"/></DataTrigger>
+    <DataTrigger Binding="{Binding HasExperienceTime}" Value="False"><Setter TargetName="experienced" Property="Visibility" Value="Collapsed"/></DataTrigger>
+    <DataTrigger Binding="{Binding HasTimes}" Value="False"><Setter TargetName="times" Property="Visibility" Value="Collapsed"/></DataTrigger>
+    </DataTemplate.Triggers>
+  </DataTemplate>
+</ResourceDictionary>

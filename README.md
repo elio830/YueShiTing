@@ -4,7 +4,7 @@
 
 一本放在 Windows 电脑里的私人手记。当天只打个分也行。几年后重读，点「再记一次」，上一次的文字和照片还留在原处。
 
-[下载 Windows 公开预览版](https://github.com/elio830/YueShiTing/releases/download/v1.29.0-preview.9/YueShiTing-1.29.0-preview.9-Windows.zip) · [查看所有版本与校验值](https://github.com/elio830/YueShiTing/releases) · [使用指南](docs/使用指南.md) · [更新与迁移](docs/更新与迁移.md)
+[下载 Windows 公开预览版](https://github.com/elio830/YueShiTing/releases/download/v1.29.0-preview.10/YueShiTing-1.29.0-preview.10-Windows.zip) · [查看所有版本与校验值](https://github.com/elio830/YueShiTing/releases) · [使用指南](docs/使用指南.md) · [更新与迁移](docs/更新与迁移.md)
 
 ## 写在前面
 
@@ -30,7 +30,7 @@
 
 ## 第一次使用
 
-1. 下载 `YueShiTing-1.29.0-preview.9-Windows.zip`。GitHub 自动生成的 Source code 仅包含本仓库的说明资料。
+1. 下载 `YueShiTing-1.29.0-preview.10-Windows.zip`。想自己改程序，请下载同一版本的 [Source code](https://github.com/elio830/YueShiTing/archive/refs/tags/v1.29.0-preview.10.zip)。
 2. 完整解压到自己可写的文件夹，打开 `阅视听.exe`。需要 Windows 桌面和 .NET Framework 4.8 或兼容的 4.x 更新版。免安装，无需注册。
 3. 点「记一部作品」，填名称并选择类别。查不到也可以自己记。体验时间可以写「去海边的火车上」。
 4. 从「备份与恢复」导出完整备份到另一块磁盘。**保留程序旁的「我的资料」文件夹**，换版本前先备份。
@@ -52,7 +52,14 @@
 
 在「资料来源与关于 → AI 协作中心」可生成脱敏报告、制作个人榜单，也能编辑搜索入口。你可以把随包的 `给AI的资料.zip` 发给自己常用的 AI，让它看懂阅视听的界面和导入格式，帮你把片单、书单或歌单做成可导入的榜单，修正格式问题，或排查某个功能为什么没按预期工作。无需上传用过的软件目录或私人手记。
 
-[打开 AI 协作指南](docs/AI协作指南.md)，里面有可以直接复制的提问示例。涉及主程序代码的问题，可以请 AI 整理复现步骤交给作者。
+[打开 AI 协作指南](docs/AI协作指南.md)，里面有可以直接复制的提问示例。
+## 把阅视听改成自己的版本
+
+从本版起，主程序和原站阅读器采用 MIT 许可。你可以自己改、交给 AI 改，也欢迎提交 Pull Request。商业使用和再分发请保留版权和许可声明。第三方组件、数据、图片和服务各有使用条件，详见[第三方说明](THIRD_PARTY_NOTICES.md)。
+
+- **想要像作者一样用自己的榜单选作品**？先导入[两部虚构电影的样例](docs/榜单导入示例.tsv)，再让 AI 把你有权使用的清单按原顺序转换。榜单名称、排名、并列和历史评分的写法见协作指南。
+- **想补一位导演的片目，或修复某个平台的评分和封面**？在「AI 协作中心」点「获取本版源码」，把源码和「复制开发要求」交给能编程的 AI。给出作品名、年份、版本和期望效果，先在空库试用。可参考[开发地图](AGENTS.md)与[编译和验证](BUILD.md)。
+- **想长期保留个人改动**？可以 Fork 仓库，在自己的分支维护，定期合并上游更新。旧版私用索引、第三方榜单快照和个人缓存不随源码提供。自行编译也不会自动得到这些数据。
 
 ## 公开预览版的范围
 
@@ -70,4 +77,4 @@
 
 [常见问题](docs/常见问题.md) · [隐私说明](PRIVACY.md) · [安全反馈](SECURITY.md) · [更新记录](CHANGELOG.md) · [提交建议](https://github.com/elio830/YueShiTing/issues/new/choose)
 
-© 2026 晃膀子的loafer · 免费闭源软件 · [使用与分发许可](LICENSE.txt) · [第三方说明](THIRD_PARTY_NOTICES.md)
+© 2026 晃膀子的loafer · MIT 开源软件 · [使用与分发许可](LICENSE.txt) · [第三方说明](THIRD_PARTY_NOTICES.md)
