@@ -7,6 +7,31 @@ namespace Journal {
             Console.WriteLine("PASS " + label);
         }
         [STAThread] static void Main(string[] args) {
+            MatchItem Edition(string id,string parent,string year) => new MatchItem {
+                Name="同名书",Kind="书籍",Who="测试作者",Year=year,Publisher="样例社",
+                Key="/book/"+id,NeoWork=parent,Pic="https://neodb.social/m/item/book/test.jpg"
+            };
+            var a=Edition("aaaaaaaaaaaaaaaa","WWWWWWWWWWWWWWWW","2012");
+            var b=Edition("bbbbbbbbbbbbbbbb",a.NeoWork,"2026");
+            var c=Edition("cccccccccccccccc","XXXXXXXXXXXXXXXX","2020");
+            c.Who="另一位作者";
+            Require(Catalog.EditionCandidate(a) && !Catalog.DoubanBook(a),"unlinked edition");
+            Require(Catalog.EditionId(a)!=Catalog.EditionId(b) && Catalog.FamilyId(a)==Catalog.FamilyId(b),"distinct editions");
+            var sorted=Catalog.OrderEditions(new[]{c,a,b}.ToList(),"同名书",null);
+            Require(sorted.SequenceEqual(new[]{b,a,c}),"group before sorting editions");
+            Require(Catalog.OrderEditions(sorted,"同名书","2012").First()==a,"requested year");
+            Require(Catalog.NeoBookImage(a),"new cover path");
+            b.Pic="https://neodb.social/m/item/doubanbook/test.jpg";
+            Require(Catalog.NeoBookImage(b),"linked cover path");
+            c.Pic="https://neodb.social/m/movie/test.jpg";
+            Require(!Catalog.NeoBookImage(c),"reject unrelated art");
+            var singer=new CreatorHit{Kind="音乐",Name="乐队甲",Original="Band A"};
+            Require(Catalog.CreditMatches(singer,"乐队甲 Band A") && !Catalog.CreditMatches(singer,"乐队甲乙"),"artist identity");
+            var album=new MatchItem{Kind="音乐",Form="音乐专辑",Name="示例",Who="乐队甲",Key="/album/abc"};
+            var songs=Catalog.AlbumTracks(album,"01 一首歌 3:05\n2. 第二首\n03 一首歌\n未编号\n4. CD 2");
+            Require(songs.Count==2 && songs[0].Title=="一首歌" && songs.All(p=>p.Track && p.Item.CollectionName=="示例" && p.Item.Key!=album.Key && p.Url==null),"album tracks without inherited identity");
+            album.Who="群星";
+            Require(!Catalog.AlbumTracks(album,"1. 合唱").Any(),"no credit guess for compilations");
             var cover = UI.LibraryArt.Value;
             Require(cover.IsFrozen && cover.ImageSource.Width > 0 && cover.Stretch == System.Windows.Media.Stretch.UniformToFill, "offline library cover");
             var list = Shelves.ReadImported(args[0]);

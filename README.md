@@ -4,7 +4,7 @@
 
 一本放在 Windows 电脑里的私人手记。当天只打个分也行。几年后重读，点「再记一次」，上一次的文字和照片还留在原处。
 
-[下载 Windows 公开预览版](https://github.com/elio830/YueShiTing/releases/download/v1.29.0-preview.11/YueShiTing-1.29.0-preview.11-Windows.zip) · [查看所有版本与校验值](https://github.com/elio830/YueShiTing/releases) · [使用指南](docs/使用指南.md) · [更新与迁移](docs/更新与迁移.md)
+[下载 Windows 公开预览版](https://github.com/elio830/YueShiTing/releases/download/v1.29.0-preview.12/YueShiTing-1.29.0-preview.12-Windows.zip) · [查看所有版本与校验值](https://github.com/elio830/YueShiTing/releases) · [使用指南](docs/使用指南.md) · [更新与迁移](docs/更新与迁移.md)
 
 ## 写在前面
 
@@ -30,7 +30,7 @@
 
 ## 第一次使用
 
-1. 下载 `YueShiTing-1.29.0-preview.11-Windows.zip`。想自己改程序，请下载同一版本的 [Source code](https://github.com/elio830/YueShiTing/archive/refs/tags/v1.29.0-preview.11.zip)。
+1. 下载 `YueShiTing-1.29.0-preview.12-Windows.zip`。想自己改程序，请下载同一版本的 [Source code](https://github.com/elio830/YueShiTing/archive/refs/tags/v1.29.0-preview.12.zip)。
 2. 完整解压到自己可写的文件夹，打开 `阅视听.exe`。需要 Windows 桌面和 .NET Framework 4.8 或兼容的 4.x 更新版。免安装，无需注册。
 3. 点「记一部作品」，填名称并选择类别。查不到也可以自己记。体验时间可以写「去海边的火车上」。
 4. 从「备份与恢复」导出完整备份到另一块磁盘。**保留程序旁的「我的资料」文件夹**，换版本前先备份。
@@ -65,7 +65,9 @@
 
 本地记录、检索和备份可以离线使用。联网检索可使用 Open Library、Wikidata 和 MusicBrainz。部分评分由 Wikidata 转引，日期和分制以卡片为准。中文别名、版本、封面和评分可能缺失。请核对作者、年份和作品类型。
 
-软件会按需使用 NeoDB API 和 Bangumi API 查询作品、封面和评分，可在「资料来源与关于」分别关闭。查纸书时，选中关联豆瓣读书的版本后点「换个版本」，可查看 NeoDB 收录的同一作品关联版次。请核对作者、ISBN 和出版社。缺少关联资料时可重新搜索或手动录入。
+软件会按需使用 NeoDB API 和 Bangumi API 查询作品、封面和评分，可在「资料来源与关于」分别关闭。查纸书时，输入书名会自动补查匹配作品的其他版次（最多四页），按作品编号分组。可以筛选作者、出版社、译者、年份或 ISBN。直接输入 ISBN 时只匹配该版。遇到同名书，可先选对作者，再点「换个版本」。同一版本可能有多条来源记录。已缓存的版次和已加载的缩略图可供离线查找。请核对作者、ISBN 和出版社。缺少关联资料时可重新搜索或手动录入。
+
+查作者、导演或音乐人时，程序会尝试按署名补充作品。音乐人目录还会从单一艺人署名的专辑、EP 中提取带编号的曲目，显示所属专辑。曲目使用专辑封面，不继承专辑评分。署名可能重名，合唱、现场版本和不同译名可能重复或缺失。目录会缓存在本机，首次使用需要联网才能补全。
 
 专辑页保留 RYM、Pitchfork、豆瓣、NeoDB、MusicBrainz、Discogs 六个入口。匹配到对应专辑后，程序会尝试读取 NeoDB 和 MusicBrainz 社区分。Pitchfork、RYM、豆瓣和 Discogs 可打开原站核对。已有快照会在匹配时保留，缺分时也能显示已保存的手动记录。没有分数时显示入口或查询状态，不代表零分。作品详情还可以手动添加平台评分、收藏评论。
 

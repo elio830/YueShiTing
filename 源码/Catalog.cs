@@ -160,7 +160,7 @@ namespace Journal
         static async Task<byte[]> ReadWithRetry(string u,CancellationToken t,string post,int seconds,int limit)
         {
             // A busy public catalog can time out while another source has already returned.
-            bool retry = post == null && Is(u, @"^https://(?:musicbrainz\.org|critiquebrainz\.org|en\.wikipedia\.org|www\.wikidata\.org|pitchfork\.com|www\.kirkusreviews\.com)/");
+            bool retry = post == null && (u.StartsWith("https://neodb.social/api/", StringComparison.Ordinal) || Is(u, @"^https://(?:musicbrainz\.org|critiquebrainz\.org|en\.wikipedia\.org|www\.wikidata\.org|pitchfork\.com|www\.kirkusreviews\.com)/"));
             try { return await ReadResponse(u,t,post,seconds,limit).ConfigureAwait(false); }
             catch (OperationCanceledException) when (retry && !t.IsCancellationRequested) { }
             catch (TemporaryGatewayException) when (retry) { }
@@ -367,6 +367,9 @@ namespace Journal
                 var u = S(x, "url");
                 if (!Data.Filled(m.Wikidata))
                     m.Wikidata = G(u, @"^https://www\.wikidata\.org/wiki/(Q[1-9]\d*)/?$");
+                if (kind=="音乐" && !Data.Filled(m.MusicGroup) &&
+                    Guid.TryParseExact(G(u,@"^https://musicbrainz[.]org/release-group/([a-fA-F0-9-]{36})/?$"),"D",out var groupId))
+                    m.MusicGroup=groupId.ToString("D");
                 if (!Data.Filled(m.Discogs))
                     m.Discogs = G(u, @"^https://(?:www\.)?discogs\.com/master/(\d+)(?:-[^/?#]+)?/?$");
                 if (!Data.Filled(m.Goodreads))
@@ -494,35 +497,55 @@ namespace Journal
             if(query.Key.Length==0)return list;
             var people=new List<CreatorHit>();
             int Rank(MatchItem m) => QueryRankWithPeople(query,m,people);
+            int MusicSupport(MatchItem m) => kind=="音乐" && QueryExact(m,q) && Data.Filled(m.Who)
+                ? m.CommunityVotes.GetValueOrDefault() : 0;
             var lookups=new List<Task<List<MatchItem>>>();
             if(PublicOptions.Enabled("www.wikidata.org"))lookups.Add(Within(14,t,ct=>PublicWorks(q,kind,ct)));
             if((kind==null||kind=="书籍")&&PublicOptions.Enabled("openlibrary.org"))lookups.Add(OpenBooks(q,t));
             if((kind==null||kind=="音乐")&&PublicOptions.Enabled("musicbrainz.org"))lookups.Add(Within(12,t,ct=>MusicMatches(q,ct)));
             var types = kind == "书籍" ? new[]{1} : kind == "音乐" ? new[]{3} : kind == "影视" ? new[]{2,6} : new[]{1,2,3,6};
             var payload = new JavaScriptSerializer().Serialize(new { keyword=q, filter=new { type=types, nsfw=false } });
-            if(PublicOptions.Enabled("neodb.social"))lookups.Add(Within(8,t,ct=>NeoMatches(q,kind,ct)));
+            Task<List<MatchItem>> neoSearch=null;
+            if(PublicOptions.Enabled("neodb.social")){
+                neoSearch=Within(16,t,ct=>NeoMatches(q,kind,ct,10));
+                lookups.Add(neoSearch);
+            }
             if(PublicOptions.Enabled("api.bgm.tv"))lookups.Add(BangumiMatches());
             var subjectIndex=new Dictionary<string,int>();
             foreach (var m in await Task.Run(()=>LocalSearch(q,kind,year),t).ConfigureAwait(false)) Merge(m);
             bool expanded=false;
             var isbnSearch=kind=="书籍" && QueryIsbn(q)!=null;
 
+            Task<List<MatchItem>> editions=null;
+            string family=null;
             while (lookups.Count>0)
             {
                 var done=await Task.WhenAny(lookups).ConfigureAwait(false);
                 lookups.Remove(done);
                 var found=await done.ConfigureAwait(false);
                 t.ThrowIfCancellationRequested();
+                if(!isbnSearch && editions==null && (kind==null || kind=="书籍") &&
+                    PublicOptions.Enabled("neodb.social") && (done==neoSearch || expanded) &&
+                    FamilySeed(found,q) is MatchItem seed){
+                    var copy=Data.Copy(seed);
+                    family=copy.NeoWork;
+                    editions=BookFamily(copy,t);
+                    lookups.Add(editions);
+                }
                 foreach(var m in found) Merge(m);
                 if(lookups.Count==0 && !expanded && !isbnSearch && !list.Any(m=>QueryExact(m,q) && Evidence(m)>0)){
                     expanded=true;
-                    if(PublicOptions.Enabled("neodb.social"))lookups.Add(RecallOnline(q,kind,list.ToList(),t));
+                    if(PublicOptions.Enabled("neodb.social") || kind=="音乐" && PublicOptions.Enabled("musicbrainz.org")){
+                        lookups.Add(RecallOnline(q,kind,list.ToList(),t));
+                        if(PublicOptions.Enabled("neodb.social") && PublicOptions.Enabled("www.wikidata.org") && !list.Any(m=>Rank(m)>=4))
+                            lookups.Add(Within(9,t,ct=>TranslatedWorks(q,kind,ct)));
+                    }
                     lookups.Add(ExpandPeople());
                 }
                 if (firstOnline!=null && lookups.Count>0 && found.Any(m=>Rank(m)>0))
                 {
                     firstOnline(list.Where(m=>Rank(m)>0).OrderByDescending(m=>year!=null && m.Year==year)
-                        .ThenByDescending(m=>kind=="音乐" && QueryExact(m,q) && Data.Filled(m.MusicGroup)).ThenByDescending(Rank).ThenByDescending(Evidence).Take(20).Select(m=>Data.Copy(m)).ToList());
+                        .ThenByDescending(MusicSupport).ThenByDescending(m=>kind=="音乐" && QueryExact(m,q) && Data.Filled(m.MusicGroup)).ThenByDescending(Rank).ThenByDescending(Evidence).Take(20).Select(m=>Data.Copy(m)).ToList());
                 }
             }
             async Task<List<MatchItem>> ExpandPeople()
@@ -577,7 +600,7 @@ namespace Journal
                 prior.MusicGroup=First(prior.MusicGroup,m.MusicGroup);
                 var aliases=Titles(prior).Concat(Titles(m)).Where(Data.Filled).Distinct().Take(100).ToArray();
                 prior.Aliases=aliases; prior.ChineseName=First(prior.ChineseName,m.ChineseName);
-                if(book) MergeBook(prior,m);
+                if(book || prior.Kind=="书籍" && prior.Key==m.Key) MergeBook(prior,m);
                 else if(!AllowedCover(prior.Pic)) prior.Pic=m.Pic;
             }
             var same = list.Where(m => QueryExact(m, q)).ToList();
@@ -590,17 +613,22 @@ namespace Journal
             var singles = list.Where(m => m.Form == "单曲" && NeoKey(m.Key,"音乐")).ToList();
             var regional = list.FirstOrDefault(m=>m.Storefront=="tw" && Exact(m,q));
             bool knownAlbum = list.Any(m=>m.Form=="音乐专辑" && (NeoKey(m.Key,"音乐") || m.Key.StartsWith("/local/")) && Exact(m,q));
-            var relevant = list.Where(m=>Rank(m)>0 && (!isbnSearch || EditionIsbn(m.Isbn)==q)).ToList();
+            bool HasConfirmedAlternative(MatchItem m) => m.Form=="单曲" && m.Key.StartsWith("/local/") && Data.Filled(m.CollectionName) &&
+                singles.Any(n=>Exact(n,m.Name) && PerformerMatches(n.Who,m.Who) && (year==null || year==n.Year));
+            bool Related(MatchItem m) => family!=null && m.Kind=="书籍" && m.NeoWork==family;
+            var relevant = list.Where(m=>(Rank(m)>0 || Related(m)) && (!isbnSearch || EditionIsbn(m.Isbn)==q)).ToList();
             var top = relevant.OrderByDescending(m => year != null && m.Year == year && Exact(m, q))
-                .ThenByDescending(m => m.Form == "单曲" && Data.Filled(m.CollectionName) &&
+                .ThenByDescending(m => m.Form == "单曲" && !HasConfirmedAlternative(m) &&
                     (SearchKey(m.Name+m.Who)==queryKey || SearchKey(m.Who+m.Name)==queryKey ||
-                    m==regional && !knownAlbum || Exact(m,q) && singles.Any(n => Exact(n,m.Name) && PerformerMatches(n.Who,m.Who))))
+                    m==regional && !knownAlbum && Data.Filled(m.CollectionName)))
+                .ThenByDescending(m => !HasConfirmedAlternative(m))
                 .ThenByDescending(m => QueryExact(m, q))
+                .ThenByDescending(MusicSupport)
                 .ThenByDescending(m => kind=="音乐" && WorkTypes.FromMatch(m)=="专辑" && Data.Filled(m.MusicGroup))
                 .ThenByDescending(Rank)
                 .ThenByDescending(Evidence).ThenByDescending(m=>m.CommunityVotes.GetValueOrDefault())
                 .ThenByDescending(m=>ChineseTitles.Chinese(q) && ChineseTitles.Chinese(m.Name)).Take(30).ToList();
-            return top.Concat(relevant.Where(DoubanBook)).Distinct().ToList();
+            return top.Concat(relevant.Where(EditionCandidate)).Distinct().ToList();
         }
 
         static int? Count(string v)

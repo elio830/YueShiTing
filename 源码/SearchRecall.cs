@@ -157,7 +157,9 @@ namespace Journal
         static async Task<List<MatchItem>> RecallOnline(string q,string kind,List<MatchItem> candidates,CancellationToken t)
         {
             var queries=RecallQueries(q,candidates);var text=new SearchText(q);
-            var jobs=queries.Select(term=>Within(6,t,ct=>NeoMatches(term,kind,ct))).ToList();
+            var jobs=queries.Where(_=>PublicOptions.Enabled("neodb.social")).Select(term=>Within(6,t,ct=>NeoMatches(term,kind,ct))).ToList();
+            if(kind=="音乐" && PublicOptions.Enabled("musicbrainz.org") && queries.Count>0)
+                jobs.Add(Within(8,t,ct=>MusicMatches(queries[0],ct)));
             var results=(await Task.WhenAll(jobs).ConfigureAwait(false)).SelectMany(x=>x);
             // Retain exact local identifiers for title components. The combined query still has to match the creator.
             var local=queries.Take(2).SelectMany(term=>LocalSearch(term,kind).Where(m=>QueryExact(m,term)));

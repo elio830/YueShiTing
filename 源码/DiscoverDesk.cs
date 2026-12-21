@@ -107,7 +107,7 @@ namespace Journal
                 WorkTypes.ConflictingForms(pick.Kind,pick.Form,WorkTypes.FromMatch(snapshot.Item))) return;
             snapshot = Data.Copy(snapshot);
             var key = PickKey(pick);
-            if(Catalog.DoubanBook(pick.Item) && Catalog.DoubanBook(snapshot.Item) && pick.Item.Douban!=snapshot.Item.Douban)
+            if(Catalog.EditionCandidate(pick.Item) && Catalog.EditionCandidate(snapshot.Item) && !Catalog.SameBookEdition(pick.Item,snapshot.Item))
                 key=PickKey(Pick.From(snapshot.Item));
             previewSnapshots[key] = snapshot;
             matched[key] = snapshot.Item;
@@ -133,8 +133,8 @@ namespace Journal
             if (work.Discovered != null)
             {
                 work.Discovered = Data.Copy(work.Discovered);
-                if(Catalog.DoubanBook(snapshot.Item) && Catalog.DbPage(snapshot.Item,work.Discovered.Url)!=null)
-                    work.Discovered.Url=snapshot.Item.Douban;
+                if(Catalog.EditionCandidate(snapshot.Item) && (Catalog.DbPage(snapshot.Item,work.Discovered.Url)!=null || work.Discovered.Url==work.Discovered.Item?.Page))
+                    work.Discovered.Url=Catalog.DoubanBook(snapshot.Item)?snapshot.Item.Douban:snapshot.Item.Page;
                 work.Discovered.Item = Data.Copy(work.External.Item);
             }
             work.ChartLookupQueued = work.External.Pending;
@@ -177,7 +177,7 @@ namespace Journal
                 var m=originalEdition?.Item;
                 var choice=V();
                 Grid header=null;
-                var choose=Small(Catalog.DoubanBook(m) ? "换个版本" : "查找版本",()=>{
+                var choose=Small(Catalog.EditionCandidate(m) ? "换个版本" : "查找版本",()=>{
                     if(editions==null)
                     {
                         editions=new Lens(this,online);
@@ -192,7 +192,7 @@ namespace Journal
                         choice.Children.Add(new ScrollViewer {Content=editions,MaxHeight=420,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
                             VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
                         editions.MatchChanged+=value=>changedEdition=value!=null && value.Key!=m?.Key;
-                        if(Catalog.DoubanBook(m))
+                        if(Catalog.EditionCandidate(m))
                         {
                             editions.ChooseBook(m);
                         }
@@ -201,12 +201,12 @@ namespace Journal
                     choice.Visibility=Visibility.Visible;
                     choice.BringIntoView();
                 });
-                var summary=V(T(Catalog.DoubanBook(m) ? "豆瓣读书 · "+m.Line : "请核对作品名称和作者",12,Muted));
+                var summary=V(T(Catalog.DoubanBook(m) ? "豆瓣读书 · "+m.Line : Catalog.EditionCandidate(m) ? "NeoDB · "+m.Line : "请核对作品名称和作者",12,Muted));
                 header=Ends(summary,choose);
-                if(Catalog.DoubanBook(m))
+                if(Catalog.EditionCandidate(m))
                 {
                     var cover=originalEdition.Thumbnail;
-                    if(cover==null && m.Douban==pick.Item?.Douban)directoryCovers.TryGetValue(PickKey(pick),out cover);
+                    if(cover==null && Catalog.SameBookEdition(m,pick.Item))directoryCovers.TryGetValue(PickKey(pick),out cover);
                     var line=Columns("70","*");
                     At(line,Pictures.Preview(this,Pick.From(m),m,cover,online,58,76),0);At(line,header,1);
                     header=line;
@@ -240,7 +240,7 @@ namespace Journal
                         error.Visibility=Visibility.Visible;
                         return;
                     }
-                    if(existing==null && Catalog.DoubanBook(selected?.Item))
+                    if(existing==null && Catalog.EditionCandidate(selected?.Item))
                     {
                         Data.Check(Experienced(Pick.From(selected.Item))==null,"这版书已经在作品库里了。");
                         if(changedEdition)
@@ -254,7 +254,7 @@ namespace Journal
                         throw new InvalidOperationException("这版书已在作品库里，请核对后再保存。");
                     if(!changedEdition && existing!=null && selected==initialSnapshot)selected=null;
                     SaveWork(work, false, selected);
-                    if(changedEdition && selected!=null && Catalog.DoubanBook(selected.Item))
+                    if(changedEdition && selected!=null && Catalog.EditionCandidate(selected.Item))
                         RememberPreview(pick,selected,null);
                     StopPreview();
                     Sidebar();
@@ -1118,7 +1118,7 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                         x.Year, creator==null ? x.By : null, x.Item?.Publisher,
                         x.Item?.TranslatorCredit,
                         Catalog.DoubanBook(x.Item) ? "豆瓣读书" : null,
-                        x.Kind=="书籍" && Data.Filled(x.Item?.Isbn) ? "ISBN "+x.Item.Isbn : null, x.Item?.Key?.StartsWith("/song/")==true ? x.Item.CollectionName : null,
+                        x.Kind=="书籍" && Data.Filled(x.Item?.Isbn) ? "ISBN "+x.Item.Isbn : null, x.Track ? x.Item?.CollectionName : null,
                         x.Kind!="音乐" && x.Display!=x.Title ? x.Title : null }.Where(Data.Filled).Distinct());
                     var rt = T(rateLine(x), 12, Rust, true);
                     rt.ToolTip=string.Join("\n",Scores(x).Values.Select(RateText));
@@ -1256,9 +1256,9 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                     var results=await Catalog.MoreArtistSongs(creator,q,t);
                     if(t.IsCancellationRequested || within.Text.Trim()!=q) return;
                     foreach(var song in results)
-                        if(!all.Any(pick=>pick.Item?.Key==song.Item.Key)) { extraSongs.Add(song); all.Add(song); }
+                        if(!all.Any(pick=>PickKey(pick)==PickKey(song))) { extraSongs.Add(song); all.Add(song); }
                     musicForm.SelectedItem="单曲";
-                    sourceStatus.Text=results.Count>0 ? "MusicBrainz · 找到 "+results.Count+" 条歌手署名匹配的歌曲" : "MusicBrainz 未返回这位歌手的匹配歌曲。";
+                    sourceStatus.Text=results.Count>0 ? "找到 "+results.Count+" 条署名匹配的歌曲，请核对版本。" : "暂未找到这位音乐人的匹配歌曲。";
                     draw();
                 }
                 catch { if(!t.IsCancellationRequested) sourceStatus.Text="歌曲目录暂不可用，可重试。"; }
@@ -1380,7 +1380,7 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                     var merged=Catalog.OrderCredits(creator,fresh.Concat(extraSongs),creator.Kind=="影视"?all:originalCredits);
                     all.Clear();
                     all.AddRange(merged);
-                    sourceStatus.Text=creator.Kind=="音乐" ? "MusicBrainz · 署名匹配，可能有同名音乐人或缺项" : creator.DirectoryStatus+" · 已合并本地结果，目录可能有缺项";
+                    sourceStatus.Text=creator.DirectoryStatus+" · 已合并本地结果，目录可能有缺项";
                     draw();
                     if(creator.Kind=="影视") BatchImdb();
                 }

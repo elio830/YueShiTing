@@ -122,7 +122,29 @@ namespace Journal
 
         internal static async Task<byte[]> BookThumbnail(MatchItem m,bool online,CancellationToken t)
         {
-            if(online && (NeoBookImage(m)||m.Pic!=null && m.Pic.StartsWith("https://covers.openlibrary.org/")))return await DownloadCover(m.Pic,t).ConfigureAwait(false);
+            if(NeoBookImage(m)){
+                // Key by the complete URL so a new printing never reuses an earlier cover.
+                string key;
+                using(var hash=System.Security.Cryptography.SHA256.Create())
+                    key=BitConverter.ToString(hash.ComputeHash(System.Text.Encoding.UTF8.GetBytes(m.Pic))).Replace("-","");
+                var path=Path.Combine(CacheDir,"NeoDB书封",key+".jpg");
+                try{
+                    if(File.Exists(path) && new FileInfo(path).Length<=120000){
+                        var saved=File.ReadAllBytes(path);
+                        if(Pictures.Safe(saved)!=null)return saved;
+                    }
+                }catch(IOException){}catch(UnauthorizedAccessException){}
+                if(!online || !PublicOptions.Enabled("neodb.social"))return null;
+                var thumb=await DownloadCover(m.Pic,t).ConfigureAwait(false);
+                if(thumb!=null)try{
+                    var dir=Directory.CreateDirectory(Path.GetDirectoryName(path));
+                    File.WriteAllBytes(path,thumb);
+                    foreach(var old in dir.GetFiles("*.jpg").OrderByDescending(f=>f.LastWriteTimeUtc).Skip(480))old.Delete();
+                }catch(IOException){}catch(UnauthorizedAccessException){}
+                return thumb;
+            }
+            if(online && m.Pic!=null && m.Pic.StartsWith("https://covers.openlibrary.org/"))return await DownloadCover(m.Pic,t).ConfigureAwait(false);
+            if(NeoKey(m.Key,"书籍"))return null;
             var image=BookImage(m.Pic);
             var page=DbPage(m,m.Douban);
             if(page==null)return null;

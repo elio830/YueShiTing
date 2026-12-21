@@ -71,7 +71,10 @@ namespace Journal
                 var desc=EntityDescription(p); var human=Claims(p,"P31").Contains("Q5") || p.ContainsKey("fromNameIndex");
                 if(kind=="影视" && (!human || !DirectorOccupation(roles,desc))) continue;
                 if(kind=="书籍" && (!human || !roles.Intersect(new[]{"Q36180","Q482980","Q6625963","Q49757","Q214917"}).Any() && !Is(desc,@"(?i)writer|author|novelist|poet|playwright|作家|诗人|詩人|小说家|小說家"))) continue;
-                if(kind=="音乐" && !Is(apple,@"^[1-9]\d{0,12}$")) continue;
+                if(kind=="音乐" && !Is(apple,@"^[1-9]\d{0,12}$")){
+                    if(!Guid.TryParseExact(RefId(p,"P434"),"D",out var artistId))continue;
+                    apple="MB"+artistId.ToString("N");
+                }
                 var key=kind=="音乐"?apple:id;
                 var h=KnownCreatorId(key,kind) ?? new CreatorHit{Id=key, Kind=kind, Name=EntityName(p,"zh-hans","zh","zh-hant","en"),
                     Original=EntityName(p,"en"), Info=First(desc,"Wikidata · "+kind+"创作者"), Aliases=EntityNames(p).ToArray(), OpenLibraryIds=Claims(p,"P648").Where(AuthorId).ToArray()};
@@ -203,6 +206,14 @@ namespace Journal
 
         static async Task<List<MatchItem>> NeoMatches(string q,string kind,CancellationToken t,int seconds=5)
         {
+            if(kind=="影视"){
+                // A mixed catalog page can be crowded out by unrelated music and books.
+                var groups=await Task.WhenAll(new[]{"movie","tv"}.Select(category=>Partial(async ()=>{
+                    var page=await DirectoryJson(Neo+"/api/catalog/search?query="+E(q)+"&category="+category,t,seconds).ConfigureAwait(false);
+                    return Rows(page).Select(FromNeo).Where(m=>m?.Kind=="影视").ToList();
+                },t))).ConfigureAwait(false);
+                return groups.SelectMany(group=>group).ToList();
+            }
             var param=kind=="书籍"?"&category=book":kind=="音乐"?"&category=music":"";
             var j=await DirectoryJson(Neo+"/api/catalog/search?query="+E(q)+param,t,seconds).ConfigureAwait(false);
             return Rows(j).Select(FromNeo).Where(m=>m!=null && (kind==null||kind==m.Kind)).Take(24).ToList();
@@ -223,9 +234,9 @@ namespace Journal
                 var results=new List<MatchItem>();
                 if(Data.Filled(alt) && SearchKey(alt)!=queryKey)
                 {
-                    var sources=await Task.WhenAll(Partial(()=>NeoMatches(alt,x.Kind,t),t),DirectSearch(alt,x.Kind,t)).ConfigureAwait(false);
+                    var sources=await Partial(()=>NeoMatches(alt,x.Kind,t),t).ConfigureAwait(false);
                     var credits=new HashSet<string>(by.SelectMany(EntityNames).Select(PersonKey));
-                    foreach(var m in sources.SelectMany(v=>v).Where(m=>Titles(m).Any(n=>names.Contains(SearchKey(n))) && AliasIdentity(w,m) && (m.Who??"").Split('、').Any(c=>credits.Contains(PersonKey(c)))))
+                    foreach(var m in sources.Where(m=>Titles(m).Any(n=>names.Contains(SearchKey(n))) && AliasIdentity(w,m) && (m.Who??"").Split('、').Any(c=>credits.Contains(PersonKey(c)))))
                     {
                         m.Aliases=Titles(m).Concat(labels).Distinct().Take(100).ToArray(); results.Add(m);
                     }

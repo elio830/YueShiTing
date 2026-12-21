@@ -49,10 +49,13 @@ namespace Journal
             else
             {
                 var linked=Within(8,t,ct=>WikiPeople(q,kind,ct,shared));
-                a.AddRange(await linked.ConfigureAwait(false));
+                var names=PublicOptions.Enabled("musicbrainz.org") ? Within(9,t,ct=>ArtistNames(q,ct)) : Task.FromResult(new List<CreatorHit>());
+                // Prefer a linked multilingual identity over a name-only match at equal rank.
+                a.InsertRange(0,await linked.ConfigureAwait(false));
+                a.AddRange(await names.ConfigureAwait(false));
             }
 
-            if(kind!="书籍" && query.Key.Length>=2 && (kind=="影视" || ChineseTitles.Chinese(q)) && !a.Any(h=>PersonRank(query,h)>=4))
+            if(kind!="书籍" && query.Key.Length>=2 && PublicOptions.Enabled("neodb.social") && !a.Any(h=>PersonRank(query,h)>=4))
                 a.AddRange(await Within(kind=="影视"?3:7,t,ct=>CreditedPeople(q,kind,ct)).ConfigureAwait(false));
             var merged=new List<CreatorHit>();
             foreach(var hit in a) {int i=merged.FindIndex(h=>SamePerson(h,hit));if(i<0)merged.Add(hit);else merged[i]=MergePerson(merged[i],hit);}
@@ -68,18 +71,10 @@ namespace Journal
             var url=Neo+"/api/catalog/search?query="+E(q)+"&category="+(kind=="影视"?"movie":"music");
             var result=await DirectoryJson(url,t,4).ConfigureAwait(false);
             if(kind=="影视")return DirectorsFromCredits(q,result);
-            var candidates=new List<CreatorHit>();
-            var names=Rows(result).SelectMany(r=>Arr(r,"artist").OfType<string>()).Distinct();
-            foreach(var name in names.Where(n=>PersonKey(n).Contains(PersonKey(q))).Take(3))
-            {
-                var pair=Regex.Match(name,@"^([\u3400-\u9fff·・ ]+?)\s+([A-Za-z][A-Za-z .'\-]{2,70})$");
-                if(!pair.Success || !PersonKey(pair.Groups[1].Value).Contains(PersonKey(q)))continue;
-                var latin=pair.Groups[2].Value;
-                var rows=await AppleRows("search?country=us&media=music&entity=musicArtist&limit=10&term="+E(latin),t).ConfigureAwait(false);
-                var ids=rows.Where(x=>PersonKey(S(x,"artistName"))==PersonKey(latin)).Select(x=>S(x,"artistId")).Where(id=>Is(id,@"^[1-9]\d{0,12}$")).Distinct().ToList();
-                if(ids.Count==1)candidates.Add(new CreatorHit{Kind=kind,Id=ids[0],Name=pair.Groups[1].Value,Original=latin,Info="NeoDB 双语署名 · Apple Music，注意同名音乐人"});
-            }
-            return candidates;
+            return Rows(result).SelectMany(r=>Arr(r,"artist").OfType<string>())
+                .Where(n=>Data.Filled(n) && PersonKey(n).Contains(PersonKey(q))).Distinct().Take(8)
+                .Select(n=>new CreatorHit{Kind="音乐", Name=n, Id="NM"+StableId(n),
+                    Info="NeoDB · 按音乐署名检索，请核对同名音乐人"}).ToList();
         }
 
         internal static List<CreatorHit> DirectorsFromCredits(string q,Json result)
@@ -123,10 +118,18 @@ namespace Journal
         internal static async Task<List<Pick>> Credits(CreatorHit h, CancellationToken t,Func<BookBatch,Task> first=null)
         {
             List<Pick> a;
+            var extra=PublicOptions.Enabled("neodb.social") && !h.ByTitle && !h.Id.StartsWith("ND")
+                ? Within(16,t,ct=>SignedCatalog(h,null,ct)) : Task.FromResult(new List<Pick>());
             if(h.Kind=="书籍") a=await BookCredits(h,t,first).ConfigureAwait(false);
             else if(h.Kind=="影视") a=h.Id.StartsWith("ND") ? await DirectorList(h,t).ConfigureAwait(false) : await SignedDirectory(h,t).ConfigureAwait(false);
-            else a=await ArtistCredits(h,t).ConfigureAwait(false);
+            else a=await Within(17,t,ct=>ArtistCredits(h,ct)).ConfigureAwait(false);
+            var signed=await extra.ConfigureAwait(false);
             t.ThrowIfCancellationRequested();
+            if(h.Kind=="音乐")h.DirectoryStatus=a.Count>0?"MusicBrainz "+a.Count+" 项":null;
+            if(signed.Count>0){
+                h.DirectoryStatus=string.Join(" ／ ",new[]{h.DirectoryStatus,"NeoDB 署名 "+signed.Count+" 项（请核对同名）"}.Where(Data.Filled));
+                a=signed.Concat(a).ToList();
+            }
             var fresh=OrderCredits(h,a,new List<Pick>());
             if(!h.ByTitle) RememberCredits(h,fresh);
             else

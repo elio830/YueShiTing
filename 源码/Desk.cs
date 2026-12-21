@@ -166,7 +166,7 @@ namespace Journal
             lib = l;
             Catalog.IndexLibrary(lib.Works);
             LoadAppearance();
-            Title = "阅视听 · 1.29.0-preview.11";
+            Title = "阅视听 · 1.29.0-preview.12";
             Width = Math.Min(1110, SystemParameters.WorkArea.Width);
             Height = Math.Min(770, SystemParameters.WorkArea.Height);
             MinWidth = 765;
@@ -709,10 +709,10 @@ namespace Journal
                 if (updated.Discovered != null && !updated.Discovered.Same(Pick.From(snap.Item)) &&
                     !(live.External?.ReferenceEdition == true && live.External.Item.Key == snap.Item.Key))
                     updated.Discovered = null;
-                if(updated.Discovered!=null && Catalog.DoubanBook(snap.Item))
+                if(updated.Discovered!=null && Catalog.EditionCandidate(snap.Item))
                 {
                     updated.Discovered.Item=Data.Copy(snap.Item);
-                    if(Catalog.DbPage(snap.Item,updated.Discovered.Url)!=null)updated.Discovered.Url=snap.Item.Douban;
+                    if(Catalog.DbPage(snap.Item,updated.Discovered.Url)!=null)updated.Discovered.Url=Catalog.DoubanBook(snap.Item)?snap.Item.Douban:snap.Item.Page;
                 }
                 var next = lib.Next();
                 next.Works[next.Works.FindIndex(z => z.Id == id)] = updated;

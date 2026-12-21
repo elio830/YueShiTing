@@ -281,7 +281,7 @@ namespace Journal
                 local = FilterMusic(local);
                 if(!online && Catalog.QueryIsbn(title)==null)
                 {
-                    var anchor=local.FirstOrDefault(m=>Catalog.DoubanBook(m) && Data.Filled(m.BookWork) && Catalog.SearchRank(title,m)>=4);
+                    var anchor=Catalog.FamilySeed(local,title) ?? local.FirstOrDefault(m=>Catalog.DoubanBook(m) && Data.Filled(m.BookWork) && Catalog.SearchRank(title,m)>=4);
                     if(anchor!=null)
                         local=local.Concat(Catalog.CachedEditions(anchor)).GroupBy(m=>m.Key).Select(g=>g.First()).ToList();
                 }
@@ -323,7 +323,7 @@ namespace Journal
                     list.All(m=>Catalog.SearchRank(title,m)==1) ? "找到几个近似名称，请核对作品和创作者后选择。" : "请选择你体验的作品，平台资料可能不完整。";
                 if(Data.Filled(report.Note))status.Text+="\n"+report.Note;
                 if(seed!=null)status.Text="正在为「"+who+"」的作品选版本。请核对作者与版本；原作目录也保留在候选中。";
-                if(list.Any(Catalog.DoubanBook) && (kind=="书籍" || list.First().Kind=="书籍"))
+                if(list.Any(Catalog.EditionCandidate) && (kind=="书籍" || list.First().Kind=="书籍"))
                 {
                     heading.Text="选书的版本";
                     status.Text = Catalog.QueryIsbn(query)!=null ? "已按 ISBN 匹配，请核对封面和出版信息。" :
@@ -353,10 +353,10 @@ namespace Journal
         {
             ChoosingBook=false;
             var target=body;
-            var editions=list.Where(Catalog.DoubanBook).GroupBy(m=>m.Douban).Select(g=>g.First()).ToList();
+            var editions=list.Where(Catalog.EditionCandidate).GroupBy(Catalog.EditionId).Select(g=>g.First()).ToList();
             if(editions.Count>0)
             {
-                var other=list.Where(m=>!Catalog.DoubanBook(m)).ToList();
+                var other=list.Where(m=>!Catalog.EditionCandidate(m)).ToList();
                 var first=other.Where(m=>m.Kind!="书籍" && Catalog.SearchRank(query,m)>=8).ToList();
                 if(first.Count>0)Candidates(first,pending);
                 target=V();
@@ -448,14 +448,14 @@ namespace Journal
             Catalog.AddRymArchive(initial);
             Current = initial;
             Draw(initial);
-            if(online && saved!=null && Catalog.DoubanBook(m) && previous?.Item!=null && !same)
+            if(online && saved!=null && Catalog.EditionCandidate(m) && previous?.Item!=null && !same)
             {
                 try { saved(Data.Copy(initial)); }
                 catch(Exception ex){Working=false;status.Text="版本未保存："+ex.Message;ChooseButtons();return;}
             }
             if (!online)
             {
-                if(saved!=null && Catalog.DoubanBook(m) && !same)
+                if(saved!=null && Catalog.EditionCandidate(m) && !same)
                 {
                     try { saved(Current); previous=Current; }
                     catch(Exception ex){status.Text="版本未保存："+ex.Message;ChooseButtons();return;}
@@ -529,6 +529,7 @@ namespace Journal
             At(g, Gap(artwork, 0, 0, 14, 0), 0);
             string identity = s.Scores.Any(r => r.Site == "MusicBrainz") ? "MusicBrainz · 音乐资料" :
                 Catalog.DoubanBook(m) ? "豆瓣读书  /  已选版本" :
+                Catalog.EditionCandidate(m) ? "NeoDB  /  已选版本" :
                 Catalog.DirectoryOnly(m) ? "目录条目  /  未确认平台版本" : "MATCHED RECORD   /   已匹配";
             At(g, V(Eyebrow(identity, Rust), Gap(ChineseTitles.Label(Pick.From(m), online, 19, Ink), 0, 3, 0, 3), T(m.Line, 12, Muted)), 1);
             body.Children.Add(Gap(g, 0, 0, 0, 8));

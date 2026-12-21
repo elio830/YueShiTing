@@ -66,18 +66,28 @@ namespace Journal
         {
             return await MusicDirectory(h,null,t).ConfigureAwait(false);
         }
-        internal static Task<List<Pick>> MoreArtistSongs(CreatorHit h,string title,CancellationToken t)=>MusicDirectory(h,title,t);
+        internal static async Task<List<Pick>> MoreArtistSongs(CreatorHit h,string title,CancellationToken t){
+            if(!Data.Filled(title))return new List<Pick>();
+            var mb=Within(14,t,ct=>MusicDirectory(h,title,ct));
+            var neo=Within(10,t,ct=>SignedCatalog(h,title,ct));
+            var songs=(await Task.WhenAll(mb,neo).ConfigureAwait(false)).SelectMany(x=>x);
+            return songs.Concat(PriorWorks(h).Where(p=>SearchKey(p.Title)==SearchKey(title)))
+                .Where(p=>p.Track).GroupBy(p=>p.Item?.Key ?? p.Url ?? p.Title).Select(g=>g.First()).ToList();
+        }
         static async Task<List<Pick>> MusicDirectory(CreatorHit h,string title,CancellationToken t){
             var result=new List<Pick>();
             if(!PublicOptions.Enabled("musicbrainz.org")||h==null||h.Kind!="音乐")return result;
             string Quote(string v)=>"\""+v.Replace("\\"," ").Replace("\""," ")+"\"";
             var artist=First(h.Original,h.Name);if(!Data.Filled(artist))return result;
             var track=Data.Filled(title);var key=track?"recording":"release-group";
-            var q="artist:"+Quote(artist)+(track?" AND recording:"+Quote(title):"");
+            var identified=h.Id!=null && h.Id.StartsWith("MB") && h.Id.Length==34;
+            var idFilter=identified ? Guid.ParseExact(h.Id.Substring(2),"N").ToString("D") : null;
+            var q=(identified ? "arid:"+idFilter : "artist:"+Quote(artist))+(track?" AND recording:"+Quote(title):"");
             var response=await MusicBrainz(key+"/?query="+E(q)+"&limit=50&fmt=json",t).ConfigureAwait(false);
             var names=new HashSet<string>(h.Names().Where(Data.Filled).Select(PersonKey));
-            var rows=Rows(response,key+"s").Where(r=>Rows(r,"artist-credit").Count()==1 && names.Contains(PersonKey(S(Rows(r,"artist-credit").First(),"name")))).ToList();
-            string Id(Json r)=>S(Rows(r,"artist-credit").First()["artist"] as Json,"id");
+            string Id(Json r)=>S(Obj(Rows(r,"artist-credit").First(),"artist"),"id");
+            var rows=Rows(response,key+"s").Where(r=>Rows(r,"artist-credit").Count()==1 &&
+                (identified ? Id(r)==idFilter : names.Contains(PersonKey(S(Rows(r,"artist-credit").First(),"name"))))).ToList();
             if(rows.Select(Id).Where(Data.Filled).Distinct().Count()!=1)return result;
             foreach(var r in rows){var type=S(r,"primary-type");var name=S(r,"title");var id=S(r,"id");
                 if(!Data.Filled(name)||!Is(id,@"^[a-f0-9-]{36}$")||(!track&&!new[]{"Album","EP","Single"}.Contains(type))||(track&&!SearchKey(name).Contains(SearchKey(title))))continue;
@@ -158,8 +168,9 @@ namespace Journal
             if(h.Kind=="音乐")
             {
                 var distinct=online.Concat(local).GroupBy(p=>p.Item?.Key ?? p.Url ?? p.Title).Select(g=>g.First()).ToList();
-                var tracks=distinct.Where(p=>p.Item?.Key?.StartsWith("/song/")==true).ToList();
-                var represented=tracks.ToLookup(p=>p.Item.CollectionId);
+                // Keep actual recordings ahead of single releases in existing local catalogs.
+                var tracks=distinct.Where(p=>p.Track).OrderByDescending(p=>p.Item?.Key?.StartsWith("/song/")==true).ToList();
+                var represented=tracks.Where(p=>p.Item!=null).ToLookup(p=>p.Item.CollectionId);
                 var albums=distinct.Where(p=>p.Album).OrderByDescending(p=>
                     p.Item?.Key?.StartsWith("/apple/")==true ? represented[p.Item.Key.Substring(7)].Count() : 0).ToList();
                 var first=albums.Take(3).Concat(tracks.Take(5)).ToList();

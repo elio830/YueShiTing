@@ -29,7 +29,7 @@ namespace Journal
                 return hits.Count==1?primary.Concat(hits[0].Person.Names().Select(PersonKey)).Where(Data.Filled).Distinct().ToArray():primary;
             }
         }
-        static bool SafeCreator(CreatorHit h) => h!=null && Data.Filled(h.Name) && Data.Kinds.Contains(h.Kind) && (h.Kind=="影视" && Is(h.Id,@"^ND[A-F0-9]{24}$") || Is(h.Id,@"^(Q[1-9]\d{0,12}|OL[1-9]\d{0,12}A|[1-9]\d{0,12})$"));
+        static bool SafeCreator(CreatorHit h) => h!=null && Data.Filled(h.Name) && Data.Kinds.Contains(h.Kind) && (h.Kind=="音乐" && Is(h.Id,@"^(?:NM[A-F0-9]{24}|MB[a-f0-9]{32})$") || h.Kind=="影视" && Is(h.Id,@"^ND[A-F0-9]{24}$") || Is(h.Id,@"^(Q[1-9]\d{0,12}|OL[1-9]\d{0,12}A|[1-9]\d{0,12})$"));
         static string PageKey(CreatorHit h)=>h.Kind+"-"+h.Id;
         static void IndexPage(CreditPage p)
         {

@@ -17,7 +17,7 @@ namespace Journal
         internal bool ChoosingBook { get; private set; }
         internal async void ChooseBook(MatchItem selected)
         {
-            if(!Catalog.DoubanBook(selected)){ Search(query,kind,creator,true);return; }
+            if(!Catalog.EditionCandidate(selected)){ Search(query,kind,creator,true);return; }
             var t=Next();
             ChoosingBook=true;
             status.Text="正在查找这本书的其他版本…";
@@ -48,11 +48,11 @@ namespace Journal
         const int EditionPageSize=6;
         readonly SemaphoreSlim imageSlots=new SemaphoreSlim(3);
         readonly Dictionary<string,Task<byte[]>> thumbnails=new Dictionary<string,Task<byte[]>>();
-        static string ImageKey(MatchItem m)=>m.Douban+"|"+m.Pic;
+        static string ImageKey(MatchItem m)=>Catalog.EditionId(m)+"|"+m.Pic;
 
         byte[] ChoiceThumbnail(MatchItem m)
         {
-            if(Catalog.DoubanBook(m) && thumbnails.TryGetValue(ImageKey(m),out var task)
+            if(Catalog.EditionCandidate(m) && thumbnails.TryGetValue(ImageKey(m),out var task)
                 && task.Status==TaskStatus.RanToCompletion)return task.Result;
             return null;
         }
@@ -97,7 +97,7 @@ namespace Journal
             detail.VerticalAlignment=VerticalAlignment.Center;
             At(grid,detail,1);
             button.Content=grid;
-            if(online || Catalog.BookImage(m.Pic)!=null)
+            if(online || Catalog.NeoBookImage(m) || Catalog.BookImage(m.Pic)!=null)
             {
                 var token=active.Token;
                 button.Loaded+=async (s,e)=>{
@@ -121,8 +121,8 @@ namespace Journal
             var count=T("",13,Green,true);
             var term=Name(Box(),"筛选豆瓣版本");
             term.MaxLength=80;
-            term.ToolTip="输入出版社、译者或年份，可用空格组合";
-            var placeholder=T("筛选出版社、译者或年份",12,Muted);
+            term.ToolTip="输入作者、出版社、译者、年份或 ISBN，可用空格组合";
+            var placeholder=T("筛选作者、出版社、译者、年份或 ISBN",12,Muted);
             placeholder.Margin=new Thickness(10,0,0,0);
             placeholder.IsHitTestVisible=false;
             var filter=new Grid();
@@ -143,11 +143,7 @@ namespace Journal
             if(filtering)body.Children.Add(Gap(filter,0,0,0,7));
             body.Children.Add(rows);
             var orderByTitle=Catalog.QueryTitle(Catalog.LookupTitle(query),out var year);
-            var ordered=editions.OrderByDescending(m=>year!=null && m.Year==year)
-                .ThenByDescending(m=>Catalog.QueryExact(m,orderByTitle))
-                .ThenByDescending(m=>Data.Filled(m.BookWork))
-                .ThenByDescending(m=>ChineseTitles.Chinese(m.Name))
-                .ThenByDescending(m=>Data.Filled(m.Publisher)).ToList();
+            var ordered=Catalog.OrderEditions(editions,orderByTitle,year);
             bool near=editions.All(m=>Catalog.SearchRank(query,m)==1);
             void DrawPage()
             {
@@ -157,13 +153,21 @@ namespace Journal
                 var hits=search.Key=="" ? ordered : ordered.Where(m=>search.Matches(m.Name,m.Who,m.Publisher,m.Year,m.Translator,m.Isbn,m.Binding)).ToList();
                 var pages=Math.Max(1,(hits.Count+EditionPageSize-1)/EditionPageSize);
                 page=Math.Max(0,Math.Min(pages-1,page));
-                count.Text=(near?"近似名称 · ":"")+"豆瓣读书  ·  "+hits.Count+" 条"+(hits.Any(m=>Catalog.NeoKey(m.Key,"书籍"))?"  ·  版本资料来自 NeoDB":"");
+                count.Text=(near?"近似名称 · ":"")+"出版版本  ·  "+hits.Count+" 条"+(hits.Any(m=>Catalog.NeoKey(m.Key,"书籍"))?"  ·  版本资料来自 NeoDB":"");
                 nav.Visibility=pages>1 && !pending?Visibility.Visible:Visibility.Collapsed;
                 previousPage.IsEnabled=page>0;nextPage.IsEnabled=page+1<pages;
                 number.Text=(page+1)+" / "+pages;
                 rows.Children.Clear();
-                foreach(var m in hits.Skip(page*EditionPageSize).Take(EditionPageSize))
+                string last=null;
+                foreach(var m in hits.Skip(page*EditionPageSize).Take(EditionPageSize)){
+                    var group=Catalog.FamilyId(m);
+                    if(group!=last && hits.Any(x=>Catalog.FamilyId(x)!=group)){
+                        var first=ordered.First(x=>Catalog.FamilyId(x)==group);
+                        rows.Children.Add(Gap(T(first.Name+" · "+(Data.Filled(first.Who)?first.Who:"作者待核对"),12,Muted,true),0,3,0,5));
+                    }
+                    last=group;
                     rows.Children.Add(Gap(EditionButton(m),0,0,0,6));
+                }
                 if(hits.Count==0)rows.Children.Add(Gap(T("没有符合条件的版本，试试少填几个字。",12,Muted),0,5,0,10));
                 if(!pending && pages>1)
                 {
