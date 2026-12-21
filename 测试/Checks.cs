@@ -7,6 +7,8 @@ namespace Journal {
             Console.WriteLine("PASS " + label);
         }
         [STAThread] static void Main(string[] args) {
+            var cover = UI.LibraryArt.Value;
+            Require(cover.IsFrozen && cover.ImageSource.Width > 0 && cover.Stretch == System.Windows.Media.Stretch.UniformToFill, "offline library cover");
             var list = Shelves.ReadImported(args[0]);
             Require(list.Rows.Count == 2 && list.Rows[0].Value.Title == "末班车经过春天", "sample import and order");
             Require(Catalog.DirectoryPeople().Any(h => h.Id == "Q25191"), "embedded director credits");

@@ -2,7 +2,7 @@
 
 - 二维码编码使用 [ZXing.Net 0.16.10](https://github.com/micjahn/ZXing.Net)，作者 Michael Jahn，基于 ZXing。随程序嵌入未修改的 .NET Framework 4.8 组件。[Apache License 2.0 全文](ZXing.Net-LICENSE.txt)。组件沿用 Apache 2.0 许可。源码构建时从 NuGet 获取依赖，WebView2 许可和 NOTICE 随构建结果分发。MIT 许可只覆盖作者有权授权的代码和文档，不替代第三方条款。
 - 作品资料可能来自 [Open Library](https://openlibrary.org/developers/api)、[Wikidata](https://www.wikidata.org/wiki/Wikidata:Data_access) 与 [MusicBrainz](https://musicbrainz.org/doc/About/Data_License)。目录条目、评分与具体出版版本可能不一致。请以原站为准，转载前核对该项内容的许可。
-- 软件可展示用户导入的资料、旧版快照和外部链接。平台名称、商标、封面、文字和榜单归相应权利人所有。列出来源不表示平台背书，也不授予转载权。公开预览包未附原版榜单排名、原版私用索引或馆藏背景图。
+- 软件可展示用户导入的资料、旧版快照和外部链接。平台名称、商标、封面、文字和榜单归相应权利人所有。列出来源不表示平台背书，也不授予转载权。公开预览包未附原版榜单排名或原版私用索引。自 preview.11 起内置作者确认的 AI 生成馆藏横幅。
 - 原站阅读器采用 Microsoft WebView2 SDK 1.0.4370.26，随包保留 Microsoft 版权声明、许可条款和免责声明，见 `组件/原站阅读器/LICENSE.txt` 和同目录的 `NOTICE.txt`。运行时由系统环境单独提供。
 - .NET Framework 由 Windows 环境提供。示例手记和示例榜单为演示编写。
 

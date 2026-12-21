@@ -166,7 +166,7 @@ namespace Journal
             lib = l;
             Catalog.IndexLibrary(lib.Works);
             LoadAppearance();
-            Title = "阅视听 · 1.29.0-preview.10";
+            Title = "阅视听 · 1.29.0-preview.11";
             Width = Math.Min(1110, SystemParameters.WorkArea.Width);
             Height = Math.Min(770, SystemParameters.WorkArea.Height);
             MinWidth = 765;
@@ -367,7 +367,7 @@ namespace Journal
             add.Background = B("#F4DFAB"); add.Foreground = B("#253D32");
             var words = V(T(Heading(), 32, "#FFFFFF", true), Gap(T(stats, 13, "#E0E9DA"), 0, 4, 0, 11), add);
             var hero = Card(words, Green, 19, null);
-            hero.Background = Assets.Has("LibraryCover") ? (Brush)UI.LibraryArt.Value : new LinearGradientBrush(Color.FromRgb(25,64,55),Color.FromRgb(59,103,83),12);
+            hero.Background = UI.LibraryArt.Value;
             DockTop(p, Gap(hero, 0, 0, 0, 18));
             finder = Name(Box(term), "搜索标题、创作者、感想");
             finder.Padding = new Thickness(31, 5, 9, 5);

@@ -1,4 +1,4 @@
-﻿阅视听 · Windows 公开预览版 1.29.0-preview.10
+﻿阅视听 · Windows 公开预览版 1.29.0-preview.11
 © 2026 晃膀子的loafer
 
 完整解压至自己的可写目录，双击「阅视听.exe」。需要 .NET Framework 4.8 或兼容更新，内嵌原站阅读需要 WebView2 Runtime。

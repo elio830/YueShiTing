@@ -4,7 +4,7 @@
 
 一本放在 Windows 电脑里的私人手记。当天只打个分也行。几年后重读，点「再记一次」，上一次的文字和照片还留在原处。
 
-[下载 Windows 公开预览版](https://github.com/elio830/YueShiTing/releases/download/v1.29.0-preview.10/YueShiTing-1.29.0-preview.10-Windows.zip) · [查看所有版本与校验值](https://github.com/elio830/YueShiTing/releases) · [使用指南](docs/使用指南.md) · [更新与迁移](docs/更新与迁移.md)
+[下载 Windows 公开预览版](https://github.com/elio830/YueShiTing/releases/download/v1.29.0-preview.11/YueShiTing-1.29.0-preview.11-Windows.zip) · [查看所有版本与校验值](https://github.com/elio830/YueShiTing/releases) · [使用指南](docs/使用指南.md) · [更新与迁移](docs/更新与迁移.md)
 
 ## 写在前面
 
@@ -30,7 +30,7 @@
 
 ## 第一次使用
 
-1. 下载 `YueShiTing-1.29.0-preview.10-Windows.zip`。想自己改程序，请下载同一版本的 [Source code](https://github.com/elio830/YueShiTing/archive/refs/tags/v1.29.0-preview.10.zip)。
+1. 下载 `YueShiTing-1.29.0-preview.11-Windows.zip`。想自己改程序，请下载同一版本的 [Source code](https://github.com/elio830/YueShiTing/archive/refs/tags/v1.29.0-preview.11.zip)。
 2. 完整解压到自己可写的文件夹，打开 `阅视听.exe`。需要 Windows 桌面和 .NET Framework 4.8 或兼容的 4.x 更新版。免安装，无需注册。
 3. 点「记一部作品」，填名称并选择类别。查不到也可以自己记。体验时间可以写「去海边的火车上」。
 4. 从「备份与恢复」导出完整备份到另一块磁盘。**保留程序旁的「我的资料」文件夹**，换版本前先备份。

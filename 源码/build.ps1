@@ -11,6 +11,6 @@ $sources = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' | ForEach-O
 $refs += "/resource:$PSScriptRoot\zxing.dll,PhoneQrLibrary", "/resource:$PSScriptRoot\PhoneUpload.html,PhoneUpload"
 if ($Test) { $out = Join-Path $root '测试\Journal.Tests.exe'; $entry = 'Journal.Checks'; $target = 'exe'; $sources += Join-Path $root '测试\Checks.cs' } else { $out = Join-Path $root $ReleaseName; $entry = 'Journal.Program'; $target = 'winexe' }
 $logo = "/resource:$PSScriptRoot\Logo.png,AppLogo"
-& dotnet $csc /nologo /noconfig /nostdlib+ /utf8output /langversion:latest /optimize+ /deterministic+ /platform:anycpu "/target:$target" "/main:$entry" "/out:$out" "/win32icon:$PSScriptRoot\Journal.ico" "/win32manifest:$PSScriptRoot\app.manifest" "/resource:$PSScriptRoot\Theme.xaml,Theme" "/resource:$PSScriptRoot\人物署名.tsv,PersonCredits" $logo $refs $sources
+& dotnet $csc /nologo /noconfig /nostdlib+ /utf8output /langversion:latest /optimize+ /deterministic+ /platform:anycpu "/target:$target" "/main:$entry" "/out:$out" "/win32icon:$PSScriptRoot\Journal.ico" "/win32manifest:$PSScriptRoot\app.manifest" "/resource:$PSScriptRoot\Theme.xaml,Theme" "/resource:$PSScriptRoot\人物署名.tsv,PersonCredits" "/resource:$PSScriptRoot\馆藏封面.jpg,DefaultLibraryCover" $logo $refs $sources
 if ($LASTEXITCODE -ne 0) { throw 'Compilation failed.' }
 Write-Output "Built $out"

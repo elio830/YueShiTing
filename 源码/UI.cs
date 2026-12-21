@@ -253,7 +253,7 @@ namespace Journal
         public static readonly Lazy<ImageBrush> LibraryArt = new Lazy<ImageBrush>(() =>
         {
             var bitmap = new BitmapImage();
-            using (var stream = Assets.Open("LibraryCover"))
+            using (var stream = Assets.Has("LibraryCover") ? Assets.Open("LibraryCover") : typeof(UI).Assembly.GetManifestResourceStream("DefaultLibraryCover"))
             {
                 bitmap.BeginInit();
                 bitmap.CacheOption = BitmapCacheOption.OnLoad;
