@@ -64,7 +64,15 @@ namespace Journal
         public string Sub { get; set; }
         public string ShortReview { get; set; }
         public bool HasShortReview => Data.Filled(ShortReview);
-        public string Score { get; set; }
+        readonly decimal? score;
+        public string Score => Data.ScoreText(score);
+        public IEnumerable<double> StarFills => Stars(score);
+
+        internal static IEnumerable<double> Stars(decimal? score)
+        {
+            if (!score.HasValue) return null;
+            return Enumerable.Range(0, 5).Select(i => (double)Math.Max(0m, Math.Min(1m, score.Value / 2m - i)));
+        }
 
         readonly byte[] thumb;
         Func<Task<byte[]>> loadCover;
@@ -115,7 +123,7 @@ namespace Journal
             Mark = UI.Mark(w.Kind);
             Tint = UI.ColorFor(UI.Tint(w.Kind));
             Ink = UI.ColorFor(UI.Accent(w.Kind));
-            Score = Data.ScoreText(w.Score);
+            score = w.Score;
             Sub = string.Join(" · ", new[] { WorkTypes.Of(w) ?? w.Kind, w.Creator }.Where(Data.Filled));
             ShortReview = w.Impression;
         }
@@ -760,7 +768,11 @@ namespace Journal
             var rating = T(Data.ScoreText(w.Score), w.Score.HasValue ? 38 : 16, w.Score.HasValue ? Rust : Muted, true);
             rating.FontFamily = new FontFamily("Georgia, Microsoft YaHei UI");
             rating.HorizontalAlignment = HorizontalAlignment.Center;
-            var scoreCard = V(T("我的评分 / 10", 12, Muted), Gap(rating, 0, 3));
+            var label = T("我的评分 / 10", 12, Muted);
+            label.HorizontalAlignment = HorizontalAlignment.Center;
+            var scoreCard = V(label, Gap(rating, 0, 3, 0, w.Score.HasValue ? 5 : 0));
+            if (w.Score.HasValue)
+                scoreCard.Children.Add(new ContentPresenter { Content = Row.Stars(w.Score), ContentTemplate = (DataTemplate)FindResource("RatingStars") });
             scoreCard.VerticalAlignment = VerticalAlignment.Center;
             var name = ChineseTitles.Label(ChineseTitles.For(w), online, 32, Ink);
             name.FontFamily = UI.Serif;

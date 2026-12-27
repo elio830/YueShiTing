@@ -23,6 +23,15 @@ namespace Journal {
             for (int i=0; i<61; ++i)
                 data.Works.Add(new Work { Kind=Data.Kinds[i%3], Title="海岸手记"+i, Date="" });
             data.Works[37].Title="山谷回声";
+            data.Works[37].Score=6.1m;
+            Require(Row.Stars(null)==null && Row.Stars(0m).SequenceEqual(new double[5]) &&
+                    Row.Stars(10m).SequenceEqual(Enumerable.Repeat(1d,5)), "unrated, zero and ten are distinct");
+            Require(Enumerable.Range(0,101).All(i => {
+                var fills=Row.Stars(i/10m).ToArray();
+                return fills.Length==5 && fills.All(v=>v>=0 && v<=1) &&
+                    fills.SequenceEqual(fills.OrderByDescending(v=>v)) && fills.Count(v=>v>0 && v<1)<=1 &&
+                    Math.Abs(fills.Sum()-i/20d)<1e-9;
+            }), "all 101 personal scores fill five stars from left to right");
             var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid().ToString("N"), "library.json");
             var desk = new Desk(path, data, false);
             var root = (FrameworkElement)desk.Content;
@@ -48,12 +57,21 @@ namespace Journal {
             Require(list.Items.Count>lines.Count, "cover grid reflows in a narrow window");
             Elements<TextBox>(root).First().Text=data.Works[37].Title;
             Layout(765);
+            void CheckStars(string view) {
+                var stars=Elements<System.Windows.Shapes.Path>(root).Select(x=>x.Fill).OfType<LinearGradientBrush>()
+                    .Where(b=>b.GradientStops.Count==2 && b.GradientStops[0].Offset==b.GradientStops[1].Offset);
+                Require(stars.Select(b=>b.GradientStops[0].Offset).SequenceEqual(new[]{1d,1d,1d,.05d,0d}) &&
+                        Elements<TextBlock>(root).Any(t=>t.Text=="6.1"), view+" shows 6.1 with 5% of the fourth star");
+            }
+            CheckStars("shelf");
             Click("列表视图");
             Layout(765);
             Require(list.Items.Count==1 && ((Row)list.Items[0]).Id==data.Works[37].Id, "filter persists across views");
+            CheckStars("list");
             Click(data.Works[37].Title);
             Layout(765);
             Require(Elements<TextBlock>(root).Any(t=>t.Text=="我的手记"), "record click opens journal");
+            CheckStars("details");
             desk.Close();
             UI.Resources(app,true);
             Require(UI.NightArt.Value.IsFrozen && UI.NightArt.Value.ImageSource.Width>0, "offline night illustration");
