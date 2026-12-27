@@ -899,6 +899,11 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                         "按回车核对作品链接或编号，只显示准确匹配。",13,Muted));
                     return;
                 }
+                if(Val(mode)!="创作者" && SearchText.ExplicitWork(term))
+                {
+                    results.Children.Add(T("按回车查找完整题名。要浏览创作者的作品，请选择上方的署名类别。",13,Muted));
+                    return;
+                }
                 var query = new SearchText(Catalog.PersonQuery(term));
                 if (query.Key.Length == 0) return;
                 var known = Catalog.KnownCreator(Catalog.PersonQuery(term),kind);
@@ -946,8 +951,9 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
             var referenceKey = Catalog.ReferenceKey(q);
             var identified = CreatorMatches(q,mode,k,out var id,out var medium);
             bool reference = referenceKey!=null || identified!=null;
-            if (!reference && Catalog.SearchKey(mode=="创作者" ? Catalog.PersonQuery(q) : q).Length==0)
-            { Notify("请输入作品名或创作者姓名，不能只输入标点。"); return; }
+            if (!reference && (mode=="创作者" ? Catalog.SearchKey(Catalog.PersonQuery(q)) : SearchText.TitleKey(q)).Length==0)
+            { Notify(mode=="创作者" ? "请输入创作者姓名或人物编号。" : "请输入作品名或创作者姓名。"); return; }
+            if (!reference && mode=="综合" && SearchText.ExplicitWork(q))mode="作品";
             if (identified!=null) { mode = "创作者"; k = medium ?? k; }
             else if (reference) mode = "作品";
             bool explicitCreator = Catalog.CreatorQuestionName(q,out var category)!=null;

@@ -574,6 +574,10 @@ namespace Journal {
                 Catalog.PickSearchRank(named,new Pick{Title="北山《来信》",Kind="书籍",By="南川"})==8 &&
                 Catalog.PickSearchRank(named,new Pick{Title="来信",Kind="书籍",By="北山"})==8,
                 "精确识别带书名号的题名，同时保持外部署名约束");
+            check(new[]{"?","( )","陈奕迅 ?","陈奕迅《?》","诗格洛丝 ( )","陶渊明 读《山海经》"}
+                .All(SearchText.ExplicitWork),"综合检索保留题名标点，按照作品显示候选");
+            check(!new[]{"陈奕迅","陈奕迅？","陈奕迅有哪些专辑？","陈奕迅有哪些专辑 ？","王家卫拍过哪些电影？"}
+                .Any(SearchText.ExplicitWork),"输入创作者全名和作品问句仍可进入创作者目录");
             var nova=Catalog.LocalSearch("Pizzicato Five Bossa Nova 2001","音乐").FirstOrDefault();
             check(nova?.MusicGroup=="42e01b2f-e278-3672-94e4-6123ae2559ce" && nova.Year=="1993" &&
                 Catalog.LocalSearch("Pizzicato Five 的 Bossa Nova 2001","音乐").FirstOrDefault()?.MusicGroup==nova.MusicGroup,

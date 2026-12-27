@@ -17,6 +17,15 @@ namespace Journal
         readonly bool creditFirst;
         internal bool HasCredit => quotedTitle!=null && quotedCredit.Length>0;
 
+        // Resolve this before reducing the input to a person key. A song
+        // like "陈奕迅 ?" would otherwise collapse to the artist's name.
+        internal static bool ExplicitWork(string term)
+        {
+            var text=new SearchText(term);
+            return text.HasCredit || text.symbolTitle ||
+                text.trailingSymbol!=null && Catalog.CreatorQuestionName(term,out _)==null;
+        }
+
         // A title such as 读《山海经》 contains lettering outside its own
         // brackets. Require both the full spelling and the same bracketed
         // section before treating the apparent credit as part of the title.
