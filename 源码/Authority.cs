@@ -406,11 +406,12 @@ namespace Journal
         static async Task<Json> FilmEntity(MatchItem m, CancellationToken t)
         {
             var db = G(DbPage(m,m.Douban), @"/subject/(\d+)/$");
+            if (m.VerifiedFilm!=null && FilmEvidence(m,m.VerifiedFilm)) return m.VerifiedFilm;
             var q = Is(m.Wikidata, @"^Q\d+$") ? m.Wikidata : await FilmEntityId(m.Imdb, db, t).ConfigureAwait(false);
             if (!Data.Filled(q))
                 return null;
             var wd = (await Wd(new[] { q }, t).ConfigureAwait(false)).FirstOrDefault();
-            return wd != null && (Data.Filled(m.Imdb) ? Claims(wd, "P345").Contains(m.Imdb) : Data.Filled(db) && Claims(wd,"P4529").Contains(db)) ? wd : null;
+            return FilmEvidence(m,wd) ? wd : null;
         }
 
         static async Task FilmEssay(Snapshot p, Task<Json> film, CancellationToken t)

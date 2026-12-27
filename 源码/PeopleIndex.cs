@@ -9,27 +9,78 @@ namespace Journal {
  static partial class Catalog {
     static readonly Lazy<Dictionary<CreatorHit,List<Pick>>> international=new Lazy<Dictionary<CreatorHit,List<Pick>>>(()=>{
         var map=new Dictionary<CreatorHit,List<Pick>>();
+        // Reuse the same object for a verified anchor. An ID may have independent work
+        // lists in the regional directory, the book index and the international index.
+        var anchors=knownCreators.Concat(bookAuthors.Value.Keys).ToDictionary(p=>p.Kind+"|"+p.Id);
         using(var r=new StreamReader(typeof(Catalog).Assembly.GetManifestResourceStream("PersonCredits"))){
-            CreatorHit h=null;string line;
+            CreatorHit h=null;string line,by=null;
             while((line=r.ReadLine())!=null){
                 var a=line.Split('\t');
                 if(a[0]=="@"){
-                    h=knownCreators.FirstOrDefault(person=>person.Id==a[1] && person.Kind==a[2]) ?? new CreatorHit{Id=a[1],Kind=a[2],Name=a[3],Original=a[4],Aliases=a[5].Split('|').Where(Data.Filled).ToArray(),OpenLibraryIds=a[6].Split('|').Where(AuthorId).ToArray()};
-                    map[h]=new List<Pick>();continue;
+                    h=null;if(a.Length<5 || !Data.Filled(a[3]) || !Data.Kinds.Contains(a[2]))continue;
+                    var id=a[1];var kind=a[2];var key=kind+"|"+id;
+                    var mb=kind=="音乐" && Is(id,@"^MB[a-f0-9]{32}$")?id:null;
+                    if(kind=="音乐" && mb==null && !Is(id,@"^[1-9]\d{0,12}$"))continue;
+                    if(!anchors.TryGetValue(key,out h)){
+                        h=mb!=null && PersonKey(a[3])==PersonKey(jay.Name) && PersonKey(a[4])==PersonKey(jay.Original)
+                            ? jay : new CreatorHit{Id=id,Kind=kind,Name=a[3],Original=a[4]};
+                        anchors[key]=h;
+                    }
+                    h.MusicBrainzId=mb??h.MusicBrainzId;
+                    if(kind=="音乐" && Is(a.ElementAtOrDefault(7),@"^Q[1-9][0-9]{0,12}$"))h.WikidataId=a[7];
+                    h.Aliases=(h.Aliases??Array.Empty<string>()).Concat(new[]{a[3],a[4]}).Concat((a.ElementAtOrDefault(5)??"").Split('|'))
+                        .Where(n=>Data.Filled(n) && n!=h.Name && n!=h.Original).Distinct().ToArray();
+                    h.OpenLibraryIds=(h.OpenLibraryIds??Array.Empty<string>()).Concat((a.ElementAtOrDefault(6)??"").Split('|')).Where(AuthorId).Distinct().ToArray();
+                    by=First(h.Original,h.Name);
+                    if(!map.ContainsKey(h))map[h]=new List<Pick>();
+                    continue;
                 }
+                if(h==null || a[0]!="+" || a.Length<6)continue;
+                var title=Data.Filled(a[4])?a[4]:a[5];
+                if(!Data.Filled(title))continue;
                 if(h.Kind=="影视"){
-                    map[h].Add(new Pick{Kind=h.Kind,Form="影视",Title=a[4],Local=a[5],PublishedLocalTitle=true,By=h.Original,Year=a[3],Imdb=a[2],Url="https://www.wikidata.org/wiki/"+a[1]});
-                }else map[h].Add(AuthorPick(h,a[1],a[2],a[4],a[5],a[3]));
+                    map[h].Add(new Pick{Kind=h.Kind,Form="影视",Title=title,Local=a[5],PublishedLocalTitle=ChineseTitles.Chinese(a[5]),By=by,Year=a[3],Imdb=Data.Filled(a[2])?a[2]:null,
+                        Url=Is(a[1],@"^Q[1-9][0-9]{0,12}$")?"https://www.wikidata.org/wiki/"+a[1]:null});
+                }else if(h.Kind=="音乐"){
+                    var group=Guid.TryParse(a[1],out var groupId)? "https://musicbrainz.org/release-group/"+groupId.ToString("D"):null;
+                    map[h].Add(new Pick{Kind=h.Kind,Form=a[2]=="单曲" || a[2]=="EP"?a[2]:"专辑",Title=title,Local=a[5],PublishedLocalTitle=ChineseTitles.Chinese(a[5]),By=by,Year=a[3],Url=group});
+                }else map[h].Add(AuthorPick(h,a[1],a[2],title,a[5],a[3]));
+                if(a.Length>=7 && Data.Filled(a[6]))
+                    map[h][map[h].Count-1].DirectoryAliases=a[6].Split('|').Where(Data.Filled).Distinct().ToArray();
             }
         }
         foreach(var pair in map){
             var list=pair.Value;
-            if(!Data.Filled(pair.Key.Info))pair.Key.Info=(pair.Key.Kind=="书籍"?"作者":"导演")+" · "+(list.Count>0?"离线署名 "+list.Count+" 条 · "+string.Join("、",list.Take(2).Select(x=>"《"+x.Local+"》")):"在线目录");
+            if(!Data.Filled(pair.Key.Info))pair.Key.Info=(pair.Key.Kind=="书籍"?"作者":pair.Key.Kind=="音乐"?"音乐人":"导演")+" · "+(list.Count>0?"离线署名 "+list.Count+" 条 · "+string.Join("、",list.Take(2).Select(x=>"《"+First(x.Local,x.Title)+"》")):"在线目录");
         }
         return map;
     });
+    internal static string[] WorkAliases(Pick p)=>p?.DirectoryAliases??Array.Empty<string>();
+    static void KeepAliases(Pick saved,Pick other)
+    {
+        if(ReferenceEquals(saved,other))return;
+        if(saved.Kind=="音乐" && !ChineseTitles.Chinese(saved.Local) && ChineseTitles.Chinese(other.Local))
+        {saved.Local=other.Local;saved.PublishedLocalTitle=other.PublishedLocalTitle;}
+        if(other.DirectoryAliases==null && saved.Title==other.Title && saved.Local==other.Local)return;
+        var names=WorkAliases(saved).Concat(WorkAliases(other)).Concat(new[]{other.Title,other.Local})
+            .Where(n=>Data.Filled(n) && n!=saved.Title && n!=saved.Local).Distinct().ToArray();
+        if(names.Length>0)saved.DirectoryAliases=names;
+    }
     internal static IEnumerable<CreatorHit> DirectoryPeople()=>international.Value.Keys;
     static IEnumerable<Pick> OfflineWorks(CreatorHit h)=>international.Value.TryGetValue(h,out var rows)?rows:Enumerable.Empty<Pick>();
+    // Pick a language for the submitted script only. Never generate a translated identity.
+    static string PersonLanguage(string text)
+    {
+        if(Is(text,@"[\u3040-\u30ff]"))return "ja";
+        if(Is(text,@"[\uac00-\ud7af]"))return "ko";
+        if(Is(text,@"[\u0400-\u04ff]"))return "ru";
+        if(Is(text,@"[\u0370-\u03ff]"))return "el";
+        if(Is(text,@"[\u0600-\u06ff]"))return "ar";
+        if(Is(text,@"[\u0590-\u05ff]"))return "he";
+        if(Is(text,@"[\u0e00-\u0e7f]"))return "th";
+        return ChineseTitles.Chinese(text)?"zh":"en";
+    }
+
     // Search by indexed occupation when a family name didn't retrieve a useful entity by prefix.
     static async Task<List<CreatorHit>> RoleLookup(string q,string kind,CancellationToken t){
         var text=PersonQuery(q);
@@ -39,13 +90,14 @@ namespace Journal {
         var hits=Rows(Obj(await DirectoryJson(url,t,6).ConfigureAwait(false),"query"),"search")
             .Select(r=>S(r,"title")).Where(s=>Is(s,@"^Q[1-9]\d{0,12}$")).Distinct().ToArray();
         if(hits.Length==0)return new List<CreatorHit>();
-        var json=await DirectoryJson("https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&props=labels%7Caliases%7Cdescriptions&languages=zh%7Czh-hans%7Czh-hant%7Czh-hk%7Czh-tw%7Cen%7Cja%7Cfr%7Cde%7Ces&ids="+E(string.Join("|",hits)),t,6).ConfigureAwait(false);
-        var result=new List<CreatorHit>();
+        var langs=new[]{"zh-hans","zh","zh-hant","zh-hk","zh-tw","en",PersonLanguage(text),"ja","fr","de","es"}.Distinct().ToArray();
+        var json=await DirectoryJson("https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&props=labels%7Caliases%7Cdescriptions&languages="+E(string.Join("|",langs))+"&ids="+E(string.Join("|",hits)),t,6).ConfigureAwait(false);
+        var result=new List<CreatorHit>();var query=new SearchText(text);
         foreach(var e in Entities(json)){
             var id=S(e,"id");if(!hits.Contains(id))continue;
-            var h=KnownCreatorId(id,kind)??new CreatorHit{Id=id,Kind=kind,Name=EntityName(e,"zh-hans","zh","zh-hant","en","ja","fr","es","de"),
+            var h=KnownCreatorId(id,kind)??new CreatorHit{Id=id,Kind=kind,Name=EntityName(e,langs),
                 Original=EntityName(e,"en"),Aliases=EntityNames(e).ToArray(),Info=First(EntityDescription(e),"Wikidata · "+(kind=="影视"?"导演":"作家"))};
-            if(Data.Filled(h.Name)&&PersonRank(new SearchText(text),h)>0)result.Add(h);
+            if(Data.Filled(h.Name)&&PersonRank(query,h)>0)result.Add(h);
         }
         return result;
     }

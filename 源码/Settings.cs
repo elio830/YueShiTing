@@ -8,7 +8,7 @@ using System.Windows.Controls;
 using static Journal.UI;
 namespace Journal {
  static class PublicOptions {
-    internal const string Version="1.29.0-preview.14";
+    internal const string Version="1.29.0-preview.15";
     internal static string Root=AppDomain.CurrentDomain.BaseDirectory;
     static string FileName=>Path.Combine(Root,"阅视听设置.txt");
     static volatile string[] values=Array.Empty<string>();
@@ -19,7 +19,7 @@ namespace Journal {
     internal static void Load(){values=File.Exists(FileName)?File.ReadAllLines(FileName):Array.Empty<string>();}
     internal static void Save(IEnumerable<string> flags){
         var temp=Data.PendingFile(FileName);var lines=flags.ToArray();
-        try{File.WriteAllLines(temp,lines,Encoding.UTF8);if(File.Exists(FileName))File.Replace(temp,FileName,null);else File.Move(temp,FileName);values=lines;}
+        try{File.WriteAllLines(temp,lines,Encoding.UTF8);if(File.Exists(FileName))File.Replace(temp,FileName,null);else File.Move(temp,FileName);values=lines;SourceTraffic.Clear();}
         finally{if(File.Exists(temp))File.Delete(temp);}
     }
     internal static string Protect(string path,Library lib,string why){
@@ -37,6 +37,33 @@ namespace Journal {
  partial class Desk {
     void FolderOpen(string folder){try{Directory.CreateDirectory(folder);System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(folder){UseShellExecute=true});}catch(Exception ex){Warn(this,ex);}}
     Window PublicDialog(string title,int height){return new Window{Title=title+" · 阅视听",Owner=this,ShowInTaskbar=false,WindowStartupLocation=WindowStartupLocation.CenterOwner,Width=595,Height=Math.Min(SystemParameters.WorkArea.Height-30,height),Background=B(Paper)};}
+    internal static Expander ConnectionSummary()
+    {
+        var lines=V();
+        var panel=new Expander { Header="查看本次连接情况", Content=lines };
+        panel.Expanded+=(sender,args)=>
+        {
+            lines.Children.Clear();
+            void Row(string site,string host)
+            {
+                var entry=Columns("142","*");
+                At(entry,T(site,12,Ink,true),0);
+                string result=SourceTraffic.LastResult(host);
+                At(entry,T(result,12,SourceTraffic.Notice(host)!=null && PublicOptions.Enabled(host) ? Rust : Muted),1);
+                lines.Children.Add(Gap(entry,4,3,4,3));
+            }
+            lines.Children.Add(Gap(T("只读本次运行的最近状态，不会联网测速。收到响应后，仍要核对作品和评分。",12,Muted),4,4,4,7));
+            Row("NeoDB","neodb.social");
+            Row("Bangumi","api.bgm.tv");
+            Row("Wikidata","www.wikidata.org");
+            Row("Wikidata作品关系","query.wikidata.org");
+            Row("Open Library","openlibrary.org");
+            Row("图书封面","covers.openlibrary.org");
+            Row("MusicBrainz","musicbrainz.org");
+            lines.Children.Add(Gap(T("重新展开可更新显示。更改来源开关后，请先保存设置。",11,Muted),4,5));
+        };
+        return panel;
+    }
     internal Window OptionsWindow(){
         var w=PublicDialog("资料来源与关于",730);var panel=V(T("阅视听",25,Ink,true),T("v"+PublicOptions.Version+"   ·   晃膀子的loafer   ·   Windows",13,Muted));
         panel.Children.Add(Gap(T("联系作者 · loafer21@163.com",14,Ink,true),0,8));panel.Children.Add(Gap(Btn("AI 协作中心",()=>{w.Close();AssistWindow().ShowDialog();}),0,12));
@@ -47,7 +74,10 @@ namespace Journal {
         Option("neodb.social","NeoDB API · 书影音条目、同版信息、封面及社区评分",true);
         Option("api.bgm.tv","Bangumi API · 作品检索、封面与评分",true);
         panel.Children.Add(T(Assets.Loaded?"已载入本地配套目录，排名以本地快照为准。":"可在发现页查看原榜入口，或导入自己的榜单。",12,Muted));
-        panel.Children.Add(T("查询可能发送标题、作者和 ISBN。离线优先于各来源设置。已发出的请求无法收回。手机传入需另行开启，使用局域网明文传输。",12,Muted));
+        panel.Children.Add(T("查询可能发送题名、创作者、年份或作品编号。离线优先于各来源设置。已发出的请求无法收回。手机传入需另行开启，使用局域网明文传输。",12,Muted));
+        foreach(var status in SourceTraffic.ActiveNotices())
+            panel.Children.Add(Gap(T(status,12,Rust),0,5));
+        panel.Children.Add(Gap(ConnectionSummary(),0,7));
         panel.Children.Add(Gap(T("更新与资料",17,Ink,true),0,15));Option("stable","只检查正式版");Option("startup","启动时查询 GitHub，有新版本时提醒");
         var folder=Box(PublicOptions.Folder);folder.ToolTip="留空使用程序旁的“我的资料”";
         panel.Children.Add(T("资料文件夹 · 修改后重启生效，不自动搬移文件",13,Ink,true));panel.Children.Add(folder);

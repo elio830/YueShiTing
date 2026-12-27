@@ -32,6 +32,17 @@ namespace Journal {
         if(hop==0)return u.Host=="archive.org" && System.Text.RegularExpressions.Regex.IsMatch(u.PathAndQuery,@"^/download/[sml]_covers_\d+/[sml]_covers_\d+_\d+\.zip/\d+-[SML]\.jpg$");
         return hop==1 && System.Text.RegularExpressions.Regex.IsMatch(u.Host,@"^ia\d+\.us\.archive\.org$") && System.Text.RegularExpressions.Regex.IsMatch(u.PathAndQuery,@"^/view_archive\.php\?archive=/\d+/items/[sml]_covers_\d+/[sml]_covers_\d+_\d+\.zip&file=\d+-[SML]\.jpg$");
     }
+    async Task<HttpResponseMessage> SendOnce(HttpRequestMessage req,CancellationToken ct){
+        SourceTraffic.Check(req.RequestUri.Host);
+        HttpResponseMessage response;
+        try { response=await base.SendAsync(req,ct).ConfigureAwait(false); }
+        catch(HttpRequestException ex) when (!ct.IsCancellationRequested) {
+            SourceTraffic.ConnectionError(req.RequestUri.Host,ex);
+            throw;
+        }
+        SourceTraffic.Observe(req.RequestUri,response);
+        return response;
+    }
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req,CancellationToken ct){
         var uri=req.RequestUri;
         if(!PublicOptions.Enabled(uri.Host) || !Allowed(uri) || !AllowedMethod(uri,req.Method))throw new HttpRequestException("未开启此来源，请手动记录或在浏览器查看原站。");
@@ -42,26 +53,36 @@ namespace Journal {
         if(uri.Host=="api.bgm.tv" || uri.Host=="lain.bgm.tv"){
             req.Headers.UserAgent.Clear();req.Headers.TryAddWithoutValidation("User-Agent","elio830/YueShiTing/"+PublicOptions.Version+" (Windows) (https://github.com/elio830/YueShiTing)");
         }
-        var gate=queues.GetOrAdd(uri.Host,k=>new SemaphoreSlim(1,1));
+        SourceTraffic.Check(uri.Host);
+        bool sent=false;
+        var gate=queues.GetOrAdd(SourceTraffic.Origin(uri.Host),k=>new SemaphoreSlim(1,1));
         await gate.WaitAsync(ct).ConfigureAwait(false);
         try {
             if(!PublicOptions.Enabled(uri.Host))throw new HttpRequestException("资料来源已关闭");
-            var r=await base.SendAsync(req,ct).ConfigureAwait(false);
+            if(req.Method==HttpMethod.Get && SourceTraffic.Read(uri,int.MaxValue) is byte[] hit){
+                var cached=new HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new ByteArrayContent(hit)};
+                cached.Headers.CacheControl=new System.Net.Http.Headers.CacheControlHeaderValue{NoStore=true};
+                return cached;
+            }
+            SourceTraffic.Check(uri.Host);
+            ct.ThrowIfCancellationRequested();
+            sent=true;
+            var r=await SendOnce(req,ct).ConfigureAwait(false);
             if(uri.Host=="covers.openlibrary.org")for(int hop=0;hop<2 && (int)r.StatusCode/100==3 && r.Headers.Location!=null;hop++){
                 var target=new Uri(uri,r.Headers.Location);r.Dispose();
                 if(!CoverTarget(target,hop)||!PublicOptions.Enabled(uri.Host))throw new HttpRequestException("不支持的封面地址");
-                using(var next=new HttpRequestMessage(HttpMethod.Get,target)){next.Headers.UserAgent.ParseAdd("YueShiTing/1.29.0 (https://github.com/elio830/YueShiTing)");r=await base.SendAsync(next,ct).ConfigureAwait(false);}
+                using(var next=new HttpRequestMessage(HttpMethod.Get,target)){next.Headers.UserAgent.ParseAdd("YueShiTing/1.29.0 (https://github.com/elio830/YueShiTing)");r=await SendOnce(next,ct).ConfigureAwait(false);}
             }
             if(uri.Host=="openlibrary.org" && uri.AbsolutePath.StartsWith("/isbn/") && (int)r.StatusCode/100==3 && r.Headers.Location!=null){
                 var target=new Uri(uri,r.Headers.Location);r.Dispose();
                 if(!Allowed(target)||target.Host!=uri.Host||!System.Text.RegularExpressions.Regex.IsMatch(target.AbsolutePath,@"^/books/OL[1-9]\d*M\.json$"))throw new HttpRequestException("不支持的版本地址");
                 await Task.Delay(1100,ct).ConfigureAwait(false);
                 if(!PublicOptions.Enabled(uri.Host))throw new HttpRequestException("资料来源已关闭");
-                using(var next=new HttpRequestMessage(HttpMethod.Get,target)){next.Headers.UserAgent.ParseAdd("YueShiTing/1.29.0 (https://github.com/elio830/YueShiTing)");return await base.SendAsync(next,ct).ConfigureAwait(false);}
+                using(var next=new HttpRequestMessage(HttpMethod.Get,target)){next.Headers.UserAgent.ParseAdd("YueShiTing/1.29.0 (https://github.com/elio830/YueShiTing)");return await SendOnce(next,ct).ConfigureAwait(false);}
             }
             return r;
         }
-        finally { _ = ReleaseAfterDelay(gate,uri.Host); }
+        finally { if(sent) _ = ReleaseAfterDelay(gate,uri.Host); else gate.Release(); }
     }
     static async Task ReleaseAfterDelay(SemaphoreSlim gate,string host){await Task.Delay(host=="covers.openlibrary.org"?3200:1100).ConfigureAwait(false);gate.Release();}
  }

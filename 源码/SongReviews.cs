@@ -14,8 +14,8 @@ namespace Journal
         {
             if (!Data.Filled(a) || !Data.Filled(b)) return false;
             if (SearchKey(a)==SearchKey(b)) return true;
-            var known=KnownCreator(a);
-            if (known?.Kind=="音乐" && known==KnownCreator(b)) return true;
+            var known=KnownCreator(a,"音乐");
+            if (known?.Kind=="音乐" && known==KnownCreator(b,"音乐")) return true;
             // Some catalogs append a Latin spelling to the Chinese artist name.
             const string bilingual = @"^([\p{IsCJKUnifiedIdeographs}·]+)\s+([A-Za-z][A-Za-z .'-]+)$";
             return new[]{G(a,bilingual),G(b,bilingual)}.Where(Data.Filled)

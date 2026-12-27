@@ -363,14 +363,40 @@ namespace Journal
         public static IEnumerable<Work> Query(Library l, string kind, string text, int sort, string form = WorkTypes.All)
         {
             var query = new SearchText(text);
-            var q = l.Works.AsEnumerable().Reverse().Where(w => (kind == null || w.Kind == kind) &&
-                (query.Key.Length == 0 || Catalog.PickSearchRank(query,ChineseTitles.For(w))>0 || query.Matches(new[] { w.Title, w.Creator, w.Form, w.Impression, w.Notes, w.Date,
-                    ChineseTitles.Caption(ChineseTitles.For(w)), w.External?.Item?.Original, w.Discovered?.Title,
+            // Aliases help find a record. They never change its saved credit or bind it to an online person.
+            var aliases = new Dictionary<string,string[]>();
+            IEnumerable<string> Names(Work w)
+            {
+                if (!Filled(w.Creator) || WorkTypes.Of(w)==WorkTypes.Musical) return Array.Empty<string>();
+                var key = w.Kind + "|" + w.Creator;
+                if (!aliases.TryGetValue(key, out var names))
+                {
+                    IEnumerable<string> Aliases(string name)
+                    {
+                        var known = Catalog.KnownCreator(name,w.Kind);
+                        if (known!=null) return known.Names().Where(n=>Catalog.KnownCreator(n,w.Kind)==known);
+                        return Catalog.KnownCreator(name)==null ? Catalog.LookupNames(name,w.Kind,true) : Array.Empty<string>();
+                    }
+                    aliases[key] = names = Catalog.Signatures(w.Creator).SelectMany(parts=>parts)
+                        .SelectMany(Aliases).Distinct().ToArray();
+                }
+                return names;
+            }
+            bool Matches(Work w)
+            {
+                if (query.Key.Length == 0) return true;
+                var pick = ChineseTitles.For(w);
+                if (Catalog.PickSearchRank(query,pick)>0) return true;
+                return query.Matches(new[] { w.Title, w.Creator, w.Form, w.Impression, w.Notes, w.Date,
+                    ChineseTitles.Caption(pick), w.External?.Item?.Original, w.Discovered?.Title,
                     w.External?.Item?.Publisher,w.External?.Item?.Translator,w.External?.Item?.Isbn,w.External?.Item?.Year }
+                    .Concat(Names(w))
                     .Concat(w.External?.Item?.Aliases ?? Array.Empty<string>())
                     .Concat(Experience.AllMedia(w).SelectMany(a => new[]{a.Name,a.Caption,a.GroupCaption}))
-                    .Concat((w.Experiences ?? new List<Experience>()).SelectMany(e => new[]{e.Date,e.Impression,e.Notes})).ToArray())));
-            if (form!=WorkTypes.All) q=q.Where(w=>(WorkTypes.Of(w) ?? WorkTypes.Unknown)==form);
+                    .Concat((w.Experiences ?? new List<Experience>()).SelectMany(e => new[]{e.Date,e.Impression,e.Notes})).ToArray());
+            }
+            var q = l.Works.AsEnumerable().Reverse().Where(w => (kind == null || w.Kind == kind) &&
+                (form == WorkTypes.All || (WorkTypes.Of(w) ?? WorkTypes.Unknown)==form) && Matches(w));
             if (sort == 1)
                 return q.OrderByDescending(w => w.Score).ThenByDescending(Experience.SortTime);
             if (sort == 2)

@@ -28,23 +28,44 @@ namespace Journal
         internal static int PersonRank(SearchText query,CreatorHit h)
         {
             if(query.Key.Length==0)return 0;
-            var keys=h.Names().Select(PersonKey).Where(Data.Filled).ToArray();
-            var parts=h.Names().SelectMany(n=>System.Text.RegularExpressions.Regex.Split(n,@"[\s·・•‧]+"))
-                .Select(PersonKey).Where(n=>n.Length>=3).ToArray();
-            return Math.Max(2*query.Rank(keys),query.Near(keys.Concat(parts).ToArray()));
+            var terms=CreatorNames(h);
+            int rank=2*query.Rank(terms.Keys);
+            if(rank<8 && terms.Hints.Length>0)rank=Math.Max(rank,Math.Min(7,2*query.Rank(terms.Hints)));
+            return rank>0?rank:query.Near(terms.Parts);
         }
+        // Preserve original spellings for people whose page has no English or Chinese label.
+        static async Task<List<Json>> PersonEntities(IEnumerable<string> ids,string language,CancellationToken token)
+        {
+            var safe=ids.Where(id=>Is(id,@"^Q[1-9][0-9]{0,12}$")).Distinct().Take(7).ToArray();
+            if(safe.Length==0 || !PublicOptions.Enabled("www.wikidata.org"))return new List<Json>();
+            var languages=new[]{language,"zh","zh-hans","zh-hant","zh-hk","zh-tw","en","mul","ja","ko","fr","de","es","ru","it","pt","ar","hu","pl","th","hi"}.Distinct();
+            var url="https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&props=claims%7Clabels%7Caliases%7Cdescriptions&languages="+E(string.Join("|",languages))+"&ids="+E(string.Join("|",safe));
+            return Entities(await DirectoryJson(url,token,8).ConfigureAwait(false)).Where(e=>safe.Contains(S(e,"id"))).ToList();
+        }
+
         // Wikibase name lookup can miss a surname in the middle of a title. Wikipedia title search supplies IDs, not inferred names.
         static async Task<List<Json>> NamedEntities(string query,CancellationToken t,bool people)
         {
-            var lang=ChineseTitles.Chinese(query)?"zh":"en";
+            if(!PublicOptions.Enabled("www.wikidata.org"))return new List<Json>();
+            var lang=people?PersonLanguage(query):ChineseTitles.Chinese(query)?"zh":"en";
             var forms=new[]{query,people?System.Text.RegularExpressions.Regex.Replace(query,@"(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])","·"):query}.Distinct();
-            var nameGroups=await Task.WhenAll(forms.Select(form=>Within(6,t,async ct=>Rows(await DirectoryJson("https://www.wikidata.org/w/api.php?action=wbsearchentities&format=json&limit=7&language="+lang+"&uselang="+lang+"&search="+E(form),ct).ConfigureAwait(false),"search").ToList()))).ConfigureAwait(false);
+            if(people)
+            {
+                var signatures=Signatures(query).Take(2).ToList();
+                if(signatures.Count==1 && signatures[0].Length>1)forms=signatures[0].Take(2);
+            }
+            var nameGroups=await Task.WhenAll(forms.Select(form=>Within(6,t,async ct=>Rows(await DirectoryJson("https://www.wikidata.org/w/api.php?action=wbsearchentities&format=json&limit=7&language="+(people?PersonLanguage(form):lang)+"&uselang="+lang+"&search="+E(form),ct).ConfigureAwait(false),"search").ToList()))).ConfigureAwait(false);
             var names=nameGroups.SelectMany(g=>g).GroupBy(n=>S(n,"id")).Select(g=>g.First()).Take(7).ToList();
             var ids=names.Select(n=>S(n,"id")).ToList();
             // Search reports the matching alias even when that language variant is absent from wbgetentities.
             void AddMatch(Json e,string text){if(Data.Filled(text))e["matchedName"]=text;}
-            var entries=await Within(8,t,ct=>Wd(ids.Take(people?4:7),ct,aliases:true)).ConfigureAwait(false);
-            foreach(var e in entries){var hit=names.FirstOrDefault(n=>S(n,"id")==S(e,"id")); AddMatch(e,S(Obj(hit,"match"),"text"));}
+            var entries=await Within(8,t,ct=>people?PersonEntities(ids,lang,ct):Wd(ids.Take(7),ct,aliases:true)).ConfigureAwait(false);
+            foreach(var e in entries)
+            {
+                var hit=names.FirstOrDefault(n=>S(n,"id")==S(e,"id"));
+                AddMatch(e,First(S(Obj(hit,"match"),"text"),people?S(hit,"label"):null));
+                if(people && Data.Filled(S(hit,"description")))e["matchedDescription"]=S(hit,"description");
+            }
             // Preserve an explicitly described creator if only the heavier entity request failed.
             // The directory will query by this ID, never by a guessed spelling.
             if(people)foreach(var n in names.Where(n=>entries.All(e=>S(e,"id")!=S(n,"id")))){
@@ -59,54 +80,58 @@ namespace Journal
         internal static async Task<List<Json>> PeopleLookup(string q,CancellationToken t,SearchReport report=null)
         {
             var previous=searchReport.Value;searchReport.Value=report??previous;
-            try{return await Within(10,t,ct=>NamedEntities(PersonQuery(q),ct,true)).ConfigureAwait(false);}
+            try{
+                t.ThrowIfCancellationRequested();
+                if(!PublicOptions.Enabled("www.wikidata.org") || !Data.Filled(PersonKey(q)) || CreatorLink(q) || TryCreatorReference(q,out _,out _))return new List<Json>();
+                return await Within(10,t,ct=>NamedEntities(PersonQuery(q),ct,true)).ConfigureAwait(false);
+            }
             finally{searchReport.Value=previous;}
         }
-        static async Task<List<CreatorHit>> WikiPeople(string query,string kind,CancellationToken t,Task<List<Json>> shared=null)
+        static List<CreatorHit> WikiCreators(IEnumerable<Json> candidates,string kind)
         {
             var a=new List<CreatorHit>();
-            void AddPeople(IEnumerable<Json> candidates){foreach(var p in candidates)
+            foreach(var p in candidates)
             {
                 var roles=Claims(p,"P106").ToArray(); var id=S(p,"id"); var apple=RefId(p,"P2850");
                 var desc=EntityDescription(p); var human=Claims(p,"P31").Contains("Q5") || p.ContainsKey("fromNameIndex");
                 if(kind=="影视" && (!human || !DirectorOccupation(roles,desc))) continue;
-                if(kind=="书籍" && (!human || !roles.Intersect(new[]{"Q36180","Q482980","Q6625963","Q49757","Q214917"}).Any() && !Is(desc,@"(?i)writer|author|novelist|poet|playwright|作家|诗人|詩人|小说家|小說家"))) continue;
-                if(kind=="音乐" && !Is(apple,@"^[1-9]\d{0,12}$")){
-                    if(!Guid.TryParseExact(RefId(p,"P434"),"D",out var artistId))continue;
-                    apple="MB"+artistId.ToString("N");
+                if(kind=="书籍" && (!human || !roles.Intersect(new[]{"Q36180","Q482980","Q6625963","Q49757","Q214917"}).Any() && !Is(desc,@"(?i)\b(?:writer|author|novelist|poet|playwright|essayist|mangaka)\b|作家|诗人|詩人|小说家|小說家|漫画家|漫畫家|散文家|小説家|著作家|소설가|작가|писатель|écrivain|romancier"))) continue;
+                string music=null;
+                if(kind=="音乐")
+                {
+                    if(Guid.TryParseExact(RefId(p,"P434"),"D",out var artistId))music="MB"+artistId.ToString("N");
+                    if(!Is(apple,@"^[1-9]\d{0,12}$"))apple=music;
+                    if(!Data.Filled(apple))
+                    {
+                        if(!human && !Claims(p,"P31").Intersect(new[]{"Q215380","Q2088357","Q5741069"}).Any())continue;
+                        if(!Is(id,@"^Q[1-9]\d{0,12}$") || !roles.Intersect(new[]{"Q177220","Q639669"}).Any() && !Is(desc,@"(?i)\b(?:singer|musician|rapper|musical group|rock band|pop band|pianist|guitarist)\b|歌手|音乐人|音樂人|乐队|樂隊|歌唱家|音乐家|音樂家|バンド|가수|음악가"))continue;
+                        apple=id;
+                    }
                 }
                 var key=kind=="音乐"?apple:id;
-                var h=KnownCreatorId(key,kind) ?? new CreatorHit{Id=key, Kind=kind, Name=EntityName(p,"zh-hans","zh","zh-hant","en"),
-                    Original=EntityName(p,"en"), Info=First(desc,"Wikidata · "+kind+"创作者"), Aliases=EntityNames(p).ToArray(), OpenLibraryIds=Claims(p,"P648").Where(AuthorId).ToArray()};
-                if(Data.Filled(h.Name)) a.Add(h);
-            }}
-            AddPeople(await (shared??PeopleLookup(query,t)).ConfigureAwait(false));
-            if(!a.Any(h=>PersonRank(new SearchText(query),h)>=4) && !t.IsCancellationRequested){
-                var lang=ChineseTitles.Chinese(query)?"zh":"en"; var role=kind=="影视"?(lang=="zh"?"导演":"film director"):kind=="书籍"?(lang=="zh"?"作家":"writer"):(lang=="zh"?"音乐":"musician");
-                var extra=await Partial(async ()=>{
-                    var clean=System.Text.RegularExpressions.Regex.Replace(query,@"(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])","·");
-                    var js=await DirectoryJson("https://"+lang+".wikipedia.org/w/api.php?action=query&format=json&generator=search&gsrnamespace=0&gsrlimit=5&prop=pageprops%7Cpageterms%7Clanglinks%7Cextracts&exintro=1&explaintext=1&exsentences=1&exlimit=5&wbptterms=description%7Calias&lllang=en&lllimit=5&ppprop=wikibase_item&gsrsearch="+E(clean+" "+role),t,4).ConfigureAwait(false);
-                    var pages=(Obj(Obj(js,"query"),"pages")??new Json()).Values.OfType<Json>().ToList();
-                    var matches=pages.Where(v=>new SearchText(query).Suggest(new[]{S(v,"title")}.Concat(Arr(Obj(v,"terms"),"alias").OfType<string>()).ToArray())>0).ToList();
-                    // Wikipedia exposes the same entity ID and description independently of wbgetentities.
-                    var fallback=new List<Json>();
-                    foreach(var page in matches)
-                    {
-                        var id=S(Obj(page,"pageprops"),"wikibase_item");if(!Is(id,@"^Q[1-9]\d*$"))continue;
-                        var description=First(Arr(Obj(page,"terms"),"description").OfType<string>().FirstOrDefault(),Excerpt(S(page,"extract"),240));
-                        var labels=new Json{{lang,new Json{{"value",S(page,"title")}}}};
-                        var english=Rows(page,"langlinks").Where(l=>S(l,"lang")=="en").Select(l=>S(l,"*")).FirstOrDefault();
-                        if(Data.Filled(english))labels["en"]=new Json{{"value",english}};
-                        fallback.Add(new Json{{"id",id},{"labels",labels},{"descriptions",new Json{{lang,new Json{{"value",description}}}}},{"fromNameIndex",true},
-                            {"aliases",new Json{{lang,Arr(Obj(page,"terms"),"alias").OfType<string>().Select(n=>new Json{{"value",n}}).ToArray()}}}});
-                    }
-                    if(kind!="音乐" && fallback.Any())return fallback;
-                    return await Wd(matches.Select(v=>S(Obj(v,"pageprops"),"wikibase_item")),t,aliases:true).ConfigureAwait(false);
-                },t).ConfigureAwait(false);AddPeople(extra);
+                var hit=new CreatorHit{Id=key,Kind=kind,Name=First(EntityName(p,"zh-hans","zh","zh-hant","en","ja","ko","fr","de","es"),S(p,"matchedName"),EntityNames(p).FirstOrDefault()),MusicBrainzId=music,WikidataId=id,
+                    Original=EntityName(p,"en","ja","ko"),Info=First(desc,"Wikidata · "+kind+"创作者"),Aliases=EntityNames(p).Take(100).ToArray(),
+                    OpenLibraryIds=kind=="书籍"?Claims(p,"P648").Where(AuthorId).ToArray():null};
+                var known=KnownCreatorId(key,kind)??KnownCreatorId(music,kind);
+                if(known!=null)
+                {
+                    if(!SamePerson(known,hit))continue;
+                    hit=MergePerson(known,hit);
+                }
+                if(Data.Filled(hit.Name))a.Add(hit);
             }
             return a;
         }
-        static string EntityDescription(Json p)=>First(S(Obj(Obj(p,"descriptions"),"zh"),"value"),S(Obj(Obj(p,"descriptions"),"en"),"value"));
+        static async Task<List<CreatorHit>> WikiPeople(string query,string kind,CancellationToken t,Task<List<Json>> shared=null)
+        {
+            return WikiCreators(await (shared??PeopleLookup(query,t)).ConfigureAwait(false),kind);
+        }
+        static string EntityDescription(Json p)
+        {
+            var labels=Obj(p,"descriptions")??new Json();
+            return First(S(Obj(labels,"zh"),"value"),S(Obj(labels,"en"),"value"),S(p,"matchedDescription"),
+                labels.Values.OfType<Json>().Select(x=>S(x,"value")).FirstOrDefault(Data.Filled));
+        }
 
         // Start from the creator ID and the credit property, not P800 (a small selection of notable works).
         static async Task<List<Pick>> SignedWorks(CreatorHit h,CancellationToken t)
@@ -114,14 +139,15 @@ namespace Journal
             var a=new List<Pick>();
             if(!Is(h.Id,@"^Q[1-9]\d{0,12}$")) return a;
             bool books=h.Kind=="书籍"; string prop=books?"P50":"P57", external=books?"P648":"P345";
-            var q="SELECT ?w ?label ?cn (MIN(YEAR(?date)) AS ?year) (IF(COUNT(DISTINCT ?ext)=1,SAMPLE(?ext),\"\") AS ?id) WHERE { { SELECT DISTINCT ?w ?links WHERE { ?w wdt:"+prop+" wd:"+h.Id+" . OPTIONAL{?w wikibase:sitelinks ?links} } ORDER BY DESC(?links) ?w LIMIT 300 } OPTIONAL{?w wdt:P577 ?date} OPTIONAL{?w wdt:"+external+" ?ext "+(books?"FILTER(STRENDS(?ext,\"W\"))":"")+"} SERVICE wikibase:label {bd:serviceParam wikibase:language \"en,es,de,fr,it,ja,ru,zh\" . ?w rdfs:label ?label .} OPTIONAL{?w rdfs:label ?z FILTER(LANG(?z)=\"zh\")} OPTIONAL{?w rdfs:label ?s FILTER(LANG(?s)=\"zh-hans\")} OPTIONAL{?w rdfs:label ?v FILTER(LANG(?v)=\"zh-hant\")} BIND(COALESCE(?s,?z,?v) AS ?cn) } GROUP BY ?w ?label ?cn ?links ORDER BY DESC(?links) ?w";
+            var q="SELECT ?w ?label ?cn (SAMPLE(?native) AS ?original) (MIN(YEAR(?date)) AS ?year) (IF(COUNT(DISTINCT ?ext)=1,SAMPLE(?ext),\"\") AS ?id) WHERE { { SELECT DISTINCT ?w ?links WHERE { ?w wdt:"+prop+" wd:"+h.Id+" . OPTIONAL{?w wikibase:sitelinks ?links} } ORDER BY DESC(?links) ?w LIMIT 300 } OPTIONAL{?w wdt:P1476 ?native} OPTIONAL{?w wdt:P577 ?date} OPTIONAL{?w wdt:"+external+" ?ext "+(books?"FILTER(STRENDS(?ext,\"W\"))":"")+"} SERVICE wikibase:label {bd:serviceParam wikibase:language \"en,es,de,fr,it,ja,ru,zh,mul\" . ?w rdfs:label ?label .} OPTIONAL{?w rdfs:label ?z FILTER(LANG(?z)=\"zh\")} OPTIONAL{?w rdfs:label ?s FILTER(LANG(?s)=\"zh-hans\")} OPTIONAL{?w rdfs:label ?v FILTER(LANG(?v)=\"zh-hant\")} BIND(COALESCE(?s,?z,?v) AS ?cn) } GROUP BY ?w ?label ?cn ?links ORDER BY DESC(?links) ?w";
             var data=await DirectoryJson("https://query.wikidata.org/sparql?format=json&query="+E(q),t,14).ConfigureAwait(false);
             foreach(var row in Rows(Obj(data,"results"),"bindings"))
             {
                 string V(string k)=>S(Obj(row,k),"value"); string id=G(V("w"),@"/(Q[1-9]\d*)$");
-                var title=V("label")==id?V("cn"):V("label"); if(!Data.Filled(id)||!Data.Filled(title)) continue;
+                var title=First(V("label")==id?null:V("label"),V("original"),V("cn")); if(!Data.Filled(id)||!Data.Filled(title)) continue;
                 a.Add(books?AuthorPick(h,id,V("id"),title,V("cn"),V("year")):new Pick{Kind="影视",Form="影视",Title=title,Local=V("cn"),By=First(h.Original,h.Name),
                     Imdb=Is(V("id"),@"^tt\d{6,12}$")?V("id"):null,Year=V("year"),Url="https://www.wikidata.org/wiki/"+id});
+                OriginalTitle(a[a.Count-1],V("original"));
             }
             return a;
         }
@@ -144,7 +170,8 @@ namespace Journal
         }
         static async Task<List<Pick>> SignedDirectory(CreatorHit h,CancellationToken t)
         {
-            var main=await Within(10,t,ct=>SignedWorks(h,ct)).ConfigureAwait(false);
+            if(h.LocalOnly || !Is(h.Id,@"^Q[1-9]\d{0,12}$") || !PublicOptions.Enabled("www.wikidata.org"))return new List<Pick>();
+            var main=PublicOptions.Enabled("query.wikidata.org") ? await Within(10,t,ct=>SignedWorks(h,ct)).ConfigureAwait(false) : new List<Pick>();
             if(main.Count>0){h.DirectoryStatus="Wikidata 署名目录 "+main.Count+" 项（单次上限 300）";return main;}
             var backup=await Within(9,t,ct=>StatementIndex(h,ct)).ConfigureAwait(false);
             h.DirectoryStatus=backup.Count>0?"Wikidata 署名索引 "+backup.Count+" 项（备用目录，单次上限 150）":null;
@@ -174,49 +201,37 @@ namespace Journal
         {
             var s=(title??"").Trim(); return s.Length>=2 && s.StartsWith("《") && s.EndsWith("》")?s.Substring(1,s.Length-2).Trim():s;
         }
-        internal static bool QueryExact(MatchItem m,string q) => Data.Filled(q) && Titles(m).Any(n=>SearchKey(n)==SearchKey(q));
-        static bool IdentifierMatch(SearchText text,MatchItem m) =>
-            Is(m.Isbn,@"^(?:[0-9]{13}|[0-9]{9}[0-9Xx])$") && (SearchKey(m.Isbn)==text.Key ||
-                QueryIsbn(text.Key) is string isbn && isbn==EditionIsbn(m.Isbn)) || Data.Filled(m.Imdb) && m.Imdb==text.Key;
+        internal static bool QueryExact(MatchItem m,string q)
+        {
+            if(!Data.Filled(q))return false;
+            var key=SearchKey(q);
+            return key.Length>0 && Titles(m).Any(n=>SearchKey(n)==key);
+        }
         static int QueryRank(SearchText text,MatchItem m)
         {
-            var titles=Titles(m).Select(SearchKey).ToArray();
             if(text.Key.Length==0)return 0;
-            if(IdentifierMatch(text,m))return 12;
+            if(text.Reference!=null)return ReferenceMatch(text.Reference,m)?12:0;
+            var titles=Titles(m).Select(SearchKey).ToArray();
+            if(Array.IndexOf(titles,text.Key)>=0)return 8;
             var creators=LookupNames(m.Who,m.Kind,true);
             if(m.Kind=="书籍")creators=creators.Concat(new[]{m.Publisher,m.Translator}.Where(Data.Filled).Select(SearchKey)).ToArray();
-            int r=Math.Max(text.Rank(titles),titles.Select(n=>text.TitleRank(n,"",creators)).DefaultIfEmpty().Max());
-            return r>0?r*2:Math.Max(text.Near(titles),text.NearCombined(titles,creators));
+            return text.WorkRank(titles,creators,m.SearchAliases);
         }
-        static async Task<List<MatchItem>> WorkExpansion(string q,string kind,CancellationToken t,bool translate=true)
+        static async Task<List<MatchItem>> NeoPage(string q,string kind,string category,CancellationToken t,int seconds)
         {
-            using(var budget=CancellationTokenSource.CreateLinkedTokenSource(t))
-            {
-                budget.CancelAfter(TimeSpan.FromSeconds(9)); var ct=budget.Token;
-                var pieces=System.Text.RegularExpressions.Regex.Matches(q,@"《([^《》]{1,100})》|[^\s《》]+")
-                    .Cast<System.Text.RegularExpressions.Match>().Select(m=>m.Groups[1].Success?m.Groups[1].Value:m.Value)
-                    .Where(v=>v.Length>=2 && v!=q).OrderByDescending(v=>v.Length).Distinct().Take(2).ToList();
-                var jobs=new List<Task<List<MatchItem>>>();
-                if(translate)jobs.Add(Partial(()=>TranslatedWorks(q,kind,ct),t));
-                foreach(var piece in pieces) jobs.Add(Partial(()=>NeoMatches(piece,kind,ct),t));
-                var parts=await Task.WhenAll(jobs).ConfigureAwait(false); t.ThrowIfCancellationRequested();
-                return parts.SelectMany(x=>x).ToList();
-            }
-        }
-
-        static async Task<List<MatchItem>> NeoMatches(string q,string kind,CancellationToken t,int seconds=5)
-        {
-            if(kind=="影视"){
-                // A mixed catalog page can be crowded out by unrelated music and books.
-                var groups=await Task.WhenAll(new[]{"movie","tv"}.Select(category=>Partial(async ()=>{
-                    var page=await DirectoryJson(Neo+"/api/catalog/search?query="+E(q)+"&category="+category,t,seconds).ConfigureAwait(false);
-                    return Rows(page).Select(FromNeo).Where(m=>m?.Kind=="影视").ToList();
-                },t))).ConfigureAwait(false);
-                return groups.SelectMany(group=>group).ToList();
-            }
-            var param=kind=="书籍"?"&category=book":kind=="音乐"?"&category=music":"";
+            var param=category==null?"":"&category="+category;
             var j=await DirectoryJson(Neo+"/api/catalog/search?query="+E(q)+param,t,seconds).ConfigureAwait(false);
             return Rows(j).Select(FromNeo).Where(m=>m!=null && (kind==null||kind==m.Kind)).Take(24).ToList();
+        }
+        static async Task<List<MatchItem>> NeoMatches(string q,string kind,CancellationToken t,int seconds=5)
+        {
+            if(kind=="影视")
+            {
+                var groups=await Task.WhenAll(new[]{"movie","tv"}.Select(category=>
+                    Partial(()=>NeoPage(q,kind,category,t,seconds),t))).ConfigureAwait(false);
+                return groups.SelectMany(group=>group).ToList();
+            }
+            return await NeoPage(q,kind,kind=="书籍"?"book":kind=="音乐"?"music":null,t,seconds).ConfigureAwait(false);
         }
         // Alternate-language recall: a provider result must match both the returned work title and its credited creator before inheriting aliases.
         static async Task<List<MatchItem>> TranslatedWorks(string q,string kind,CancellationToken t)
@@ -232,7 +247,7 @@ namespace Journal
                 var ids=Claims(w,x.Kind=="书籍"?"P50":x.Kind=="影视"?"P57":"P175").ToArray(); var by=authors.Where(p=>ids.Contains(S(p,"id"))).ToList();
                 var cn=EntityName(w,"zh-hans","zh","zh-hant"); var en=EntityName(w,"en"); string alt=ChineseTitles.Chinese(q)?en:cn;
                 var results=new List<MatchItem>();
-                if(Data.Filled(alt) && SearchKey(alt)!=queryKey)
+                if(Data.Filled(alt) && SearchKey(alt)!=queryKey && SearchAvailable("neodb.social"))
                 {
                     var sources=await Partial(()=>NeoMatches(alt,x.Kind,t),t).ConfigureAwait(false);
                     var credits=new HashSet<string>(by.SelectMany(EntityNames).Select(PersonKey));

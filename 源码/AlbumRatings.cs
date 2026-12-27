@@ -100,7 +100,7 @@ namespace Journal
                 tiles.Children.Add(ScoreTile(site,rating,url,()=>{
                     if(site=="豆瓣" && page!=null && rating==null)OpenOriginal(s,site,page);
                     else Browse(owner,url);
-                },Catalog.AlbumMissing(s,site,Working),rating!=null?null:page!=null?"打开原页 ↗":"原站搜索 ↗",saved!=null));
+                },MissingLabel(site,s.Status??"",Catalog.AlbumMissing(s,site,Working)),rating!=null?null:page!=null?"打开原页 ↗":"原站搜索 ↗",saved!=null));
             }
             foreach(var r in s.Scores.Where(r=>r.Site!="Rate Your Music" && !links.ContainsKey(r.Site)))
                 tiles.Children.Add(ScoreTile(r.Site,r,r.Url,()=>Browse(owner,r.Url)));

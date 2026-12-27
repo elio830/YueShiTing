@@ -23,13 +23,25 @@ namespace Journal
         static string[] DirectoryCreatorKeys(string creator,string kind)
         {
             var primary=CreatorKeys(creator); if(!Data.Filled(creator))return primary;
+            var key=PersonKey(creator);
             lock(creditLock){OpenCreditCache();
-                if(cachedAliases==null)cachedAliases=pages.Values.SelectMany(p=>p.Person.Names().Select(PersonKey).Distinct(),(p,n)=>new{p,n}).ToLookup(x=>x.n,x=>x.p);
-                var hits=cachedAliases[PersonKey(creator)].Where(p=>p.Person.Kind==kind).Take(2).ToList();
-                return hits.Count==1?primary.Concat(hits[0].Person.Names().Select(PersonKey)).Where(Data.Filled).Distinct().ToArray():primary;
+                if(cachedAliases==null)cachedAliases=pages.Values.Where(p=>!TextOnlyCreator(p.Person)).SelectMany(p=>p.Person.Names().Select(PersonKey).Distinct(),(p,n)=>new{p,n}).ToLookup(x=>x.n,x=>x.p);
+                var hits=cachedAliases[key].Where(p=>p.Person.Kind==kind).Take(2).ToList();
+                if(hits.Count!=1)return primary;
+                var person=hits[0].Person;
+                bool Unique(string k)=>creatorAliases.Value[k].Where(x=>x.Kind==kind).All(x=>SamePerson(x,person)) &&
+                    cachedAliases[k].Where(x=>x.Person.Kind==kind).All(x=>SamePerson(x.Person,person));
+                return Unique(key)?primary.Concat(CreatorNames(person).Keys.Where(Unique)).Distinct().ToArray():primary;
             }
         }
-        static bool SafeCreator(CreatorHit h) => h!=null && Data.Filled(h.Name) && Data.Kinds.Contains(h.Kind) && (h.Kind=="音乐" && Is(h.Id,@"^(?:NM[A-F0-9]{24}|MB[a-f0-9]{32})$") || h.Kind=="影视" && Is(h.Id,@"^ND[A-F0-9]{24}$") || Is(h.Id,@"^(Q[1-9]\d{0,12}|OL[1-9]\d{0,12}A|[1-9]\d{0,12})$"));
+        static bool SafeCreator(CreatorHit h)
+        {
+            if(h==null || h.LocalOnly || !Data.Filled(h.Name) || !Data.Kinds.Contains(h.Kind))return false;
+            if(Is(h.Id,@"^Q[1-9]\d{0,12}$"))return true;
+            if(h.Kind=="书籍")return Is(h.Id,@"^(?:NB[A-F0-9]{24}|OL[1-9]\d{0,12}A)$");
+            if(h.Kind=="影视")return Is(h.Id,@"^ND[A-F0-9]{24}$");
+            return h.Kind=="音乐" && Is(h.Id,@"^(?:NM[A-F0-9]{24}|MB[a-f0-9]{32}|[1-9]\d{0,12})$");
+        }
         static string PageKey(CreatorHit h)=>h.Kind+"-"+h.Id;
         static void IndexPage(CreditPage p)
         {
@@ -57,7 +69,13 @@ namespace Journal
         }
         static List<Pick> PriorWorks(CreatorHit h)
         {
-            lock(creditLock){OpenCreditCache();return pages.TryGetValue(PageKey(h),out var p)?p.Works.ToList():new List<Pick>();}
+            if(h.LocalOnly)return new List<Pick>();
+            lock(creditLock)
+            {
+                OpenCreditCache();
+                if(pages.TryGetValue(PageKey(h),out var p) && p.Works.Count>0)return p.Works.ToList();
+                return pages.Values.Where(x=>SamePerson(x.Person,h)).SelectMany(x=>x.Works).ToList();
+            }
         }
         static IEnumerable<Tuple<Pick,string,string,string[]>> PriorTitleIndex()
         {
@@ -68,15 +86,18 @@ namespace Journal
             if(!SafeCreator(h)||fresh.Count==0 && !identityOnly)return;
             lock(creditLock) { OpenCreditCache(); string pending=null;
                 try {
+                    // A search for a name must never evict a populated directory or rewrite its age.
+                    if(identityOnly && (pages.ContainsKey(PageKey(h)) || KnownCreatorId(h.Id,h.Kind)!=null ||
+                        pages.Count>=64 && pages.Values.All(p=>p.Works.Count>0)))return;
                     var old=PriorWorks(h);
                     if(pages.TryGetValue(PageKey(h),out var cached))h=MergePerson(h,cached.Person);
                     var works=OrderCredits(h,fresh,old).Take(500).ToList();
-                    var p=new CreditPage{Person=h,Works=works,Day=DateTime.UtcNow};
+                    var p=new CreditPage{Person=Data.Copy(h),Works=CopyCredits(works),Day=DateTime.UtcNow};
                     Directory.CreateDirectory(creditLocation); string file=Path.Combine(creditLocation,PageKey(h)+".json");
                     pending=Data.PendingFile(file);
                     using(var output=File.Create(pending)){new DataContractJsonSerializer(typeof(CreditPage)).WriteObject(output,p); if(output.Length>1800000)return;}
                     if(File.Exists(file))File.Replace(pending,file,null);else File.Move(pending,file); IndexPage(p);
-                    foreach(var stale in pages.OrderByDescending(v=>v.Value.Day).Skip(64).Select(v=>v.Key).ToList()){File.Delete(Path.Combine(creditLocation,stale+".json"));pages.Remove(stale);}
+                    foreach(var stale in pages.OrderByDescending(v=>v.Value.Works.Count>0).ThenByDescending(v=>v.Value.Day).Skip(64).Select(v=>v.Key).ToList()){File.Delete(Path.Combine(creditLocation,stale+".json"));pages.Remove(stale);}
                 } catch(IOException){} catch(UnauthorizedAccessException){} catch(SerializationException){}
                 finally {try {if(pending!=null && File.Exists(pending))File.Delete(pending);} catch(IOException){} catch(UnauthorizedAccessException){}}
             }

@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -86,10 +87,29 @@ namespace Journal
                     if (before == null || !HasPublicSource(before)) return null;
                     var original = before.External;
                     var pick = before.Discovered ?? Pick.From(original.Item);
+                    // A queued refresh and an open details page share one request. Keep
+                    // interim results out of the journal, even when the view is switched.
+                    Snapshot latest=null;
+                    void Report(Snapshot part)
+                    {
+                        if (Volatile.Read(ref openId)!=id || coverStop.IsCancellationRequested ||
+                            part?.Item==null || part.Scores.Count==0 || Dispatcher.HasShutdownStarted) return;
+                        if (Interlocked.Exchange(ref latest,Data.Copy(part))!=null) return;
+                        Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>
+                        {
+                            var ready=Interlocked.Exchange(ref latest,null);
+                            if (ready==null || details==null || generation!=libraryGeneration || openId!=id ||
+                                coverStop.IsCancellationRequested || !chartRequests.ContainsKey(key)) return;
+                            var still=lib.Works.FirstOrDefault(w=>w.Id==id);
+                            if (still==null || still.External!=original || still.Title!=before.Title ||
+                                still.Creator!=before.Creator || still.Kind!=before.Kind || WorkTypes.DifferentMedium(still,before)) return;
+                            details.ShowChartPreview(ready);
+                        }));
+                    }
                     Snapshot current;
                     try
                     {
-                        current = await Task.Run(() => Catalog.CollectChart(pick, original, coverStop.Token), coverStop.Token);
+                        current = await Task.Run(() => Catalog.CollectChart(pick, original, coverStop.Token, Report), coverStop.Token);
                     }
                     catch (OperationCanceledException) when (coverStop.IsCancellationRequested) { return null; }
                     catch
@@ -128,7 +148,7 @@ namespace Journal
                         shownRows?.FirstOrDefault(row => row.Id == id)?.UpdateCover(current.Thumbnail);
                     return current;
                 }
-                finally { chartRequests.Remove(key);  }
+                finally { chartRequests.Remove(key); }
             }
         }
     }

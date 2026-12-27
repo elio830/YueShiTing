@@ -10,30 +10,11 @@ namespace Journal
 {
     static partial class Catalog
     {
-        static readonly CreatorHit hitchcock = new CreatorHit { Id="Q7374", Kind="影视", Name="阿尔弗雷德·希区柯克", Original="Alfred Hitchcock", Info="英国电影导演 · 1899–1980" };
-        static readonly CreatorHit jay = new CreatorHit { Id="300117743", Kind="音乐", Name="周杰伦", Original="Jay Chou", Info="歌手、词曲创作者" };
+        static readonly CreatorHit hitchcock = new CreatorHit { Id="Q7374", Kind="影视", Name="阿尔弗雷德·希区柯克", Original="Alfred Hitchcock", Aliases=new[]{"希区柯克","Hitchcock","希治阁","亚弗列希治阁","希区考克"}, Info="英国电影导演 · 1899–1980" };
+        static readonly CreatorHit jay = new CreatorHit { Id="300117743", Kind="音乐", Name="周杰伦", Original="Jay Chou", Aliases=new[]{"周董"}, Info="歌手、词曲创作者" };
         static readonly CreatorHit kubrick = new CreatorHit { Id="Q2001", Kind="影视", Name="斯坦利·库布里克", Original="Stanley Kubrick", Info="电影导演 · 1928–1999",
             Aliases = new[]{"库布里克", "史丹利·库布里克", "史丹利·寇比力克", "寇比力克", "史丹利·古碧力克", "古碧力克", "Kubrick"} };
         static readonly CreatorHit[] knownCreators = { hitchcock, jay, kubrick };
-        static IEnumerable<CreatorHit> AllKnownCreators() => knownCreators.Concat(bookAuthors.Value.Keys).Concat(DirectoryPeople()).GroupBy(h=>h.Kind+"|"+h.Id).Select(g=>g.First());
-        internal static CreatorHit KnownCreatorId(string id,string kind) => AllKnownCreators().FirstOrDefault(h=>h.Kind==kind &&
-            (h.Id==id || (h.OpenLibraryIds??Array.Empty<string>()).Contains(id)));
-        static readonly Lazy<ILookup<string,CreatorHit>> creatorAliases = new Lazy<ILookup<string,CreatorHit>>(() =>
-            AllKnownCreators().SelectMany(h => h.Names().Concat(h == hitchcock ? new[] { "希区柯克", "Hitchcock", "希治阁", "亚弗列希治阁" } : Array.Empty<string>()),
-                (h,n) => new { Key = PersonKey(n), Hit = h }).ToLookup(x => x.Key, x => x.Hit));
-        internal static CreatorHit KnownCreator(string query)
-        {
-            var matches = creatorAliases.Value[PersonKey(query)].Distinct().Take(2).ToList();
-            return matches.Count==1 ? matches[0] : null;
-        }
-        internal static string[] CreatorKeys(string name)
-        {
-            var key = PersonKey(name);
-            var candidates=creatorAliases.Value[key].Distinct().Take(2).ToList();
-            var hit=candidates.Count==1?candidates[0]:null;
-            return hit == null ? new[] { key } : creatorAliases.Value.Where(g => g.Contains(hit)).Select(g => g.Key).ToArray();
-        }
-
         static async Task<List<Json>> AppleRows(string request,CancellationToken t)
         {
             try { return Rows(await Get("https://itunes.apple.com/"+request,t).ConfigureAwait(false),"results").ToList(); }
@@ -67,31 +48,52 @@ namespace Journal
             return await MusicDirectory(h,null,t).ConfigureAwait(false);
         }
         internal static async Task<List<Pick>> MoreArtistSongs(CreatorHit h,string title,CancellationToken t){
-            if(!Data.Filled(title))return new List<Pick>();
+            if(h==null || h.LocalOnly || !Data.Filled(title) || title.Length>160)return new List<Pick>();
             var mb=Within(14,t,ct=>MusicDirectory(h,title,ct));
-            var neo=Within(10,t,ct=>SignedCatalog(h,title,ct));
+            var neo=h.ByReference || h.Ambiguous && !TextOnlyCreator(h)?Task.FromResult(new List<Pick>()):Within(10,t,ct=>SignedCatalog(ForCreditLookup(h),title,ct));
             var songs=(await Task.WhenAll(mb,neo).ConfigureAwait(false)).SelectMany(x=>x);
-            return songs.Concat(PriorWorks(h).Where(p=>SearchKey(p.Title)==SearchKey(title)))
-                .Where(p=>p.Track).GroupBy(p=>p.Item?.Key ?? p.Url ?? p.Title).Select(g=>g.First()).ToList();
+            return DistinctMusic(songs.Concat(PriorWorks(h).Where(p=>SearchKey(p.Title)==SearchKey(title))).Where(p=>p.Track));
         }
-        static async Task<List<Pick>> MusicDirectory(CreatorHit h,string title,CancellationToken t){
-            var result=new List<Pick>();
-            if(!PublicOptions.Enabled("musicbrainz.org")||h==null||h.Kind!="音乐")return result;
+        static async Task<List<Pick>> MusicDirectory(CreatorHit h,string title,CancellationToken t)
+        {
+            if(h==null || h.LocalOnly || h.Kind!="音乐" || !PublicOptions.Enabled("musicbrainz.org"))return new List<Pick>();
             string Quote(string v)=>"\""+v.Replace("\\"," ").Replace("\""," ")+"\"";
-            var artist=First(h.Original,h.Name);if(!Data.Filled(artist))return result;
+            var artist=First(h.Original,h.Name);if(!Data.Filled(artist))return new List<Pick>();
+            var mb=MusicArtistId(h);
+            if(mb==null && (h.ByReference || h.Ambiguous || TextOnlyCreator(h) || h.Id?.StartsWith("Q")==true))return new List<Pick>();
+            var key=Data.Filled(title)?"recording":"release-group";
+            var q=(mb!=null?"arid:"+Guid.ParseExact(mb.Substring(2),"N").ToString("D"):"artist:"+Quote(artist))+
+                (Data.Filled(title)?" AND recording:"+Quote(title):"");
+            var response=await MusicBrainz(key+"/?query="+E(q)+"&limit=100&fmt=json",t).ConfigureAwait(false);
+            return MusicResults(h,title,response);
+        }
+
+        internal static List<Pick> MusicResults(CreatorHit h,string title,Json response)
+        {
+            var result=new List<Pick>();var mb=MusicArtistId(h);
             var track=Data.Filled(title);var key=track?"recording":"release-group";
-            var identified=h.Id!=null && h.Id.StartsWith("MB") && h.Id.Length==34;
-            var idFilter=identified ? Guid.ParseExact(h.Id.Substring(2),"N").ToString("D") : null;
-            var q=(identified ? "arid:"+idFilter : "artist:"+Quote(artist))+(track?" AND recording:"+Quote(title):"");
-            var response=await MusicBrainz(key+"/?query="+E(q)+"&limit=50&fmt=json",t).ConfigureAwait(false);
-            var names=new HashSet<string>(h.Names().Where(Data.Filled).Select(PersonKey));
-            string Id(Json r)=>S(Obj(Rows(r,"artist-credit").First(),"artist"),"id");
-            var rows=Rows(response,key+"s").Where(r=>Rows(r,"artist-credit").Count()==1 &&
-                (identified ? Id(r)==idFilter : names.Contains(PersonKey(S(Rows(r,"artist-credit").First(),"name"))))).ToList();
-            if(rows.Select(Id).Where(Data.Filled).Distinct().Count()!=1)return result;
-            foreach(var r in rows){var type=S(r,"primary-type");var name=S(r,"title");var id=S(r,"id");
-                if(!Data.Filled(name)||!Is(id,@"^[a-f0-9-]{36}$")||(!track&&!new[]{"Album","EP","Single"}.Contains(type))||(track&&!SearchKey(name).Contains(SearchKey(title))))continue;
-                result.Add(new Pick{Title=name,By=artist,Kind="音乐",Form=track||type=="Single"?"单曲":type=="Album"?"专辑":"EP",Year=G(S(r,"first-release-date"),@"^(\d{4})"),Url="https://musicbrainz.org/"+key+"/"+id});
+            string ArtistId(Json row)=>Guid.TryParseExact(S(Obj(row,"artist"),"id"),"D",out var id)?"MB"+id.ToString("N"):null;
+            string Credit(Json row)=>First(S(row,"name"),S(Obj(row,"artist"),"name"));
+            var rows=Rows(response,key+"s").Select(r=>new{Row=r,Credits=Rows(r,"artist-credit").ToArray()}).ToList();
+            if(mb==null)
+            {
+                // A name search may return several artists. Only an unambiguous solo credit
+                // can establish an ID, and a name match must never be cached as a verified link.
+                var matches=rows.Where(x=>x.Credits.Length==1 && CreatorNames(h).Keys.Contains(PersonKey(Credit(x.Credits[0]))))
+                    .Select(x=>ArtistId(x.Credits[0])).Where(Data.Filled).Distinct().Take(2).ToList();
+                if(matches.Count!=1)return result;
+                mb=matches[0];
+            }
+            var ids=new HashSet<Guid>();
+            foreach(var x in rows.Where(x=>x.Credits.Any(a=>ArtistId(a)==mb)))
+            {
+                var r=x.Row;var type=S(r,"primary-type");var name=S(r,"title");
+                if(!Data.Filled(name) || !Guid.TryParseExact(S(r,"id"),"D",out var id) ||
+                    (!track && type!="Album" && type!="EP" && type!="Single") ||
+                    (track && !SearchKey(name).Contains(SearchKey(title))) || !ids.Add(id))continue;
+                var by=string.Join("、",x.Credits.Select(Credit).Where(Data.Filled));
+                result.Add(new Pick{Title=name,By=First(by,h.Original,h.Name),Kind="音乐",Form=track||type=="Single"?"单曲":type=="Album"?"专辑":"EP",
+                    Year=G(S(r,"first-release-date"),@"^(\d{4})"),Url="https://musicbrainz.org/"+key+"/"+id.ToString("D")});
             }
             return result;
         }
@@ -145,17 +147,6 @@ namespace Journal
             return linked;
         }
 
-        internal static List<Pick> LocalCredits(CreatorHit h)
-        {
-            if(h.Id==jay.Id && h.Kind==jay.Kind) return OrderCredits(h,PriorWorks(h),jayArchive.Value.Select(p=>Data.Copy(p)).ToList());
-            var known = KnownCreatorId(h.Id,h.Kind) ?? h;
-            var names = new HashSet<string>(h.Names().Concat(known.Names()).Select(PersonKey));
-            var subjects = bookAuthors.Value.TryGetValue(known,out var books) ? books : OfflineWorks(known);
-            return Shelves.All.Where(s=>s.Kind==h.Kind).SelectMany(s=>s.Rows.Select(r=>r.Value))
-                .Where(p=>Data.Filled(p.By) && (names.Contains(PersonKey(p.By)) || KnownCreator(p.By)==known))
-                .Concat(subjects).Concat(PriorWorks(h)).Select(p=>Data.Copy(p)).ToList();
-        }
-
         internal const string HitchcockProjectsSource="https://www.bfi.org.uk/lists/10-best-films-alfred-hitchcock-never-made";
         internal static string ProjectStatus(Pick p)
         {
@@ -163,11 +154,45 @@ namespace Journal
             return p.Title=="The Short Night" ? "未拍摄的计划" : p.Title=="Number 13" && p.Year=="1922" ? "未完成影片" : null;
         }
 
+        // Chart rows can share a list URL or have no URL at all. Only a release, recording
+        // or provider key is an identifier. A title fallback must preserve the release type.
+        static List<Pick> DistinctMusic(IEnumerable<Pick> source)
+        {
+            var ids=new Dictionary<string,Pick>();
+            var rows=new List<Pick>();
+            var names=new Dictionary<string,List<Pick>>();
+            string Stable(Pick p)=>Guid.TryParseExact(p.Item?.MusicGroup,"D",out var groupId)?
+                "https://musicbrainz.org/release-group/"+groupId.ToString("D"):First(p.Item?.Key,Is(p.Url,@"^https://(?:musicbrainz\.org/(release-group|recording)/[0-9a-f-]{36}|www\.wikidata\.org/wiki/Q[1-9]\d{0,12})$")?p.Url:null);
+            foreach(var p in source)
+            {
+                var id=Stable(p);
+                if(id.Length!=0 && ids.TryGetValue(id,out var prior))
+                {
+                    if(prior.Item==null && p.Item!=null && !WorkTypes.ConflictingForms(p.Kind,prior.Form,p.Form))prior.Item=Data.Copy(p.Item);
+                    KeepAliases(prior,p);continue;
+                }
+                if(id.Length!=0)ids[id]=p;
+                var key=(p.Album?"专辑":p.Form)+"|"+SearchKey(p.Title);
+                if(!names.TryGetValue(key,out var group))names[key]=group=new List<Pick>();
+                var other=group.FirstOrDefault(x=>(id.Length==0 || Stable(x).Length==0) &&
+                    (!Data.Filled(x.Year) || !Data.Filled(p.Year) || x.Year==p.Year));
+                if(other==null){group.Add(p);rows.Add(p);}
+                else if(id.Length!=0)
+                {
+                    KeepAliases(p,other);
+                    rows[rows.IndexOf(other)]=p;
+                    group[group.IndexOf(other)]=p;
+                }
+                else KeepAliases(other,p);
+            }
+            return rows;
+        }
+
         internal static List<Pick> OrderCredits(CreatorHit h,IEnumerable<Pick> online,List<Pick> local)
         {
             if(h.Kind=="音乐")
             {
-                var distinct=online.Concat(local).GroupBy(p=>p.Item?.Key ?? p.Url ?? p.Title).Select(g=>g.First()).ToList();
+                var distinct=DistinctMusic(online.Concat(local));
                 // Keep actual recordings ahead of single releases in existing local catalogs.
                 var tracks=distinct.Where(p=>p.Track).OrderByDescending(p=>p.Item?.Key?.StartsWith("/song/")==true).ToList();
                 var represented=tracks.Where(p=>p.Item!=null).ToLookup(p=>p.Item.CollectionId);
@@ -179,19 +204,28 @@ namespace Journal
             if(h.Kind=="书籍")
             {
                 var books=new List<Pick>();
+                var slots=new Dictionary<string,List<Pick>>();
                 var keys=new Dictionary<Pick,HashSet<string>>();
                 HashSet<string> TitlesFor(Pick p){
                     if(!keys.TryGetValue(p,out var titles))keys[p]=titles=new HashSet<string>(new[]{p.Title,p.Local,p.Item?.Original,p.Item?.ChineseName}.Where(Data.Filled).Select(SearchKey).Where(Data.Filled));
                     return titles;
                 }
+                IEnumerable<string> BookKeys(Pick p)
+                {
+                    if(Data.Filled(p.Item?.Wikidata))yield return "wd:"+p.Item.Wikidata;
+                    if(Data.Filled(p.Item?.Ol))yield return "ol:"+p.Item.Ol;
+                    foreach(var title in TitlesFor(p))yield return "n:"+title;
+                }
                 foreach(var p in local.OrderByDescending(p=>Data.Filled(p.Item?.Ol)).ThenByDescending(p=>ChineseTitles.Chinese(p.Local)).Concat(online))
                 {
-                    var existing=books.FirstOrDefault(b=>
+                    var aliases=BookKeys(p).ToArray();
+                    var existing=aliases.Where(slots.ContainsKey).SelectMany(k=>slots[k]).FirstOrDefault(b=>
                         Data.Filled(b.Item?.Wikidata) && Data.Filled(p.Item?.Wikidata) ? b.Item.Wikidata==p.Item.Wikidata :
                         Data.Filled(b.Item?.Ol) && Data.Filled(p.Item?.Ol) ? b.Item.Ol==p.Item.Ol : TitlesFor(b).Overlaps(TitlesFor(p)));
-                    if(existing==null) books.Add(p);
+                    if(existing==null) {existing=p;books.Add(p);}
                     else
                     {
+                        KeepAliases(existing,p);
                         if(existing.Item==null && p.Item!=null && Data.Filled(p.Item.Wikidata)) { existing.Item=Data.Copy(p.Item); if(!Data.Filled(existing.Url))existing.Url=p.Url; }
                         if(existing.Initial==null && (Data.Filled(p.Item?.Ol) && existing.Item?.Ol==p.Item.Ol || Data.Filled(p.Item?.Key) && existing.Item?.Key==p.Item.Key)) existing.Initial=p.Initial;
                         if(Data.Filled(existing.Item?.Ol) && existing.Item.Ol==p.Item?.Ol && !Data.Filled(existing.Item.Wikidata)) existing.Item.Wikidata=p.Item.Wikidata;
@@ -200,18 +234,54 @@ namespace Journal
                         if (Data.Filled(existing.Item?.Ol) && existing.Item.Ol==p.Item?.Ol && !AllowedCover(existing.Item.Pic) && AllowedCover(p.Item.Pic))
                             existing.Item.Pic=p.Item.Pic;
                     }
+                    foreach(var key in aliases)
+                    {
+                        if(!slots.TryGetValue(key,out var matches))slots[key]=matches=new List<Pick>();
+                        if(!matches.Contains(existing))matches.Add(existing);
+                    }
                 }
                 return books;
             }
             var films=new List<Pick>();
+            var seen=new Dictionary<string,List<Pick>>();
+            IEnumerable<string> FilmKeys(Pick p)
+            {
+                if(Data.Filled(p.Imdb))yield return "i:"+p.Imdb;
+                if(Data.Filled(p.Item?.Wikidata))yield return "w:"+p.Item.Wikidata;
+                if(Data.Filled(p.Url) && p.Url.StartsWith("https://www.wikidata.org/wiki/Q"))yield return "w:"+p.Url.Substring(p.Url.LastIndexOf('/')+1);
+                foreach(var title in new[]{p.Title,p.Local}.Concat(p.Item?.Aliases??Array.Empty<string>()).Where(Data.Filled))
+                    yield return "t:"+SearchKey(title);
+            }
+            bool SameFilm(Pick x,Pick y)
+            {
+                if(Data.Filled(x.Imdb) && Data.Filled(y.Imdb))return x.Imdb==y.Imdb;
+                if(Data.Filled(x.Url) && x.Url.StartsWith("https://www.wikidata.org/wiki/Q") &&
+                    Data.Filled(y.Url) && y.Url.StartsWith("https://www.wikidata.org/wiki/Q"))return x.Url==y.Url;
+                if(WorkTypes.ConflictingForms(x.Kind,x.Form,y.Form))return false;
+                if(!Data.Filled(x.Year) || !Data.Filled(y.Year) || x.Year==y.Year)return true;
+                // Festival and theatrical years can differ. Require the long original title,
+                // the localized title and a single verified identifier before joining them.
+                return Data.Filled(x.Imdb)!=Data.Filled(y.Imdb) && int.TryParse(x.Year,out var a) &&
+                    int.TryParse(y.Year,out var b) && Math.Abs((long)a-b)==1 && SearchKey(x.Title).Length>=12 &&
+                    SearchKey(x.Title)==SearchKey(y.Title) && ChineseTitles.Chinese(x.Local) && SearchKey(x.Local)==SearchKey(y.Local);
+            }
             foreach(var film in local.OrderByDescending(p=>p.Initial!=null).Concat(online))
             {
-                var known=films.FirstOrDefault(p=>Data.Filled(film.Url) && film.Url.StartsWith("https://www.wikidata.org/wiki/Q") && film.Url==p.Url || film.Same(p) || h==kubrick && (!Data.Filled(film.Imdb) || !Data.Filled(p.Imdb)) &&
-                    (SearchKey(p.Title)==SearchKey(film.Title) || Data.Filled(p.Local) && SearchKey(p.Local)==SearchKey(film.Local)));
-                if(known==null) { films.Add(film); continue; }
-                if(!Data.Filled(known.Imdb)) known.Imdb=film.Imdb;
-                if(!ChineseTitles.Chinese(known.Local)&&ChineseTitles.Chinese(film.Local))known.Local=film.Local;
-                if(!Data.Filled(known.Year)&&film.Url==known.Url&&Data.Filled(film.Url))known.Year=film.Year;
+                var aliases=FilmKeys(film).Distinct().ToArray();
+                var known=aliases.Where(seen.ContainsKey).SelectMany(k=>seen[k]).FirstOrDefault(p=>SameFilm(p,film));
+                if(known==null){films.Add(film);known=film;}
+                else
+                {
+                    KeepAliases(known,film);
+                    if(!Data.Filled(known.Imdb))known.Imdb=film.Imdb;
+                    if(!ChineseTitles.Chinese(known.Local)&&ChineseTitles.Chinese(film.Local))known.Local=film.Local;
+                    if(!Data.Filled(known.Year))known.Year=film.Year;
+                }
+                foreach(var key in aliases)
+                {
+                    if(!seen.TryGetValue(key,out var matches))seen[key]=matches=new List<Pick>();
+                    if(!matches.Contains(known))matches.Add(known);
+                }
             }
             return films.OrderBy(p=>ProjectStatus(p)!=null).ThenByDescending(p=>p.Initial!=null).ThenByDescending(p=>Data.Filled(p.Imdb) && Data.Filled(p.Year))
                 .ThenByDescending(p=>Data.Filled(p.Year)).ToList();

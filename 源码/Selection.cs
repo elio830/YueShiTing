@@ -17,6 +17,7 @@ namespace Journal
         [DataMember(EmitDefaultValue = false)]
         public MatchItem Item;
         internal string ImportedScore, ImportedSource;
+        internal string[] DirectoryAliases; // Search hints only, excluded from identity, ratings and persistence.
         public Rating Initial; // public preview from the creator directory; not persisted
         [DataMember(EmitDefaultValue = false)]
         public bool ReferenceTitle;

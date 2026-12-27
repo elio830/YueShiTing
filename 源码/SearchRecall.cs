@@ -14,37 +14,95 @@ namespace Journal
     sealed class SearchReport
     {
         readonly object gate=new object();
-        readonly HashSet<string> good=new HashSet<string>(), bad=new HashSet<string>(), restricted=new HashSet<string>();
+        readonly HashSet<string> good=new HashSet<string>();
+        readonly Dictionary<string,string> issues=new Dictionary<string,string>();
         readonly List<string> errors=new List<string>();
-        internal void Failure(string url,Exception error)
+        static string Site(string url)
         {
-            Record(url,false,error is Catalog.AccessRestrictedException);
-            lock(gate)if(errors.Count<20)errors.Add(new Uri(url).Host+" "+error.GetType().Name+" "+error.Message);
+            if(!Uri.TryCreate(url,UriKind.Absolute,out var uri) || !PublicOptions.Enabled(uri.Host))return null;
+            if(!PublicCatalogHandler.Allowed(uri))return null;
+            switch(SourceTraffic.Origin(uri.Host))
+            {
+                case "neodb.social":return "NeoDB";
+                case "douban.com":return "豆瓣";
+                case "itunes.apple.com":return "Apple";
+                case "v3.sg.media-imdb.com":return "IMDb";
+                case "api.bgm.tv":case "next.bgm.tv":case "lain.bgm.tv":return "Bangumi";
+                case "musicbrainz.org":return "MusicBrainz";
+                case "openlibrary.org":case "covers.openlibrary.org":return "Open Library";
+                case "www.wikidata.org":return "Wikidata";
+                case "query.wikidata.org":return "Wikidata 查询服务";
+                case "zh.wikipedia.org":case "en.wikipedia.org":return "维基百科";
+                default:return null;
+            }
+        }
+        static bool Transient(string reason)=>reason=="未响应" || reason=="等待超时" || reason=="暂不可用";
+        internal void Failure(string url,Exception error,bool? cancelled=null)
+        {
+            if(error==null || cancelled==true || !cancelled.HasValue && error is OperationCanceledException)return;
+            var site=Site(url);
+            if(site==null)return;
+            var reason=Catalog.SearchIssue(error);
+            if(reason==null)return;
+            lock(gate)
+            {
+                if(!issues.TryGetValue(site,out var earlier) || Transient(earlier) || !Transient(reason))issues[site]=reason;
+                if(errors.Count<20)errors.Add(site+" "+error.GetType().Name+" "+reason);
+            }
         }
         internal string Diagnostics {get{lock(gate)return string.Join(" | ",errors);}}
         internal void Record(string url,bool success,bool denied=false)
         {
-            if(!PublicCatalogHandler.Allowed(new Uri(url)))return; var host=new Uri(url).Host;
-            string site=host.Contains("douban.com")?"豆瓣":host.Contains("neodb")?"NeoDB":host.Contains("apple.com")?"Apple":
-                host.Contains("imdb.com")?"IMDb":host.EndsWith(".bgm.tv")?"Bangumi":host.Contains("openlibrary")?"Open Library":
-                host.Contains("wikidata") || host.Contains("wikipedia")?"维基目录":host;
-            lock(gate){if(success)good.Add(site);else bad.Add(site);if(denied)restricted.Add(site);}
+            var site=Site(url);
+            if(site==null)return;
+            lock(gate)
+            {
+                if(success)good.Add(site);
+                if(denied)issues[site]="部分请求受限";
+                else if(!success && !issues.ContainsKey(site))issues[site]="未响应";
+            }
         }
         internal string Note
         {
-            get {lock(gate){var unavailable=bad.Except(good).Except(restricted).OrderBy(s=>s).ToArray();
-                return (restricted.Count==0?"":string.Join("、",restricted.OrderBy(s=>s))+"部分请求受限。")+
-                    (unavailable.Length==0?"": "部分目录未响应："+string.Join("、",unavailable)+"。");}}
+            get
+            {
+                lock(gate)return string.Concat(issues.Where(x=>!good.Contains(x.Key) || !Transient(x.Value))
+                    .OrderBy(x=>x.Key).GroupBy(x=>x.Value)
+                    .Select(g=>string.Join("、",g.Select(x=>x.Key))+g.Key+"。"));
+            }
         }
     }
 
     static partial class Catalog
     {
+        // Report only a known status. Exception messages may contain the original query or a private path.
+        internal static string SearchIssue(Exception error)
+        {
+            if(error is MissingPageException)return null;
+            if(error is OperationCanceledException)return "等待超时";
+            if(error is TemporaryGatewayException)return "暂不可用";
+            if(error is MusicBusyException)return "暂时繁忙";
+            if(error is AccessRestrictedException restricted)
+            {
+                switch(restricted.Reason)
+                {
+                    case "需原站验证":return "需原站验证";
+                    case "请求过快":return "请求过快，已暂停查询";
+                    case "来源繁忙":return "暂时繁忙";
+                    case "原站拒绝访问":return "拒绝访问";
+                    default:return "部分请求受限";
+                }
+            }
+            return "未响应";
+        }
+
         static readonly AsyncLocal<SearchReport> searchReport=new AsyncLocal<SearchReport>();
         static readonly object searchIndexLock=new object();
         static MatchItem[] librarySearch=Array.Empty<MatchItem>();
         static string searchIndexLocation;
         static MatchItem[] searchIndex;
+        // Keep validated pages for the active directory only. A new query replaces at most one page.
+        static Dictionary<string,Tuple<long,DateTime,MatchItem[]>> searchFiles=new Dictionary<string,Tuple<long,DateTime,MatchItem[]>>();
 
         internal static void IndexLibrary(IEnumerable<Work> works)
         {
@@ -54,41 +112,67 @@ namespace Journal
             lock(searchIndexLock)librarySearch=entries;
         }
 
-        static IEnumerable<MatchItem> RecalledSearch()
+        static IEnumerable<MatchItem> RecalledSearch(CancellationToken token=default,bool publicOnly=false)
         {
             lock(searchIndexLock)
             {
                 var dir=Path.Combine(CacheDir,"作品检索");
                 if(searchIndexLocation!=dir || searchIndex==null)
                 {
-                    searchIndexLocation=dir;
+                    if(searchIndexLocation!=dir)searchFiles.Clear();
+                    var loaded=new Dictionary<string,Tuple<long,DateTime,MatchItem[]>>();
                     var entries=new List<MatchItem>();
                     try {if(Directory.Exists(dir))foreach(var f in new DirectoryInfo(dir).EnumerateFiles("*.json").OrderByDescending(f=>f.LastWriteTimeUtc).Take(180))
                         try {
+                            token.ThrowIfCancellationRequested();
                             if(f.Length>192*1024)continue;
-                            var rows=new JavaScriptSerializer().Deserialize<List<MatchItem>>(File.ReadAllText(f.FullName));
-                            if(rows==null || rows.Count>30)continue;
-                            foreach(var m in rows.Where(m=>m!=null))
-                                try {m.Validate(m.Kind);entries.Add(m);} catch(InvalidDataException) { /* Skip one stale entry, not the entire index. */ }
+                            if(!searchFiles.TryGetValue(f.FullName,out var page) || page.Item1!=f.Length || page.Item2!=f.LastWriteTimeUtc)
+                            {
+                                var rows=new JavaScriptSerializer().Deserialize<List<MatchItem>>(File.ReadAllText(f.FullName));
+                                if(rows==null || rows.Count>30)continue;
+                                var valid=new List<MatchItem>();
+                                foreach(var m in rows.Where(m=>m!=null))
+                                    try {m.Validate(m.Kind);valid.Add(m);} catch(InvalidDataException) { /* Ignore a stale entry only. */ }
+                                page=Tuple.Create(f.Length,f.LastWriteTimeUtc,valid.ToArray());
+                            }
+                            loaded[f.FullName]=page;
+                            entries.AddRange(page.Item3);
                         } catch(Exception ex) when(ex is IOException || ex is FormatException || ex is ArgumentException || ex is InvalidOperationException || ex is UnauthorizedAccessException) { }
                     } catch(IOException){} catch(UnauthorizedAccessException){}
+                    searchFiles=loaded;
+                    searchIndexLocation=dir;
                     searchIndex=entries.GroupBy(m=>m.Kind+"|"+m.Key).Select(g=>g.First()).ToArray();
                 }
-                return librarySearch.Concat(searchIndex).ToArray();
+                return publicOnly?searchIndex:librarySearch.Concat(searchIndex).ToArray();
             }
         }
-        static void InvalidateSearchIndex(){lock(searchIndexLock)searchIndex=null;}
+        static void InvalidateSearchIndex(string file){lock(searchIndexLock){searchFiles.Remove(file);searchIndex=null;}}
 
-        internal static int SearchRank(string query,MatchItem m)=>QueryRank(new SearchText(query),m);
+        static string SearchTitle(string q,out string year)
+        {
+            var normalized=(q??"").Trim().Normalize(NormalizationForm.FormKC);
+            if(normalized.EndsWith(")",StringComparison.Ordinal))
+                normalized=Regex.Replace(normalized,@"\(\s*((?:18|19|20)[0-9]{2})\s*\)$","($1)");
+            var title=QueryTitle(normalized,out year);
+            return year==null?q:title;
+        }
+        internal static int SearchRank(string query,MatchItem m)
+        {
+            int rank=QueryRank(new SearchText(query),m);
+            if(rank>=8 || !Data.Filled(m.Year) || query?.Any(char.IsDigit)!=true)return rank;
+            var title=SearchTitle(query,out var year);
+            return year==m.Year?Math.Max(rank,QueryRank(new SearchText(title),m)):rank;
+        }
         internal static int PickSearchRank(SearchText query,Pick p)
         {
             if(query.Key.Length==0)return 0;
-            if(Data.Filled(p.Imdb) && query.Key==p.Imdb || p.Item!=null && IdentifierMatch(query,p.Item))return 12;
+            if(query.Reference!=null)return ReferenceMatch(query.Reference,p.Item) ||
+                Data.Filled(p.Imdb) && query.Reference=="/imdb/"+p.Imdb ||
+                Data.Filled(p.Url) && query.Reference!="" && p.Url==ReferencePage(query.Reference) ? 12:0;
             var names=new[]{p.Title,p.Local}.Concat(p.Item==null?Array.Empty<string>():Titles(p.Item)).Where(Data.Filled).ToArray();
             var creators=LookupNames(p.By ?? p.Item?.Who,p.Kind,true);
             var keys=names.Select(SearchKey).ToArray();
-            int rank=Math.Max(query.Rank(keys),keys.Select(n=>query.TitleRank(n,"",creators)).DefaultIfEmpty().Max());
-            return rank>0?rank*2:Math.Max(query.Near(keys),query.NearCombined(keys,creators));
+            return query.WorkRank(keys,creators,p.Item?.SearchAliases ?? HintKeys(p));
         }
 
         static string ChineseQuery(string query,bool traditional)
@@ -98,38 +182,79 @@ namespace Journal
             return LCMapStringEx(traditional?"zh-TW":"zh-CN",traditional?0x04000000u:0x02000000u,query,-1,dest,dest.Capacity,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero)>0?dest.ToString():query;
         }
 
-        internal static List<string> RecallQueries(string q,IEnumerable<MatchItem> candidates)
+        // Use only an explicit title or a portion of the query when removing a creator credit.
+        internal static string WorkTerm(string q,string kind)
         {
-            var text=new SearchText(q);var result=new List<string>();
-            void Add(string s){if(Data.Filled(s) && s!=q && s.Length>=2 && !result.Contains(s))result.Add(s);}
-            // Re-query real candidate names; a misspelling is never attached as a source alias.
-            foreach(var m in candidates.Where(m=>QueryRank(text,m)>0).OrderByDescending(m=>QueryRank(text,m)).Take(3))
-                Add(ChineseTitles.Chinese(q)?First(m.ChineseName,m.Name):First(m.Original,m.Name));
-            var words=Regex.Matches(q,@"[\p{L}\p{M}\p{N}]+").Cast<Match>().Select(m=>m.Value).Where(s=>s.Length>=2).ToList();
-            if(words.Count>1)
-            {
-                // Title + creator: search the quoted title first, then substantial components.
-                foreach(Match m in Regex.Matches(q,@"《([^《》]+)》"))Add(m.Groups[1].Value);
-                foreach(var word in words.OrderByDescending(w=>w.Length).Take(2))Add(word);
+            var quote=Regex.Match(q,@"《([^《》]+)》|“([^“”]+)”|""([^""]+)""");
+            if(quote.Success){
+                var name=quote.Groups.Cast<Group>().Skip(1).First(g=>g.Success).Value.Trim();
+                if(Data.Filled(name))return name;
             }
-            else if(Regex.IsMatch(q,@"^[\u3400-\u9fff]{4,16}$"))
+            var parts=Regex.Split(q.Trim(),@"\s+");
+            if(parts.Length>=2 && parts.Length<=12 && KnownCreator(q,kind)==null)
             {
-                int n=Math.Max(2,q.Length/2);
-                // Two separated anchors survive an internal typo without guessing a replacement character.
+                for(int n=Math.Min(4,parts.Length-1);n>=1;n--)
+                {
+                    bool Creator(string text)=>KnownCreator(text,kind)!=null;
+                    if(Creator(string.Join(" ",parts.Take(n))))return string.Join(" ",parts.Skip(n));
+                    if(Creator(string.Join(" ",parts.Skip(parts.Length-n))))return string.Join(" ",parts.Take(parts.Length-n));
+                }
+            }
+            var possessive=Regex.Match(q,@"^(.{2,24}?)的(.{2,})$");
+            if(possessive.Success && KnownCreator(possessive.Groups[1].Value,kind)!=null)
+                return possessive.Groups[2].Value;
+            var part=SearchPart.Parse(q);
+            return part!=null && ChineseTitles.Chinese(q)?ChineseQuery(part.Term,false):q;
+        }
+
+        internal static List<string> RecallQueries(string q,IEnumerable<MatchItem> candidates,string kind=null)
+        {
+            var text=new SearchText(q);
+            var result=new List<string>();
+            void Add(string s){
+                if(Data.Filled(s) && s.Length>=2 && s.Length<=200 && !string.Equals(s,q,StringComparison.OrdinalIgnoreCase) &&
+                    !result.Contains(s,StringComparer.OrdinalIgnoreCase))result.Add(s);
+            }
+            foreach(var hit in candidates)
+                if(Data.Filled(hit.Name) && text.Near(SearchKey(hit.Name))==1){Add(hit.Name);break;}
+            Add(WorkTerm(q,kind));
+            if(text.Part!=null)
+            {
+                Add(ChineseQuery(text.Part.Term,false));
+                Add(text.Part.Stem);
+            }
+            var words=Regex.Split(q.Trim(),@"\s+");
+            if(words.Length>1)
+            {
+                if(Regex.IsMatch(words.Last(),@"^(?:18|19|20)\d\d$"))Add(words.Last());
+                if(words.Length>2){
+                    Add(string.Join(" ",words.Skip(2)));
+                    Add(string.Join(" ",words.Take(words.Length-2)));
+                }
+                var known=new HashSet<string>(candidates.SelectMany(Titles).Select(SearchKey));
+                foreach(var word in words.OrderByDescending(w=>known.Contains(SearchKey(w))).ThenByDescending(w=>w.Length).Take(2))Add(word);
+            }
+            var possessive=Regex.Match(q,@"^(.{2,24}?)的(.{2,})$");
+            // WorkTerm already resolved unambiguous credits. Do not guess a role for a known namesake.
+            if(possessive.Success && !creatorAliases.Value[PersonKey(possessive.Groups[1].Value)].Any())
+                Add(LookupTitle(possessive.Groups[2].Value));
+            if(text.Part==null && Regex.IsMatch(q,@"^[\u3400-\u9fff]{4,16}$"))
+            {
+                int n=q.Length/2;
                 Add(q.Substring(0,1)+" "+q.Substring(q.Length-n));
                 Add(q.Substring(0,n)+" "+q.Substring(q.Length-1));
-                Add(q.Substring(0,n));Add(q.Substring(q.Length-n));
             }
             Add(ChineseQuery(q,false));Add(ChineseQuery(q,true));
-            return result.Take(4).ToList();
+            return result.Take(3).ToList();
         }
 
         static async Task<List<CreatorHit>> QueryPeople(string q,string kind,List<MatchItem> found,CancellationToken t)
         {
             var text=new SearchText(q);
+            if(text.Part!=null || !PublicOptions.Enabled("www.wikidata.org"))return new List<CreatorHit>();
             if(found.Any(m=>text.Rank(Titles(m).Select(SearchKey).ToArray())>0 || text.Near(Titles(m).Select(SearchKey).ToArray())>0))return new List<CreatorHit>();
             var pieces=Regex.Matches(q,@"[\p{L}\p{M}\p{N}]+").Cast<Match>().Select(m=>m.Value).Where(s=>s.Length>=2).Distinct().ToArray();
-            if(pieces.Length<2)return new List<CreatorHit>();
+            if(pieces.Length<2 || pieces.Length>4 || pieces.All(p=>!ChineseTitles.Chinese(p)) && !q.Contains("《"))return new List<CreatorHit>();
             var names=pieces.Where(piece=>!found.Any(m=>new SearchText(piece).Matches(Titles(m).ToArray()))).Take(1).ToArray();
             var hits=new List<CreatorHit>();
             foreach(var name in names)
@@ -148,34 +273,49 @@ namespace Journal
 
         static int QueryRankWithPeople(SearchText text,MatchItem m,List<CreatorHit> people)
         {
-            var titles=Titles(m).Select(SearchKey).ToArray();
+            if(people.Count==0)return QueryRank(text,m);
             var aliases=people.Where(h=>h.Kind==m.Kind && h.Names().Any(n=>(m.Who??"").Split('、').SelectMany(CreatorKeys).Contains(PersonKey(n))))
                 .SelectMany(h=>h.Names()).Select(PersonKey).Distinct().ToArray();
-            return aliases.Length==0?QueryRank(text,m):Math.Max(QueryRank(text,m),2*titles.Select(n=>text.TitleRank(n,"",aliases)).DefaultIfEmpty().Max());
+            return aliases.Length==0?QueryRank(text,m):Math.Max(QueryRank(text,m),text.WorkRank(Titles(m).Select(SearchKey).ToArray(),aliases,m.SearchAliases));
         }
+
+        static bool SearchAvailable(string host) => PublicOptions.Enabled(host) && SourceTraffic.Notice(host)==null;
 
         static async Task<List<MatchItem>> RecallOnline(string q,string kind,List<MatchItem> candidates,CancellationToken t)
         {
-            var queries=RecallQueries(q,candidates);var text=new SearchText(q);
-            var jobs=queries.Where(_=>PublicOptions.Enabled("neodb.social")).Select(term=>Within(6,t,ct=>NeoMatches(term,kind,ct))).ToList();
-            if(kind=="音乐" && PublicOptions.Enabled("musicbrainz.org") && queries.Count>0)
+            var term=WorkTerm(q,kind);
+            var queries=RecallQueries(q,candidates,kind).Select(x=>x==term?q:x)
+                .Distinct(StringComparer.OrdinalIgnoreCase).Take(kind=="影视"?1:2).ToArray();
+            var jobs=queries.Where(_=>SearchAvailable("neodb.social"))
+                .Select(x=>Within(7,t,ct=>NeoMatches(x,kind,ct,6))).ToList();
+            if(queries.Length>0 && (kind=="书籍" || kind==null && !SearchAvailable("neodb.social")) && SearchAvailable("openlibrary.org"))
+                jobs.Add(Within(6,t,ct=>OpenBooks(queries[0],ct)));
+            if(queries.Length>0 && (kind=="音乐" || kind==null && !SearchAvailable("neodb.social")) && SearchAvailable("musicbrainz.org"))
                 jobs.Add(Within(8,t,ct=>MusicMatches(queries[0],ct)));
             var results=(await Task.WhenAll(jobs).ConfigureAwait(false)).SelectMany(x=>x);
-            // Retain exact local identifiers for title components. The combined query still has to match the creator.
-            var local=queries.Take(2).SelectMany(term=>LocalSearch(term,kind).Where(m=>QueryExact(m,term)));
             t.ThrowIfCancellationRequested();
-            return results.Concat(local).ToList();
+            return results.ToList();
         }
 
         internal static CreatorHit MergePerson(CreatorHit a,CreatorHit b)
         {
-            if(!SamePerson(a,b))return a;
+            if(ReferenceEquals(a,b) || !SamePerson(a,b))return a;
             var preferred=a.ByTitle && !b.ByTitle || a.Id==b.Id && b.BookCount>a.BookCount && !b.ByTitle ? b : a;
+            if(a.Kind=="音乐" && !Is(a.Id,@"^\d+$") && Is(b.Id,@"^\d+$") ||
+               a.Kind=="音乐" && a.Id?.StartsWith("Q")==true && MusicArtistId(b)!=null ||
+               a.Kind=="书籍" && a.Id?.StartsWith("Q")!=true && b.Id?.StartsWith("Q")==true)preferred=b;
             var copy=Data.Copy(preferred);
+            copy.LocalOnly=preferred.LocalOnly;
+            copy.Ambiguous=a.Ambiguous || b.Ambiguous;
+            copy.MusicBrainzId=MusicArtistId(preferred)??MusicArtistId(a)??MusicArtistId(b);
+            copy.WikidataId=preferred.WikidataId??a.WikidataId??b.WikidataId;
+            copy.ByReference=a.ByReference || b.ByReference;
             copy.ByTitle=preferred.ByTitle;
             copy.BookCount=Math.Max(a.BookCount,b.BookCount);
             copy.Aliases=a.Names().Concat(b.Names()).Distinct().Take(100).ToArray();
-            copy.Original=First(preferred.Original,a.Original,b.Original);
+            var known=KnownCreatorId(copy.Id,copy.Kind)??KnownCreatorId(copy.MusicBrainzId,copy.Kind);
+            if(known!=null && SamePerson(known,copy))copy.Name=known.Name;
+            copy.Original=First(known?.Original,preferred.Original,a.Original,b.Original);
             copy.DirectCredits=(a.DirectCredits??new List<Pick>()).Concat(b.DirectCredits??new List<Pick>())
                 .Where(p=>p!=null).GroupBy(p=>p.Item?.Key??p.Title).Select(g=>g.First()).ToList();
             copy.OpenLibraryIds=(a.OpenLibraryIds??Array.Empty<string>()).Concat(b.OpenLibraryIds??Array.Empty<string>()).Distinct().ToArray();
@@ -183,10 +323,21 @@ namespace Journal
         }
         internal static List<CreatorHit> LocalCreators(string query,string kind)
         {
-            var text=new SearchText(PersonQuery(query));
-            return AllKnownCreators().Concat(PriorCreators(PersonQuery(query),kind))
-                .Where(h=>(kind==null||h.Kind==kind) && PersonRank(text,h)>0).GroupBy(h=>h.Kind+"|"+h.Id)
-                .Select(g=>g.Aggregate(MergePerson)).OrderByDescending(h=>PersonRank(text,h)).Take(30).ToList();
+            if(TryCreatorReference(query,out _,out _) || CreatorLink(query))return LocalCreatorReference(query,kind);
+            var q=PersonQuery(query);var text=new SearchText(q);
+            if(text.Key.Length==0)return new List<CreatorHit>();
+            var ranked=AllKnownCreators().Concat(PriorCreators(q,kind)).Concat(SignatureIndexes(kind).SelectMany(index=>index.People.Values))
+                .Where(h=>kind==null || h.Kind==kind).Select(h=>new{Hit=h,Rank=PersonRank(text,h)}).Where(x=>x.Rank>0)
+                .OrderByDescending(x=>x.Rank).ThenBy(x=>x.Hit.LocalOnly).Select(x=>x.Hit);
+            var people=new List<CreatorHit>();
+            foreach(var hit in ranked)
+            {
+                int index=people.FindIndex(h=>SamePerson(h,hit));
+                if(index>=0)people[index]=MergePerson(people[index],hit);
+                else if(people.Count<30)people.Add(hit);
+                else break;
+            }
+            return MarkNamesakes(people);
         }
     }
 }

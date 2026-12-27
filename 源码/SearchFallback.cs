@@ -10,6 +10,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Json = System.Collections.Generic.Dictionary<string, object>;
+using IndexedTitle = System.Tuple<Journal.Pick,string[],string[],string[]>;
 
 namespace Journal
 {
@@ -37,14 +38,27 @@ namespace Journal
 
         internal static string SearchKey(string text)
         {
-            text = text ?? "";
-            if (text.Any(c => c >= '\u3400' && c <= '\u9fff'))
+            if(string.IsNullOrEmpty(text))return "";
+            bool ascii=true;
+            foreach(char c in text)
             {
+                if(c<128)continue;
+                ascii=false;
+                if(c<'\u3400' || c>'\u9fff')continue;
                 var dest = new StringBuilder(text.Length*2+1);
                 if (LCMapStringEx("zh-CN",0x02000000,text,-1,dest,dest.Capacity,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero)>0)
                     text = dest.ToString();
+                break;
             }
-            return Pick.Norm(text.Replace("&", " and "));
+            text=text.Replace("&"," and ");
+            if(!ascii)return Pick.Norm(text);
+            // ASCII is already in compatibility-decomposed form. Match Pick.Norm without a regex per title.
+            var key=new char[text.Length];
+            int count=0;
+            foreach(char c in text)
+                if(!char.IsPunctuation(c) && !char.IsWhiteSpace(c))
+                    key[count++]=c>='A' && c<='Z'?(char)(c+32):c;
+            return new string(key,0,count);
         }
 
         internal static async Task<List<MatchItem>> AdditionalSearch(string q, string kind, CancellationToken t, string storefront = "us")
@@ -291,16 +305,76 @@ namespace Journal
                 .Where(g=>g.Select(r=>r.names[0]).Distinct().Count()==1 && g.Select(r=>r.names[1]).Distinct().Count()==1)
                 .ToDictionary(g=>g.Key,g=>g.SelectMany(r=>r.names).Distinct().ToArray());
         });
-        static string[] LookupNames(string name,string kind,bool withCache=false)
+        internal static string[] LookupNames(string name,string kind,bool withCache=false)
         {
+            if(!Data.Filled(name))return Array.Empty<string>();
+            if(kind=="影视" && name.Contains(", "))name=name.Replace(", ","、");
+            if(name.Contains("、"))return name.Split('、').Take(10).SelectMany(n=>LookupNames(n,kind,withCache)).Distinct().ToArray();
             var primary=withCache ? DirectoryCreatorKeys(name,kind) : CreatorKeys(name);
+            // One person may be both an author and a director. Use aliases unique within this candidate's role.
+            if(kind!=null && primary.Length==1 && KnownCreator(name,kind) is CreatorHit by)
+                primary=primary.Concat(CreatorNames(by).Keys.Where(k=>UniqueCreator(creatorAliases.Value[k].Where(h=>h.Kind==kind))==by)).Distinct().ToArray();
             return kind=="影视" && filmCreditAliases.Value.TryGetValue(PersonKey(name),out var names)
                 ? primary.Concat(names).Distinct().ToArray() : primary;
         }
 
-        static readonly Lazy<Tuple<Pick,string,string,string[]>[]> localIndex = new Lazy<Tuple<Pick,string,string,string[]>[]>(() =>
-            LocalTitles.Value.Select(IndexTitle).ToArray());
-        static Tuple<Pick,string,string,string[]> IndexTitle(Pick p) => Tuple.Create(p, SearchKey(p.Title), SearchKey(p.Local), LookupNames(p.By,p.Kind));
+        static readonly Lazy<HashSet<Pick>> signedTitles = new Lazy<HashSet<Pick>>(() =>
+            new HashSet<Pick>(international.Value.Values.SelectMany(rows=>rows)));
+
+        // Credits may share a film ID across several directors. A title alone is never a join key.
+        static readonly Lazy<Dictionary<string,string>> localFilmCredits = new Lazy<Dictionary<string,string>>(() =>
+        {
+            var result=new Dictionary<string,string>();
+            foreach(var group in LocalTitles.Value.Where(p=>p.Kind=="影视" && Data.Filled(p.By) &&
+                Is(p.Imdb,@"^tt[0-9]{6,12}$")).GroupBy(p=>p.Imdb).Where(g=>g.Count()>1))
+            {
+                var saved=group.Where(p=>!signedTitles.Value.Contains(p)).Select(p=>p.By).Distinct().ToArray();
+                var full=saved.FirstOrDefault(s=>s.Contains("、") || s.Contains(", ") || s.Contains(" / "));
+                if(full!=null){result[group.Key]=full;continue;}
+                var verified=group.Where(signedTitles.Value.Contains).ToArray();
+                if(verified.Length==0 || verified.Select(p=>p.Url).Distinct().Count()!=1)continue;
+                var names=verified.Select(p=>p.By).Distinct().ToArray();
+                if(names.Length>1)result[group.Key]=string.Join(", ",names);
+                else if(saved.Length>1 && saved.Contains(names[0]))result[group.Key]=names[0];
+            }
+            return result;
+        });
+
+        static string[] HintKeys(Pick p) => p.DirectoryAliases==null?null:WorkAliases(p).Select(SearchKey).Where(Data.Filled).Distinct().ToArray();
+        static MatchItem CopyCandidate(MatchItem m)
+        {
+            var copy=Data.Copy(m);
+            copy.SearchAliases=m.SearchAliases;
+            return copy;
+        }
+        // Index only the requested media. Keep the original consecutive runs so mixed searches retain tie order.
+        static readonly Lazy<List<(string Kind,Lazy<IndexedTitle[]> Rows)>> localIndex =
+            new Lazy<List<(string,Lazy<IndexedTitle[]>)>>(()=>
+        {
+            var groups=new List<(string,Lazy<IndexedTitle[]>)>();
+            var source=LocalTitles.Value;
+            for(int i=0;i<source.Count;)
+            {
+                int first=i;
+                var kind=source[i++].Kind;
+                while(i<source.Count && source[i].Kind==kind)i++;
+                int count=i-first;
+                groups.Add((kind,new Lazy<IndexedTitle[]>(()=>IndexTitles(source.GetRange(first,count)))));
+            }
+            return groups;
+        });
+        static IndexedTitle[] IndexTitles(List<Pick> picks)
+        {
+            var credits=new Dictionary<string,string[]>();
+            return picks.Select(p=>{
+                var by=p.By??"";
+                if(!credits.TryGetValue(by,out var aliases))credits[by]=aliases=LookupNames(p.By,p.Kind);
+                return IndexTitle(p,aliases);
+            }).ToArray();
+        }
+        static IndexedTitle IndexTitle(Pick p,string[] credits=null) =>
+            Tuple.Create(p,!Data.Filled(p.Local) || p.Local==p.Title ? new[]{SearchKey(p.Title)} : new[]{SearchKey(p.Title),SearchKey(p.Local)},
+                credits ?? LookupNames(p.By,p.Kind),HintKeys(p));
 
         static string SearchCacheFile(string query, string kind, string year)
         {
@@ -322,9 +396,9 @@ namespace Journal
             catch { return new List<MatchItem>(); }
         }
 
-        internal static void RememberSearch(string query, string kind, string year, IEnumerable<MatchItem> rows)
+        internal static void RememberSearch(string query, string kind, string year, IEnumerable<MatchItem> rows,bool reference=false)
         {
-            var verified = rows.Where(m => !m.Key.StartsWith("/local/") && SearchRank(query,m)>0).Take(12).ToList();
+            var verified = rows.Where(m => !m.Key.StartsWith("/local/") && (reference?ReferenceMatch(query,m):SearchRank(query,m)>0)).Take(12).ToList();
             if (verified.Count == 0) return;
             string pending = null;
             try
@@ -338,59 +412,105 @@ namespace Journal
                 pending = Data.PendingFile(path);
                 File.WriteAllText(pending, text);
                 if (File.Exists(path)) File.Replace(pending, path, null); else File.Move(pending, path);
-                InvalidateSearchIndex();
+                InvalidateSearchIndex(path);
                 foreach (var stale in new DirectoryInfo(dir).GetFiles("*.json").OrderByDescending(f => f.LastWriteTimeUtc).Skip(180)) stale.Delete();
             }
             catch { /* Search still works if the optional local cache is unavailable. */ }
             finally { try { if (pending != null && File.Exists(pending)) File.Delete(pending); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
         }
 
-        internal static List<MatchItem> LocalSearch(string q, string kind, string year = null)
+        // A version suffix can break a title tie for an explicit year. This affects
+        // display order only. It never certifies that two releases are the same.
+        static bool EditionForYear(MatchItem m,string query,string year)
         {
+            if(!Data.Filled(year) || m.Year!=year || m.Kind!="音乐")return false;
+            var key=SearchKey(query);
+            if(key.Length==0)return false;
+            foreach(var name in Titles(m))
+            {
+                if(!Data.Filled(name) || name.Length>240)continue;
+                var suffix=Regex.Match(name,@"\s*[\(（\[][^()（）\[\]]{0,50}(?:版|remaster(?:ed)?|edition|version)(?:\s+\d{4})?[\)）\]]\s*$",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+                if(suffix.Success && SearchKey(name.Substring(0,suffix.Index))==key)return true;
+            }
+            return false;
+        }
+
+        // Keep literal titles such as "Blade Runner 2049" and title/artist queries such as "Taylor Swift 1989".
+        static bool LiteralYearTitle(IEnumerable<MatchItem> hits,string query,string year) =>
+            hits.Any(m=>QueryExact(m,query) || Titles(m).Any(n=>SearchKey(n)==year) && SearchRank(query,m)>=6);
+
+        internal static List<MatchItem> LocalSearch(string q, string kind, string year = null, CancellationToken token=default)
+        {
+            token.ThrowIfCancellationRequested();
+            if(ReferenceKey(q) is string key)return LocalReference(key,kind,token);
+            if(string.IsNullOrWhiteSpace(q) || q.Length>200)return new List<MatchItem>();
             if (year == null)
             {
-                var baseName=QueryTitle(q,out year);
+                var baseName=SearchTitle(q,out year);
                 if (year!=null)
                 {
-                    var literal=LocalSearch(q,kind,"");
-                    if (literal.Any(m=>Exact(m,q))) return literal;
+                    var literal=LocalSearch(q,kind,"",token);
+                    if (LiteralYearTitle(literal,q,year))return literal;
                     q=baseName;
                 }
             }
-            var query = new SearchText(q);
-            string term = query.Key;
-            if (term.Length == 0 || q.Length > 200) return new List<MatchItem>();
+            var query = new SearchText(q,token);
+            if (query.Key.Length == 0) return new List<MatchItem>();
             var imported = Shelves.Imported.Where(s => kind == null || s.Kind == kind).SelectMany(s => s.Rows).Select(r => IndexTitle(r.Value));
-            var hits = localIndex.Value.Concat(imported).Concat(PriorTitleIndex()).Where(x => kind == null || x.Item1.Kind == kind)
-                .Select(x => new { p=x.Item1, rank = Math.Max(2*query.TitleRank(x.Item2,x.Item3,x.Item4),Math.Max(query.Near(x.Item2,x.Item3),query.NearCombined(new[]{x.Item2,x.Item3},x.Item4))) })
+            var builtIn=localIndex.Value.Where(g=>kind==null || g.Kind==kind).SelectMany(g=>g.Rows.Value);
+            var prior=PriorTitleIndex().Where(x=>kind==null || x.Item1.Kind==kind)
+                .Select(x=>Tuple.Create(x.Item1,new[]{x.Item2,x.Item3},x.Item4,HintKeys(x.Item1)));
+            var hits = builtIn.Concat(imported).Concat(prior)
+                .Select(x => (p:x.Item1, rank:query.WorkRank(x.Item2,x.Item3,x.Item4)))
                 .Where(h => h.rank > 0)
                 .OrderByDescending(h => h.rank)
-                .ThenByDescending(h => h.p.Year == year)
+                .ThenByDescending(h => Data.Filled(year) && h.p.Year==year)
+                .ThenBy(h => signedTitles.Value.Contains(h.p))
                 .Select(h => h.p)
                 .GroupBy(p => p.Item?.Key ?? string.Join("|", p.Kind, p.Form, p.Title, p.By, p.Year)).Take(30);
             var items = new List<MatchItem>();
+            var directory = new HashSet<MatchItem>();
             foreach (var group in hits)
             {
                 var p = group.OrderByDescending(pick=>Data.Filled(pick.Imdb)).ThenByDescending(pick=>pick.Item!=null).First();
                 var m = p.Item!=null ? Data.Copy(p.Item) : LocalItem(p);
+                if(signedTitles.Value.Contains(p))directory.Add(m);
+                if(p.Item==null && p.Kind=="影视" && Data.Filled(p.Imdb) && localFilmCredits.Value.TryGetValue(p.Imdb,out var credit))m.Who=credit;
+                m.SearchAliases=HintKeys(p);
+                if(p.PublishedLocalTitle && !p.ReferenceTitle && Data.Filled(p.Local) && p.Local!=m.Name)
+                    m.ChineseName=First(m.ChineseName,p.Local);
                 m.Douban = First(m.Douban, group.Where(x => Data.Filled(x.Url)).Select(x => DbPage(m, x.Url)).FirstOrDefault(Data.Filled));
                 items.Add(m);
             }
             if (kind == null || kind == "影视")
-                items.AddRange(animeIndex.Value.Select(a=>new{m=a.Item1,rank=Math.Max(2*query.Rank(a.Item2),query.Near(a.Item2))}).Where(a=>a.rank>0)
+                items.AddRange(animeIndex.Value.Select(a=>(m:a.Item1,rank:query.WorkRank(a.Item2,Array.Empty<string>()))).Where(a=>a.rank>0)
                     .OrderByDescending(a=>a.rank).ThenByDescending(a=>a.m.Year==year).Take(12).Select(a=>Data.Copy(a.m)));
-            var cached = RecalledSearch().Where(m=>(kind==null || m.Kind==kind) && QueryRank(query,m)>0).Select(m=>Data.Copy(m)).ToList();
+            var cached = RecalledSearch(token).Where(m=>kind==null || m.Kind==kind).ToList();
             cached.AddRange(CachedSearch(q, kind, year));
             var others = kind == null ? Data.Kinds : new string[] { null };
             foreach (var mode in others) cached.AddRange(CachedSearch(q, mode, year).Where(m => kind == null || m.Kind == kind));
-            return cached.Concat(items).Where(m => kind == null || m.Kind == kind).GroupBy(m => m.Key).Select(g => g.First())
-                .OrderByDescending(m=>Data.Filled(year) && m.Year==year).ThenByDescending(m=>QueryRank(query,m)).ThenByDescending(Evidence).Take(16).ToList();
+            var ordered=cached.Concat(items).Where(m=>kind==null || m.Kind==kind)
+                .Select(m=>new{Item=m,Rank=QueryRank(query,m)}).Where(x=>x.Rank>0)
+                .GroupBy(x=>x.Item.Key).Select(g=>g.OrderByDescending(x=>x.Rank).First())
+                .OrderByDescending(x=>Data.Filled(year) && x.Item.Year==year && (x.Rank>=7 || EditionForYear(x.Item,q,year)))
+                .ThenByDescending(x=>x.Rank).ThenByDescending(x=>Data.Filled(year) && x.Item.Year==year)
+                .ThenBy(x=>directory.Contains(x.Item)).ThenByDescending(x=>Evidence(x.Item)).Select(x=>x.Item);
+            var result=new List<MatchItem>();
+            foreach(var m in ordered)
+            {
+                token.ThrowIfCancellationRequested();
+                if(result.Any(old=>SameResult(old,m)))continue;
+                result.Add(CopyCandidate(m));
+                if(result.Count==16)break;
+            }
+            return result;
         }
         internal static MatchItem LocalItem(Pick p)
         {
             var form = p.Album ? "音乐专辑" : p.Form;
             return new MatchItem { Key = LocalKey(p, form), Kind = p.Kind, Form = form, Year = p.Year,
                 MusicGroup=p.Album && Is(p.Url,@"^https://musicbrainz\.org/release-group/[a-f0-9-]{36}$") && Guid.TryParseExact(p.Url.Substring(p.Url.LastIndexOf('/')+1),"D",out var gid)?gid.ToString("D"):null,
+                Wikidata=p.Kind=="影视"?G(p.Url,@"^https://www\.wikidata\.org/wiki/(Q[1-9]\d*)$"):null,
                 Who = p.By, Imdb = p.Imdb, Name = p.Kind == "音乐" ? p.Title : First(p.Local, p.Title), Original = p.Title };
         }
 

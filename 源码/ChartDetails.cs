@@ -46,7 +46,7 @@ namespace Journal
 
         internal static bool ChartLink(MatchItem a, MatchItem b)
         {
-            if (a.Kind != b.Kind || WorkTypes.ConflictingForms(a.Kind,WorkTypes.FromMatch(a),WorkTypes.FromMatch(b))) return false;
+            if (a.Kind != b.Kind || LinkConflict(a,b) || WorkTypes.ConflictingForms(a.Kind,WorkTypes.FromMatch(a),WorkTypes.FromMatch(b))) return false;
             if (Data.Filled(a.Douban) && Data.Filled(b.Douban) && a.Douban != b.Douban) return false;
             if (a.Key == b.Key) return true;
             if (Data.Filled(a.Imdb) && a.Imdb == b.Imdb) return true;
@@ -210,7 +210,7 @@ namespace Journal
             return source;
         }
 
-        internal static async Task<Snapshot> CollectChart(Pick pick, Snapshot old, CancellationToken t)
+        internal static async Task<Snapshot> CollectChart(Pick pick, Snapshot old, CancellationToken t, Action<Snapshot> preview = null)
         {
             var chart = ChartSeed(pick);
             var seed = old?.Item ?? chart;
@@ -245,7 +245,15 @@ namespace Journal
             using (var collect = CancellationTokenSource.CreateLinkedTokenSource(t))
             {
                 collect.CancelAfter(TimeSpan.FromSeconds(45));
-                try { current = await Collect(item, collect.Token, part => current = part).ConfigureAwait(false); }
+                try
+                {
+                    current = await Collect(item, collect.Token, part =>
+                    {
+                        current = part;
+                        // A suggested edition still needs the final identity and edition checks.
+                        if (!reference) preview?.Invoke(part);
+                    }).ConfigureAwait(false);
+                }
                 catch (OperationCanceledException) when (!t.IsCancellationRequested)
                 {
                     if (current != null) current.Status = string.Join("；", new[] { current.Status, "部分来源读取超时" }.Where(Data.Filled));

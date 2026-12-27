@@ -38,16 +38,36 @@ namespace Journal
         });
 
         static bool AuthorId(string id) => Is(id,@"^OL[1-9]\d*A$");
-        internal static string PersonQuery(string name) => Regex.Replace((name ?? "").Trim(), @"^(?:[\[［【〔(（][^\]］】〕)）]{1,20}[\]］】〕)）]\s*)+", "");
-        internal static string PersonKey(string name) => SearchKey(PersonQuery(name));
+        static string UnlabelledName(string name)
+        {
+            var text=(name??"").Trim();
+            if(text.Length==0 || "[［【〔(（".IndexOf(text[0])<0)return text;
+            return Regex.Replace(text,@"^(?:[\[［【〔(（][^\]］】〕)）]{1,20}[\]］】〕)）]\s*)+","");
+        }
+        internal static string PersonKey(string name) => SearchKey(UnlabelledName(name));
+        // Intent words help retrieval only. They are never stripped from identity keys.
+        internal static string PersonQuery(string name)
+        {
+            var q=UnlabelledName(name).TrimEnd('?','？');
+            q=Regex.Replace(q,@"^(?:查找|搜一下|帮我找|幫我找)\s*(?=.{2})","");
+            q=Regex.Replace(q,@"(?i)^(?:director|author|writer|artist|musician|singer|band)\s*[:：]\s*(?=.{2})","");
+            q=Regex.Replace(q,@"^(?:导演|導演|作家|作者|歌手|音乐人|音樂人|乐队|樂隊)[\s:：]*(?=.{2})","");
+            return Regex.Replace(q,@"(?<=.{2})\s*(?:(?:导演|導演|执导|執導|写|寫|创作|創作|演唱|唱)?的\s*(?:(?:所有|全部|代表|其他|其它)\s*)?(?:作品|电影|電影|影片|片子|书|書|书籍|書籍|小说|小說|歌|歌曲|专辑|專輯|音乐|音樂|唱片)|(?:全部|所有)?(?:作品集|作品|代表作|电影|電影|专辑|專輯))(?:有哪些)?$","").Trim();
+        }
         static Pick AuthorPick(CreatorHit creator,string wikidata,string ol,string title,string cn,string year)
         {
+            bool hasOl=Is(ol,@"^OL[1-9]\d*W$");
+            bool hasWiki=Data.Filled(wikidata);
             var p = new Pick { Title=title, Local=cn, By=creator.Name, Year=Is(year,@"^\d{4}$")?year:null, Form="书籍", Kind="书籍",
-                Url="https://www.wikidata.org/wiki/"+wikidata, PublishedLocalTitle=ChineseTitles.Chinese(cn) };
-            var item = LocalItem(p);
-            item.Key="/wd/"+wikidata; item.Wikidata=wikidata;
+                Url=hasWiki?"https://www.wikidata.org/wiki/"+wikidata:hasOl?"https://openlibrary.org/works/"+ol:null,
+                PublishedLocalTitle=ChineseTitles.Chinese(cn) };
+            // The verified provider key supersedes a local key. Avoid hashing every
+            // embedded title at startup before immediately replacing that hash.
+            var item=hasWiki || hasOl ? new MatchItem{Kind=p.Kind,Form=p.Form,Year=p.Year,Who=p.By,
+                Name=First(p.Local,p.Title),Original=p.Title}:LocalItem(p);
+            if(hasWiki){ item.Key="/wd/"+wikidata; item.Wikidata=wikidata; }
             item.ChineseName=cn;
-            if (Is(ol,@"^OL[1-9]\d*W$")) { item.Ol=ol; item.Key="/ol/"+ol; }
+            if(hasOl){ item.Ol=ol; item.Key="/ol/"+ol; }
             p.Item=item;
             return p;
         }
@@ -79,12 +99,49 @@ namespace Journal
             catch { t.ThrowIfCancellationRequested(); return new List<MatchItem>(); }
         }
 
+        static string AuthorKey(string key)=>G(key,@"^(?:/authors/)?(OL[1-9]\d*A)$");
         static CreatorHit OpenAuthor(Json row)
         {
-            var id = S(row,"key");
+            var id = AuthorKey(S(row,"key"));
             if (!AuthorId(id) || !Data.Filled(S(row,"name"))) return null;
-            return KnownCreatorId(id,"书籍") ?? new CreatorHit { Id=id, Name=Decoded(S(row,"name")), Kind="书籍", OpenLibraryIds=new[]{id},BookCount=Count(S(row,"work_count"))??0,
+            var hit=new CreatorHit { Id=id, Name=Decoded(S(row,"name")), Kind="书籍", OpenLibraryIds=new[]{id},BookCount=Count(S(row,"work_count"))??0,
                 Aliases=Arr(row,"alternate_names").OfType<string>().Select(Decoded).ToArray(), Info="Open Library · "+First(Decoded(S(row,"top_work")),"作者目录") };
+            var known=KnownCreatorId(id,"书籍");
+            return known==null?hit:MergePerson(known,hit);
+        }
+
+        // An author may have signed works but no result in the separate author index.
+        // Pair names with their exact author keys. Misaligned arrays cannot identify a person.
+        internal static List<CreatorHit> AuthorsFromWorks(string query,Json response)
+        {
+            var key=PersonKey(query);
+            var candidates=new Dictionary<string,CreatorHit>();
+            if(key.Length<2)return new List<CreatorHit>();
+            foreach(var row in Rows(response,"docs"))
+            {
+                var names=Arr(row,"author_name").ToArray();
+                var ids=Arr(row,"author_key").ToArray();
+                if(names.Length!=ids.Length)continue;
+                for(int i=0;i<names.Length;i++)
+                {
+                    var name=Decoded(names[i] as string);
+                    var id=AuthorKey(ids[i] as string);
+                    if(!AuthorId(id) || PersonKey(name)!=key)continue;
+                    var work=OpenLibraryWork(row);if(work==null)continue;
+                    if(!candidates.TryGetValue(id,out var hit))
+                        candidates[id]=hit=new CreatorHit{Kind="书籍",Id=id,Name=name,OpenLibraryIds=new[]{id},
+                            Info="Open Library · 按作品署名查到，请核对同名作者",DirectCredits=new List<Pick>()};
+                    if(!hit.DirectCredits.Any(p=>p.Item.Ol==work.Ol))hit.DirectCredits.Add(Pick.From(work));
+                }
+            }
+            return candidates.Values.OrderByDescending(h=>h.DirectCredits.Count).Take(8)
+                .Select(h=>KnownCreatorId(h.Id,h.Kind) is CreatorHit known?MergePerson(known,h):h).ToList();
+        }
+
+        static async Task<List<CreatorHit>> AuthorByName(string q,CancellationToken token)
+        {
+            var url="https://openlibrary.org/search.json?author="+E(q)+"&fields="+BookFields+"&limit=30";
+            return AuthorsFromWorks(q,await DirectoryJson(url,token,5).ConfigureAwait(false));
         }
 
         // Only use published, built-in title credits as hints. Never send library or imported list data.
@@ -92,7 +149,7 @@ namespace Journal
         {
             var rows=Rows(result,"docs").Where(r=>SearchKey(S(r,"title"))==SearchKey(title)).ToList();
             if(rows.Any(r=>Arr(r,"author_key").Count()>1))return null;
-            var ids=rows.SelectMany(r=>Arr(r,"author_key").OfType<string>()).Where(AuthorId).Distinct().ToList();
+            var ids=rows.SelectMany(r=>Arr(r,"author_key").OfType<string>()).Select(AuthorKey).Where(AuthorId).Distinct().ToList();
             return ids.Count==1 ? ids[0] : null;
         }
 
@@ -126,7 +183,7 @@ namespace Journal
 
         static string CleanBookAuthor(string name)
         {
-            var s = PersonQuery(Plain(name));
+            var s = UnlabelledName(Plain(name));
             s = Regex.Replace(s, @"\s+(?:著|作者|作家|译|译者|编|编者|编著|主编)$", "").Trim();
             return s;
         }
@@ -135,6 +192,7 @@ namespace Journal
         {
             try
             {
+                if(!PublicOptions.Enabled("neodb.social") || PersonKey(query).Length<2)return new List<CreatorHit>();
                 var j = await DirectoryJson(Neo + "/api/catalog/search?query=" + E(query) + "&category=book", token, 5).ConfigureAwait(false);
                 var key = PersonKey(query);
                 var rows = Rows(j).Select(row => new
@@ -147,16 +205,16 @@ namespace Journal
                 var names = rows.SelectMany(x => x.Authors).Where(name =>
                 {
                     var candidate = PersonKey(name);
-                    return candidate.Contains(key) || key.Contains(candidate);
+                    return candidate.Length>=2 && candidate.Contains(key);
                 }).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 // Prefer the complete credited name when the provider exposes both
                 // “略萨” and “马里奥·巴尔加斯·略萨”.
                 names = names.Where(name => !names.Any(other => !String.Equals(other, name, StringComparison.OrdinalIgnoreCase) &&
-                    PersonKey(other).Length > PersonKey(name).Length && PersonKey(other).Contains(PersonKey(name)))).Take(8).ToList();
+                    PersonKey(other).Length > PersonKey(name).Length && PersonKey(other).Contains(PersonKey(name)))).GroupBy(PersonKey).Select(g=>g.First()).Take(8).ToList();
                 return names.Select(name => new CreatorHit
                 {
                     Kind = "书籍", Id = "NB" + StableId(name), Name = name, Original = name,
-                    Aliases = new[] { query }, ByTitle = true,
+                    ByTitle = true,
                     DirectCredits = rows.Where(x => x.Authors.Any(author => PersonKey(author) == PersonKey(name)))
                         .Select(x => Pick.From(x.Item)).GroupBy(p => p.Item?.Key ?? p.Title).Select(g => g.First()).ToList(),
                     Info = "NeoDB · 按书籍署名找到的候选，请核对"
@@ -171,83 +229,89 @@ namespace Journal
                 return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(value ?? ""))).Replace("-", "").Substring(0, 24);
         }
 
-        internal static async Task<List<CreatorHit>> BookCreators(string query,CancellationToken token,Task<List<Json>> shared=null)
+        internal static async Task<List<CreatorHit>> BookCreators(string query,CancellationToken token,Task<List<Json>> shared=null,Func<List<CreatorHit>,Task> partial=null)
         {
+            if(TryCreatorReference(query,out _,out _) || CreatorLink(query))return await CreatorReference(query,"书籍",token).ConfigureAwait(false);
 
             async Task<List<CreatorHit>> Open(string term)
             {
                 try
                 {
+                    if(!PublicOptions.Enabled("openlibrary.org"))return new List<CreatorHit>();
                     var json=Parse(Encoding.UTF8.GetString(await Bytes("https://openlibrary.org/search/authors.json?limit=20&q="+E(term), token, seconds:8).ConfigureAwait(false)));
                     return Rows(json,"docs").Select(OpenAuthor).Where(h=>h!=null).ToList();
                 }
                 catch { token.ThrowIfCancellationRequested(); return new List<CreatorHit>(); }
             }
             var elapsed=System.Diagnostics.Stopwatch.StartNew();
-            var primary=await Task.WhenAll(PeopleWithRole(query,"书籍",token,shared),Open(query),NeoBookCreators(query,token)).ConfigureAwait(false);
+            var text=new SearchText(query);
+            bool openEnabled=PublicOptions.Enabled("openlibrary.org");
+            var indexed=KnownCreator(query,"书籍");
+            async Task<List<CreatorHit>> FindAuthor()
+            {
+                var hits=await Open(query).ConfigureAwait(false);
+                if(openEnabled && text.Key.Length>=2 && elapsed.Elapsed.TotalSeconds<5 && indexed==null &&
+                    !hits.Any(h=>PersonRank(text,h)>=4))
+                    hits.AddRange(await Within(5,token,ct=>AuthorByName(query,ct)).ConfigureAwait(false));
+                return hits;
+            }
+            var primary=await CreatorBatches(text,token,partial,PeopleWithRole(query,"书籍",token,shared),FindAuthor(),NeoBookCreators(query,token)).ConfigureAwait(false);
             var neo=primary[2];
             var expanded=new List<CreatorHit>();
             // Chinese abbreviations such as “略萨” are often absent from Wikidata and
             // Open Library. NeoDB carries the full credited name on many book records;
             // use it as a recall bridge, then verify the identity through public IDs.
             var primaryBooks=primary.Take(2).SelectMany(x=>x).ToList();
-            if(elapsed.Elapsed.TotalSeconds<9 && !primaryBooks.Any(h=>h.BookCount>1 && PersonRank(new SearchText(query),h)>=4)){
+            if(elapsed.Elapsed.TotalSeconds<8 && !primaryBooks.Any(h=>(h.BookCount>1 || ShelfIds(h).Length>0) && PersonRank(text,h)>=4)){
                 var term=neo.Select(x=>x.Name).Concat(primaryBooks.Select(h=>h.Original)).FirstOrDefault(x=>Data.Filled(x)&&PersonKey(x)!=PersonKey(query)&&x.Length<=100);
-                if(term!=null){
+                if(term!=null && (openEnabled || PublicOptions.Enabled("www.wikidata.org"))){
                     var groups=await Task.WhenAll(Within(5,token,ct=>WikiPeople(term,"书籍",ct)),Within(5,token,async ct=>{
+                        if(!openEnabled)return new List<CreatorHit>();
                         var j=await DirectoryJson("https://openlibrary.org/search/authors.json?limit=20&q="+E(term),ct,5).ConfigureAwait(false);
                         return Rows(j,"docs").Select(OpenAuthor).Where(h=>h!=null).ToList();
                     })).ConfigureAwait(false);
                     foreach(var hit in groups.SelectMany(x=>x).Where(h=>h.Names().Any(n=>PersonKey(n)==PersonKey(term))))expanded.Add(hit);
                 }
             }
-            var all=primary.Take(2).SelectMany(x=>x).Concat(neo).Concat(expanded).ToList();
-            var text=new SearchText(query);
-            if(elapsed.Elapsed.TotalSeconds<7 && !expanded.Any() && neo.Count==0 && !primaryBooks.Any(h=>Data.Filled(h.Original)) && !all.Any(h=>PersonRank(text,h)>=4) && !LocalCreators(query,"书籍").Any(h=>PersonRank(text,h)>=4))
+            var all=primaryBooks.Concat(expanded).Concat(neo).ToList();
+            if(openEnabled && elapsed.Elapsed.TotalSeconds<7 && !expanded.Any() && neo.Count==0 && !primaryBooks.Any(h=>Data.Filled(h.Original)) && !all.Any(h=>PersonRank(text,h)>=4) && !LocalCreators(query,"书籍").Any(h=>PersonRank(text,h)>=4))
                 all.AddRange(await Within(7,token,ct=>AuthorByCredit(query,ct)).ConfigureAwait(false));
             var peopleCombined=new List<CreatorHit>();
             foreach (var hit in all)
             {
-                int index=peopleCombined.FindIndex(h=>SameBookPerson(h,hit));
+                int index=peopleCombined.FindIndex(h=>SamePerson(h,hit));
+                // A full text credit is still a candidate, not a cross-provider identifier.
                 if(index<0)peopleCombined.Add(hit);
-                else peopleCombined[index]=MergeBookPerson(peopleCombined[index],hit);
+                else peopleCombined[index]=MergePerson(peopleCombined[index],hit);
             }
             return peopleCombined;
         }
 
-        static CreatorHit MergeBookPerson(CreatorHit a, CreatorHit b)
+        internal static bool SamePerson(CreatorHit a,CreatorHit b)
         {
-            var preferred=a.ByTitle && !b.ByTitle || a.Id==b.Id && b.BookCount>a.BookCount && !b.ByTitle ? b : a;
-            var copy=Data.Copy(preferred);
-            copy.ByTitle=preferred.ByTitle;
-            copy.BookCount=Math.Max(a.BookCount,b.BookCount);
-            copy.Aliases=a.Names().Concat(b.Names()).Distinct().Take(100).ToArray();
-            copy.Original=First(preferred.Original,a.Original,b.Original);
-            copy.DirectCredits=(a.DirectCredits??new List<Pick>()).Concat(b.DirectCredits??new List<Pick>())
-                .Where(p=>p!=null).GroupBy(p=>p.Item?.Key??p.Title).Select(g=>g.First()).ToList();
-            copy.OpenLibraryIds=(a.OpenLibraryIds??Array.Empty<string>()).Concat(b.OpenLibraryIds??Array.Empty<string>()).Distinct().ToArray();
-            return copy;
+            if(a==null || b==null || a.Kind!=b.Kind || a.LocalOnly!=b.LocalOnly)return false;
+            if(ReferenceEquals(a,b))return true;
+            if(a.Kind=="音乐" && MusicEntity(a) is string qa && MusicEntity(b) is string qb && qa!=qb)return false;
+            if(Data.Filled(a.Id) && a.Id==b.Id)
+                return a.Kind!="音乐" || MusicArtistId(a)==null || MusicArtistId(b)==null || MusicArtistId(a)==MusicArtistId(b);
+            if(a.LocalOnly)return !Data.Filled(a.Id) && !Data.Filled(b.Id) && Data.Filled(a.Name) && PersonKey(a.Name)==PersonKey(b.Name);
+            if(a.Kind=="音乐")
+            {
+                var left=MusicArtistId(a);var right=MusicArtistId(b);
+                if(left!=null && right!=null && left!=right || Is(a.Id,@"^\d+$") && Is(b.Id,@"^\d+$"))return false;
+                return left!=null && left==right || MusicEntity(a) is string key && key==MusicEntity(b);
+            }
+            if(a.Kind!="书籍" || a.Id?.StartsWith("Q")==true && b.Id?.StartsWith("Q")==true)return false;
+            return ShelfIds(a).Intersect(ShelfIds(b)).Any();
         }
 
-        static bool SameBookPerson(CreatorHit a, CreatorHit b)
-        {
-            if (a!=null && b!=null && SamePerson(a,b)) return true;
-            if (a == null || b == null || a.Kind != "书籍" || b.Kind != "书籍") return false;
-            // A surname typed by the user is not independent evidence of identity.
-            if(!a.ByTitle && !b.ByTitle)return false;
-            var seed=a.ByTitle?a:b;var target=a.ByTitle?b:a;
-            var name=PersonKey(seed.Name);
-            return name.Length>=5 && target.Names().Any(x=>PersonKey(x)==name);
-        }
-
-        internal static bool SamePerson(CreatorHit a,CreatorHit b) => a.Kind==b.Kind &&
-            (a.Id==b.Id || a.Kind=="书籍" && (a.OpenLibraryIds??Array.Empty<string>()).Intersect(b.OpenLibraryIds??Array.Empty<string>()).Any());
+        static string MusicArtistId(CreatorHit h)=>Is(h.Id,@"^MB[a-f0-9]{32}$")?h.Id:Is(h.MusicBrainzId,@"^MB[a-f0-9]{32}$")?h.MusicBrainzId:null;
 
         static async Task<List<Pick>> BookCredits(CreatorHit h,CancellationToken token,Func<BookBatch,Task> first)
         {
             async Task<List<Pick>> Wiki()
             {
-                if (!Is(h.Id,@"^Q[1-9]\d*$") || bookAuthors.Value.Keys.Any(old=>old.Id==h.Id)) return new List<Pick>();
+                if (!PublicOptions.Enabled("www.wikidata.org") || !Is(h.Id,@"^Q[1-9]\d*$") || bookAuthors.Value.Keys.Any(old=>old.Id==h.Id)) return new List<Pick>();
                 using (var time=CancellationTokenSource.CreateLinkedTokenSource(token))
                 {
                     time.CancelAfter(TimeSpan.FromSeconds(8));
@@ -255,7 +319,7 @@ namespace Journal
                     {
                         var entry=(await Wd(new[]{h.Id},time.Token).ConfigureAwait(false)).SingleOrDefault();
                         var j=await Wd(Claims(entry,"P800").Where(q=>Is(q,@"^Q[1-9]\d*$")).Distinct().Take(20),time.Token).ConfigureAwait(false);
-                        return j.Select(w=>
+                        return j.Where(w=>Claims(w,"P50").Contains(h.Id)).Select(w=>
                         {
                             var l=Obj(w,"labels");
                             var cn=First(S(Obj(l,"zh-hans"),"value"),S(Obj(l,"zh"),"value"));
@@ -267,9 +331,17 @@ namespace Journal
                 }
             }
             var signed=SignedDirectory(h,token);
-            var page=await AuthorBatch(h,0,token).ConfigureAwait(false);
+            var batch=AuthorBatch(h,0,token);
+            if(first!=null && await Task.WhenAny(signed,batch).ConfigureAwait(false)==signed && !batch.IsCompleted)
+            {
+                var ready=await signed.ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                if(ready.Count>0)await first(new BookBatch{Rows=CopyCredits(ready)}).ConfigureAwait(false);
+            }
+            var page=await batch.ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            if(first!=null)await first(page).ConfigureAwait(false);
+            if(first!=null && (page.Rows.Count>0 || page.Next>0))
+                await first(new BookBatch{Rows=CopyCredits(page.Rows),Next=page.Next,Total=page.Total,Backup=page.Backup}).ConfigureAwait(false);
             var lists=new[]{page.Rows,await signed.ConfigureAwait(false)};
             if(lists[0].Count>0)h.DirectoryStatus=string.Join(" ／ ",new[]{h.DirectoryStatus,(page.Backup?"Open Library 备用目录 ":"Open Library ")+lists[0].Count+" 条"}.Where(Data.Filled));
             if(lists.All(x=>x.Count==0))

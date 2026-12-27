@@ -94,7 +94,7 @@ namespace Journal
                 return;
             var h = await (subjectPage ?? Html(url, t)).ConfigureAwait(false);
             DoubanPage(p, h);
-            if (more && !p.Reviews.Any(c => c.Site == "豆瓣" && c.Kind == "长评" && !c.LinkOnly))
+            if (more && !p.Reviews.Any(c => c.Site == "豆瓣" && c.Kind == "长评"))
             {
                 // The work page can omit the reviews link while the public reviews listing remains available.
                 var listing = url + "reviews";
@@ -107,6 +107,7 @@ namespace Journal
                 {
                     t.ThrowIfCancellationRequested();
                     p.Status = "豆瓣长评 访问受限";
+                    return;
                 }
                 catch
                 {
@@ -122,7 +123,7 @@ namespace Journal
                     var article=await Html(clip.Url,t).ConfigureAwait(false);
                     if (!ReadDoubanArticle(p, clip, article) && !Data.Filled(p.Status)) p.Status = "豆瓣长评 仅有原文索引";
                 }
-                catch (AccessRestrictedException) { t.ThrowIfCancellationRequested(); p.Status = "豆瓣长评 访问受限"; }
+                catch (AccessRestrictedException) { t.ThrowIfCancellationRequested(); p.Status = "豆瓣长评 访问受限"; break; }
                 catch { t.ThrowIfCancellationRequested(); if (!Data.Filled(p.Status)) p.Status = "豆瓣长评原文 暂不可用"; }
                 if (p.Reviews.Count(c => c.Site == "豆瓣" && c.Kind == "长评" && !c.LinkOnly) >= 2) break;
             }
@@ -484,6 +485,12 @@ namespace Journal
                 if (ArchiveLabel(r) != null && (!Data.Filled(existing.Via) || existing.Selected))
                     return;
                 int date = string.CompareOrdinal(existing.Date, r.Date);
+                // An explicit correction takes precedence over an automatic read from the same day.
+                if (date==0 && existing.Selected!=r.Selected)
+                {
+                    if (r.Selected) { p.Scores.Remove(existing); p.Scores.Add(r); }
+                    return;
+                }
                 if (!(ArchiveLabel(existing) != null && (!Data.Filled(r.Via) || r.Selected)) &&
                     (date > 0 || (date == 0 && (!Data.Filled(existing.Via) || Data.Filled(r.Via)))))
                     return;

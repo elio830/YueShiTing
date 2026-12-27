@@ -14,6 +14,8 @@ namespace Journal
         [System.Runtime.Serialization.DataMember] public string Id, Name, Info, Kind, Original;
         [System.Runtime.Serialization.DataMember] public string[] Aliases, OpenLibraryIds;
         [System.Runtime.Serialization.DataMember(EmitDefaultValue=false)] public int BookCount;
+        [System.Runtime.Serialization.DataMember(EmitDefaultValue=false)] public string MusicBrainzId, WikidataId;
+        internal bool LocalOnly, Ambiguous, ByReference;
         internal bool ByTitle;
         internal List<Pick> DirectCredits;
         internal string DirectoryStatus; // Last successful public sources, not persisted.
@@ -23,47 +25,102 @@ namespace Journal
 
     static partial class Catalog
     {
-        internal static async Task<List<CreatorHit>> Creators(string q, string kind, CancellationToken t,Task<List<Json>> shared=null, SearchReport report=null)
+        internal static async Task<List<CreatorHit>> Creators(string q, string kind, CancellationToken t,Task<List<Json>> shared=null, SearchReport report=null,Func<List<CreatorHit>,Task> partial=null)
         {
             var previous=searchReport.Value;searchReport.Value=report??previous;
-            try{return await CreatorSearch(q,kind,t,shared).ConfigureAwait(false);}finally{searchReport.Value=previous;}
+            try{return await CreatorSearch(q,kind,t,shared,partial).ConfigureAwait(false);}finally{searchReport.Value=previous;}
         }
-        static async Task<List<CreatorHit>> CreatorSearch(string q,string kind,CancellationToken t,Task<List<Json>> shared)
+        static async Task<List<CreatorHit>> CreatorSearch(string q,string kind,CancellationToken t,Task<List<Json>> shared,Func<List<CreatorHit>,Task> partial)
         {
             var a = new List<CreatorHit>();
+            if(TryCreatorReference(q,out _,out _) || CreatorLink(q))return await CreatorReference(q,kind,t).ConfigureAwait(false);
             q = PersonQuery(q);
             Data.Check(q.Length > 0 && q.Length <= 160, "请输入创作者姓名（不超过 160 字）。");
-            var known = KnownCreator(q);
+            t.ThrowIfCancellationRequested();
+            if(PublicOptions.Offline)return LocalCreators(q,kind);
+            var known = KnownCreator(q,kind);
             var query = new SearchText(q);
-            a.AddRange(AllKnownCreators().Where(h=>h.Kind==kind && PersonRank(query,h)>0));
-            a.AddRange(PriorCreators(q,kind));
+            var local=LocalCreators(q,kind);
+            a.AddRange(local.Where(h=>!h.LocalOnly));
             if (query.Key.Length == 0) return a;
-            if (kind == "影视")
-            {
-                a.AddRange(await PeopleWithRole(q,kind,t,shared).ConfigureAwait(false));
-            }
-            else if (kind == "书籍")
-            {
-                a.AddRange(await BookCreators(q,t,shared).ConfigureAwait(false));
-            }
+            if(kind=="书籍")
+                a.AddRange(await BookCreators(q,t,shared,partial).ConfigureAwait(false));
             else
             {
-                var linked=Within(8,t,ct=>WikiPeople(q,kind,ct,shared));
-                var names=PublicOptions.Enabled("musicbrainz.org") ? Within(9,t,ct=>ArtistNames(q,ct)) : Task.FromResult(new List<CreatorHit>());
-                // Prefer a linked multilingual identity over a name-only match at equal rank.
-                a.InsertRange(0,await linked.ConfigureAwait(false));
-                a.AddRange(await names.ConfigureAwait(false));
+                bool unfamiliar=!a.Any(h=>PersonRank(query,h)>=4);
+                var credits=unfamiliar && query.Key.Length>=2 && PublicOptions.Enabled("neodb.social")
+                    ? Within(6,t,ct=>CreditedPeople(q,kind,ct)):Task.FromResult(new List<CreatorHit>());
+                if(kind=="影视")
+                {
+                    var batches=await CreatorBatches(query,t,partial,PeopleWithRole(q,kind,t,shared),credits).ConfigureAwait(false);
+                    a.AddRange(batches.SelectMany(hits=>hits));
+                }
+                else
+                {
+                    var linked=Within(8,t,ct=>WikiPeople(q,kind,ct,shared));
+                    var artists=PublicOptions.Enabled("musicbrainz.org")?Within(9,t,ct=>ArtistNames(q,ct)):Task.FromResult(new List<CreatorHit>());
+                    var batches=await CreatorBatches(query,t,partial,linked,artists,credits).ConfigureAwait(false);
+                    a.AddRange(batches.SelectMany(hits=>hits));
+                }
             }
+            t.ThrowIfCancellationRequested();
+            a.AddRange(local.Where(h=>h.LocalOnly));
+            var result=RankPeople(a,query,known);
+            foreach(var h in result.Where(x=>!x.LocalOnly && !x.ByTitle && !x.Ambiguous && PersonRank(query,x)>=4).Take(5))
+                RememberCredits(h,new List<Pick>(),identityOnly:true);
+            return result;
+        }
 
-            if(kind!="书籍" && query.Key.Length>=2 && PublicOptions.Enabled("neodb.social") && !a.Any(h=>PersonRank(query,h)>=4))
-                a.AddRange(await Within(kind=="影视"?3:7,t,ct=>CreditedPeople(q,kind,ct)).ConfigureAwait(false));
+        static bool TextOnlyCreator(CreatorHit h)=>Is(h.Id,@"^N[BMD][A-F0-9]{24}$");
+
+        static List<CreatorHit> RankPeople(IEnumerable<CreatorHit> a,SearchText query,CreatorHit known)
+        {
             var merged=new List<CreatorHit>();
             foreach(var hit in a) {int i=merged.FindIndex(h=>SamePerson(h,hit));if(i<0)merged.Add(hit);else merged[i]=MergePerson(merged[i],hit);}
             var result=merged.Where(h=>PersonRank(query,h)>0)
-                .OrderByDescending(h=>known!=null && SamePerson(h,known)).ThenByDescending(h=>kind=="书籍" && PersonRank(query,h)>=4 ? 4 : PersonRank(query,h))
-                .ThenByDescending(h=>DirectoryWeight(h)).ThenByDescending(h=>PersonRank(query,h)).ThenByDescending(h=>h.BookCount).Take(30).ToList();
-            foreach(var h in result.Where(x=>!x.ByTitle))RememberCredits(h,new List<Pick>(),identityOnly:true);
+                .OrderByDescending(h=>known!=null && SamePerson(h,known)).ThenByDescending(h=>PersonRank(query,h))
+                .ThenBy(h=>h.LocalOnly).ThenBy(TextOnlyCreator).ThenByDescending(DirectoryWeight).ThenByDescending(h=>h.BookCount).Take(30).ToList();
+            return MarkNamesakes(result);
+        }
+
+        static List<CreatorHit> MarkNamesakes(List<CreatorHit> result)
+        {
+            if(result.Count<2)return result;
+            IEnumerable<string> FullNames(CreatorHit h)=>new[]{h.Name,h.Original}.Where(Data.Filled)
+                .Select(n=>h.Kind+"|"+PersonKey(n)).Distinct();
+            var identities=result.Where(h=>!h.LocalOnly && !TextOnlyCreator(h))
+                .SelectMany(h=>FullNames(h),(h,name)=>new {h,name}).ToLookup(x=>x.name,x=>x.h);
+            for(int i=0;i<result.Count;i++)
+            {
+                var hit=result[i];
+                if(hit.Ambiguous || hit.LocalOnly || !FullNames(hit).Any(name=>identities[name].Any(other=>!SamePerson(hit,other))))continue;
+                var marked=Data.Copy(hit);
+                marked.ByTitle=hit.ByTitle;marked.DirectCredits=hit.DirectCredits;marked.Ambiguous=true;
+                result[i]=marked;
+            }
             return result;
+        }
+
+        // Deliver the first useful source without waiting for a slow sibling. The final list
+        // is still assembled in source order so transient response times cannot change ranking.
+        static async Task<List<CreatorHit>[]> CreatorBatches(SearchText query,CancellationToken token,
+            Func<List<CreatorHit>,Task> partial,params Task<List<CreatorHit>>[] sources)
+        {
+            if(partial!=null)
+            {
+                var pending=sources.ToList();
+                while(pending.Count>0)
+                {
+                    var completed=await Task.WhenAny(pending).ConfigureAwait(false);
+                    pending.Remove(completed);
+                    var hits=RankPeople(await completed.ConfigureAwait(false),query,null);
+                    token.ThrowIfCancellationRequested();
+                    if(hits.Count==0)continue;
+                    if(pending.Any(task=>!task.IsCompleted))await partial(hits).ConfigureAwait(false);
+                    break;
+                }
+            }
+            return await Task.WhenAll(sources).ConfigureAwait(false);
         }
 
         static async Task<List<CreatorHit>> CreditedPeople(string q,string kind,CancellationToken t)
@@ -71,17 +128,26 @@ namespace Journal
             var url=Neo+"/api/catalog/search?query="+E(q)+"&category="+(kind=="影视"?"movie":"music");
             var result=await DirectoryJson(url,t,4).ConfigureAwait(false);
             if(kind=="影视")return DirectorsFromCredits(q,result);
-            return Rows(result).SelectMany(r=>Arr(r,"artist").OfType<string>())
-                .Where(n=>Data.Filled(n) && PersonKey(n).Contains(PersonKey(q))).Distinct().Take(8)
-                .Select(n=>new CreatorHit{Kind="音乐", Name=n, Id="NM"+StableId(n),
-                    Info="NeoDB · 按音乐署名检索，请核对同名音乐人"}).ToList();
+            return ArtistsFromCredits(q,result);
+        }
+
+        static List<CreatorHit> ArtistsFromCredits(string q,Json result)
+        {
+            var key=PersonKey(q);
+            var rows=Rows(result).Where(r=>S(r,"type")=="Album").Select(r=>new{Item=FromNeo(r),
+                Names=Arr(r,"artist").OfType<string>().Where(Data.Filled).ToArray()}).Where(x=>x.Item!=null).ToList();
+            return rows.SelectMany(x=>x.Names).Where(n=>PersonKey(n).Contains(key)).GroupBy(PersonKey).Take(8)
+                .Select(g=>new CreatorHit{Kind="音乐",Name=g.First(),Id="NM"+StableId(g.First()),
+                    Info="NeoDB · 按音乐署名检索，请核对同名音乐人",
+                    DirectCredits=rows.Where(x=>x.Names.Any(n=>PersonKey(n)==g.Key)).Select(x=>Pick.From(x.Item))
+                        .GroupBy(p=>p.Item.Key).Select(a=>a.First()).ToList()}).ToList();
         }
 
         internal static List<CreatorHit> DirectorsFromCredits(string q,Json result)
         {
             var people=new List<CreatorHit>(); var key=PersonKey(q);
             if(key.Length<2)return people;
-            var rows=Rows(result).Where(r=>S(r,"type")=="Movie").Select(r=>new{Item=FromNeo(r),Names=Arr(r,"director").OfType<string>().Where(Data.Filled).ToList()})
+            var rows=Rows(result).Where(r=>S(r,"type")=="Movie" || S(r,"type")=="TVSeason" || S(r,"type")=="TVShow").Select(r=>new{Item=FromNeo(r),Names=Arr(r,"director").OfType<string>().Where(Data.Filled).ToList()})
                 .Where(r=>r.Item!=null).ToList();
             var indexed=Shelves.Builtin.Where(s=>s.Kind=="影视").SelectMany(s=>s.Rows.Select(r=>new{s.Site,r.Value.Imdb,r.Value.By}))
                 .Where(p=>Data.Filled(p.Imdb) && Data.Filled(p.By) && !ChineseTitles.Chinese(p.By) && !Is(p.By,@"[,、/&;]| and ")).ToLookup(p=>p.Imdb);
@@ -113,30 +179,73 @@ namespace Journal
         }
 
         internal static bool DirectorOccupation(IEnumerable<string> roles, string description) =>
-            roles.Contains("Q2526255") || Is(description, @"(?i)\b(film director|filmmaker|television director|animation director)\b|导演|導演|監督");
+            roles.Contains("Q2526255") || Is(description, @"(?i)\b(film director|filmmaker|television director|documentary director|animation director|cinema director|movie director)\b|导演|導演|監督|영화감독|кинорежисс[её]р|filmregisseur|director(?:a)? de cine|réalisat(?:eur|rice) de cinéma");
+
+        static CreatorHit ForCreditLookup(CreatorHit h)
+        {
+            var copy=Data.Copy(h);
+            if(ShortBookName(h) && !ChineseTitles.Chinese(h.Original))copy.Original=null;
+            copy.Aliases=(h.Aliases??Array.Empty<string>()).Where(n=>(!ShortBookName(h) || ChineseTitles.Chinese(n)) && PersonKey(n).Length>=4 &&
+                creatorAliases.Value[PersonKey(n)].Where(x=>x.Kind==h.Kind).All(x=>SamePerson(x,h))).ToArray();
+            return copy;
+        }
 
         internal static async Task<List<Pick>> Credits(CreatorHit h, CancellationToken t,Func<BookBatch,Task> first=null)
         {
-            List<Pick> a;
-            var extra=PublicOptions.Enabled("neodb.social") && !h.ByTitle && !h.Id.StartsWith("ND")
-                ? Within(16,t,ct=>SignedCatalog(h,null,ct)) : Task.FromResult(new List<Pick>());
-            if(h.Kind=="书籍") a=await BookCredits(h,t,first).ConfigureAwait(false);
-            else if(h.Kind=="影视") a=h.Id.StartsWith("ND") ? await DirectorList(h,t).ConfigureAwait(false) : await SignedDirectory(h,t).ConfigureAwait(false);
-            else a=await Within(17,t,ct=>ArtistCredits(h,ct)).ConfigureAwait(false);
+            t.ThrowIfCancellationRequested();
+            if(h.LocalOnly || !Data.Filled(h.Id) || PublicOptions.Offline)return LocalCredits(h);
+            h.DirectoryStatus=null;
+            var named=TextOnlyCreator(h);
+            var useNeo=!h.ByReference && PublicOptions.Enabled("neodb.social") && !h.ByTitle && !h.Id.StartsWith("ND") && (!h.Ambiguous || named);
+            var extra=useNeo ? Within(13,t,ct=>SignedCatalog(ForCreditLookup(h),null,ct)) : Task.FromResult(new List<Pick>());
+            var byPerformer=h.Kind=="音乐" && Is(h.Id,@"^Q[1-9]\d{0,12}$");
+            var main=h.Kind=="书籍"?BookCredits(h,t,first):h.Kind=="影视"?
+                (h.Id.StartsWith("ND")?DirectorList(h,t):SignedDirectory(h,t)):
+                byPerformer?Within(8,t,ct=>PerformerDirectory(h,ct)):Within(14,t,ct=>ArtistCredits(h,ct));
+            bool sent=false;
+            if(h.Kind!="书籍" && first!=null)
+            {
+                var completed=await Task.WhenAny(main,extra).ConfigureAwait(false);
+                var rows=await completed.ConfigureAwait(false);
+                t.ThrowIfCancellationRequested();
+                if(rows.Count>0 && (!main.IsCompleted || !extra.IsCompleted))
+                {
+                    await first(new BookBatch{Rows=OrderCredits(h,CopyCredits(rows),new List<Pick>())}).ConfigureAwait(false);
+                    sent=true;
+                }
+            }
+            var a=await main.ConfigureAwait(false);
             var signed=await extra.ConfigureAwait(false);
             t.ThrowIfCancellationRequested();
-            if(h.Kind=="音乐")h.DirectoryStatus=a.Count>0?"MusicBrainz "+a.Count+" 项":null;
-            if(signed.Count>0){
-                h.DirectoryStatus=string.Join(" ／ ",new[]{h.DirectoryStatus,"NeoDB 署名 "+signed.Count+" 项（请核对同名）"}.Where(Data.Filled));
-                a=signed.Concat(a).ToList();
+            // A later catalog request can fail after the candidate search already returned
+            // signed albums. Keep the original evidence without linking it to a different ID.
+            if(h.Id.StartsWith("NM") && h.DirectCredits!=null)
+                signed=DistinctMusic(signed.Concat(h.DirectCredits));
+            if(h.Kind=="音乐" && a.Count==0 && !byPerformer && PerformerAnchor(h)!=null)
+            {
+                if(!sent && signed.Count>0 && first!=null)
+                    await first(new BookBatch{Rows=OrderCredits(h,CopyCredits(signed),new List<Pick>())}).ConfigureAwait(false);
+                a=await Within(8,t,ct=>PerformerDirectory(h,ct)).ConfigureAwait(false);
+                t.ThrowIfCancellationRequested();
+                byPerformer=a.Count>0;
             }
-            var fresh=OrderCredits(h,a,new List<Pick>());
-            if(!h.ByTitle) RememberCredits(h,fresh);
+            if(h.Kind=="音乐")h.DirectoryStatus=a.Count>0?byPerformer?"Wikidata 表演者署名 "+a.Count+" 项":"MusicBrainz "+a.Count+" 项":null;
+            if(signed.Count>0)
+                h.DirectoryStatus=string.Join(" ／ ",new[]{h.DirectoryStatus,"NeoDB 署名 "+signed.Count+" 项（请核对同名）"}.Where(Data.Filled));
+            var primary=signed.Count>0 && !named?CopyCredits(a):a;
+            var fresh=OrderCredits(h,primary.Concat(signed),new List<Pick>());
+            if(fresh.Count==0 && h.Ambiguous && !named)
+                h.DirectoryStatus="存在同名创作者，未合并仅有姓名的署名。可返回候选页逐项核对。";
+            else if(h.Kind=="音乐" && a.Count==0 && MusicArtistId(h)!=null && PublicOptions.Enabled("musicbrainz.org"))
+                h.DirectoryStatus=string.Join(" ／ ",new[]{"MusicBrainz 暂未返回作品",h.DirectoryStatus}.Where(Data.Filled));
+            // Text-only supplemental credits are useful to inspect but cannot certify an ID.
+            if(named)RememberCredits(h,fresh);
+            else if(!h.ByTitle)RememberCredits(h,a);
             else
             {
                 // A candidate's translated name must not become an automatic creator alias.
                 var verified=new CreatorHit{Kind=h.Kind,Id=h.Id,Name=h.Original,Original=h.Original,OpenLibraryIds=h.OpenLibraryIds,Info="Open Library · 作者目录"};
-                RememberCredits(verified,fresh);
+                RememberCredits(verified,a);
             }
             return fresh;
         }

@@ -18,10 +18,10 @@ namespace Journal
 
         internal static bool SameSnapshotIdentity(MatchItem a,MatchItem b)
         {
-            if(a==null || b==null || a.Kind!=b.Kind)return false;
+            if(a==null || b==null || a.Kind!=b.Kind || LinkConflict(a,b))return false;
             if(a.Kind=="音乐" && Data.Filled(a.MusicGroup) && Data.Filled(b.MusicGroup) && a.MusicGroup!=b.MusicGroup)return false;
             if(DoubanBook(a) && DoubanBook(b))return SameBookEdition(a,b);
-            return a.Key==b.Key;
+            return Data.Filled(a.Key) && a.Key==b.Key;
         }
 
         internal static bool SameBookEdition(MatchItem a,MatchItem b)

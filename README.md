@@ -4,7 +4,7 @@
 
 一本放在 Windows 电脑里的私人手记。当天只打个分也行。几年后重读，点「再记一次」，上一次的文字和照片还留在原处。
 
-[下载 Windows 公开预览版](https://github.com/elio830/YueShiTing/releases/download/v1.29.0-preview.14/YueShiTing-1.29.0-preview.14-Windows.zip) · [查看所有版本与校验值](https://github.com/elio830/YueShiTing/releases) · [使用指南](docs/使用指南.md) · [更新与迁移](docs/更新与迁移.md)
+[Windows公开版本与校验值](https://github.com/elio830/YueShiTing/releases) · [使用指南](docs/使用指南.md) · [更新与迁移](docs/更新与迁移.md)
 
 ## 写在前面
 
@@ -30,7 +30,7 @@
 
 ## 第一次使用
 
-1. 下载 `YueShiTing-1.29.0-preview.14-Windows.zip`。想自己改程序，请下载同一版本的 [Source code](https://github.com/elio830/YueShiTing/archive/refs/tags/v1.29.0-preview.14.zip)。
+1. 从[版本列表](https://github.com/elio830/YueShiTing/releases)下载文件名以`Windows.zip`结尾的附件。想自己改程序，可以在同一版本下载源码，按[编译说明](BUILD.md)构建。
 2. 完整解压到自己可写的文件夹，打开 `阅视听.exe`。需要 Windows 桌面和 .NET Framework 4.8 或兼容的 4.x 更新版。免安装，无需注册。
 3. 点「记一部作品」，填名称并选择类别。查不到也可以自己记。体验时间可以写「去海边的火车上」。
 4. 从「备份与恢复」导出完整备份到另一块磁盘。**保留程序旁的「我的资料」文件夹**，换版本前先备份。
@@ -54,7 +54,7 @@
 
 ## 从喜欢的作者和导演出发
 
-在「发现 → 搜作品与创作者」输入姓名，点「查作者」或「查导演」。试试搜「莱姆」找《索拉里斯星》，或搜「诺兰」按年份看执导作品。支持本地人物候选、同名核对和联网补充目录。
+在“发现 → 搜作品与创作者”输入姓名，点“查作者”“查导演”或“查音乐人”。试着用“残雪”找《黄泥街》，用“阿克曼”找《让娜·迪尔曼》，或用“万青”找《冀西南林路行》。看到同名候选时，先核对代表作和原名。目录还可以用原文、作品别名和年份筛选。小众作品可能只在一种语言或一个来源中有记录。
 
 ## 让自己的 AI 帮忙
 

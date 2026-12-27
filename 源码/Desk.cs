@@ -219,6 +219,12 @@ namespace Journal
                 else if (e.Key == Key.F)
                 {
                     e.Handled = true;
+                    if (discovering && page.Content is FrameworkElement current && current.Tag is TextBox field)
+                    {
+                        field.Focus();
+                        field.SelectAll();
+                        return;
+                    }
                     if (openId != null || discovering || appearancePage)
                         ShowHome();
                     var search = nineSearch ?? finder;
@@ -397,7 +403,7 @@ namespace Journal
             var hero = LibraryHeader(stats);
             DockTop(p, Gap(hero, 0, 0, 0, 22));
             finder = Name(Box(term), "搜索标题、创作者、感想");
-            finder.Padding = new Thickness(35, 5, 9, 5);
+            finder.Padding = new Thickness(35, 5, 31, 5);
             finder.MinHeight = 36;
             var search = new Grid { MaxWidth = 290, HorizontalAlignment = HorizontalAlignment.Stretch };
             search.Children.Add(finder);
@@ -410,12 +416,28 @@ namespace Journal
             placeholder.TextTrimming = TextTrimming.CharacterEllipsis;
             var shortcut = T("Ctrl + F", 11, Muted);
             var hint = Gap(Ends(placeholder, shortcut), 36, 0, 12);
+            void FitInput()
+            {
+                bool narrow = search.ActualWidth<165 && finder.Text.Length>0;
+                sg.Visibility = narrow?Visibility.Collapsed:Visibility.Visible;
+                finder.Padding = new Thickness(narrow?9:35,5,31,5);
+            }
             search.SizeChanged += (o,e) =>
             {
+                FitInput();
                 shortcut.Visibility = e.NewSize.Width >= 244 ? Visibility.Visible : Visibility.Collapsed;
                 placeholder.Text = e.NewSize.Width < 184 ? "搜索" : "搜索标题、创作者、感想";
             };
-            finder.ToolTip="Ctrl+F 搜索，Esc 清空关键词";
+            finder.ToolTip = "可用创作者别名，也可用空格组合标题、署名和感想。Ctrl+F 搜索，Esc 清空。";
+            var clear = Name(Small("×", () => { finder.Clear(); finder.Focus(); }), "清空库内搜索");
+            clear.FontSize = 17;
+            clear.Padding = new Thickness(0);
+            clear.Width = 26;
+            clear.HorizontalAlignment = HorizontalAlignment.Right;
+            clear.Background = Brushes.Transparent;
+            clear.ToolTip = "清空关键词 (Esc)";
+            clear.Visibility = term.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            search.Children.Add(Gap(clear, 0, 0, 3));
             hint.IsHitTestVisible = false;
             hint.Visibility = term.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
             search.Children.Add(hint);
@@ -526,11 +548,21 @@ namespace Journal
             {
                 if(e.Key==Key.Escape && finder.Text.Length>0){e.Handled=true;finder.Clear();}
             };
+            bool pendingSearch = false;
             finder.TextChanged += (o, e) =>
             {
                 term = finder.Text;
+                FitInput();
+                clear.Visibility = term.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
                 hint.Visibility = term.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-                RefreshRows();
+                if (lib.Works.Count<500) { RefreshRows(); return; }
+                if (pendingSearch) return;
+                pendingSearch = true;
+                Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(() =>
+                {
+                    pendingSearch = false;
+                    if (page.Content==p && o==finder) RefreshRows();
+                }));
             };
             sort.SelectionChanged += (o, e) =>
             {
@@ -572,11 +604,21 @@ namespace Journal
             }
             var title = filtering ? "没有找到相关记录" : kind == null ? "从一部作品开始" : kind == "书籍" ? "这里还没有读书记录" : kind == "影视" ? "这里还没有观影记录" : "这里还没有聆听记录";
             bool lookup = filtering && online && !PublicOptions.Offline;
-            var text = lookup ? "点下方按钮会用当前关键词联网查找作品，请先确认其中没有私人内容。" :
-                filtering ? "试试其他关键词，或直接用这个名字新建手记。" : "可以先记下名字，评分和感想留到以后慢慢写。";
-            var go = Btn(lookup ? "联网查找并记录" : filtering ? "用这个名字记录" : "写下第一条", () =>
+            bool reference = filtering && Catalog.ReferenceInput(term);
+            void DiscoverTerm(string mode)
             {
-                if (filtering)
+                searchMode = mode;
+                searchKind = kind ?? "全部";
+                searchText = term.Trim();
+                SearchPage();
+            }
+            var text = reference ? "可到「发现」核对作品或创作者的编号，也可以改用名字查找。" :
+                lookup ? "「联网查找并记录」会发送当前关键词，请先确认其中没有私人内容。" :
+                filtering ? "试试其他关键词，或直接用这个名字新建手记。" : "可以先记下名字，评分和感想留到以后慢慢写。";
+            var go = Btn(reference ? "在发现中核对" : lookup ? "联网查找并记录" : filtering ? "用这个名字记录" : "写下第一条", () =>
+            {
+                if (Catalog.ReferenceInput(term)) DiscoverTerm("综合");
+                else if (filtering)
                     Capture.Open(this, kind, SaveWork, online, term);
                 else
                     Add();
@@ -589,7 +631,14 @@ namespace Journal
                 stamp.RenderTransform = new RotateTransform((symbols.Children.Count - 1) * 10);
                 symbols.Children.Add(Gap(stamp, 3, k == "影视" ? 0 : 8, 3));
             }
-            var v = V(symbols, Gap(HeadingText(title, 22), 0, 20, 0, 9), T(text, 14, Muted), Gap(go, 0, 20));
+            FrameworkElement actions = go;
+            if (filtering && !reference && term.Trim().Length<=160)
+            {
+                var people = Btn("查看创作者候选",()=>DiscoverTerm("创作者"));
+                people.ToolTip = "带入关键词，先显示本地匹配的署名和作品。";
+                actions = H(go, Gap(people,8));
+            }
+            var v = V(symbols, Gap(HeadingText(title, 22), 0, 20, 0, 9), T(text, 14, Muted), Gap(actions, 0, 20));
             foreach (FrameworkElement child in v.Children) child.HorizontalAlignment = HorizontalAlignment.Center;
             v.VerticalAlignment = VerticalAlignment.Center;
             var empty = Scroll(Gap(v, 8, 8, 8, 14));

@@ -16,7 +16,7 @@ namespace Journal
         readonly HashSet<string> refreshed = new HashSet<string>();
         bool discovering;
         CancellationTokenSource discoveryJobs;
-        string galleryKind = "全部", searchMode = "作品", searchKind = "影视", searchText = "";
+        string galleryKind = "全部", searchMode = "综合", searchKind = "全部", searchText = "";
         bool favOnly;
         string shelfQuery = "", shelfSite = "全部渠道", shelfType=WorkTypes.All;
         readonly HashSet<string> compare = new HashSet<string>();
@@ -38,6 +38,8 @@ namespace Journal
         {
             StopPreview();
             discovering = false;
+            recordedLibrary = null;
+            recordedWorks = null;
             if (discoveryJobs != null)
             {
                 discoveryJobs.Cancel();
@@ -60,8 +62,11 @@ namespace Journal
             var p = BasePage();
             page.Content = p;
             var heading = HeadingText(title, 29);
+            if (tab==0) DirectoryLine(heading);
             DockTop(p, actions == null ? (FrameworkElement)heading : Ends(heading, actions));
-            DockTop(p, Gap(T(desc, 13, Muted), 0, 5));
+            var subtitle = T(desc,13,Muted);
+            if (tab==0) DirectoryLine(subtitle);
+            if (Data.Filled(desc)) DockTop(p,Gap(subtitle,0,5));
             var tabs = new WrapPanel();
             string[] labels =
             {
@@ -81,6 +86,7 @@ namespace Journal
                     else
                         Wishes();
                 });
+                if (i == 0) link.Content = H(Gap(Icon("search",GreenText,15),0,0,6),T(labels[i],14,GreenText,i==tab));
                 link.Background = System.Windows.Media.Brushes.Transparent;
                 link.Foreground = B(i == tab ? GreenText : Muted);
                 link.FontWeight = i == tab ? FontWeights.SemiBold : FontWeights.Normal;
@@ -108,7 +114,18 @@ namespace Journal
         }
 
         bool Wished(Pick p) => lib.Wishes.Any(x=>SameChartRecord(p,x,false));
-        Work Experienced(Pick p) => lib.Works.FirstOrDefault(w => SameChartRecord(p, Pick.From(w), w.External?.ReferenceEdition == true));
+        // SaveLibrary replaces the library on every save, including edits made from a directory.
+        Library recordedLibrary;
+        RecordedWorks recordedWorks;
+        Work Experienced(Pick p)
+        {
+            if (!ReferenceEquals(lib,recordedLibrary))
+            {
+                recordedWorks = new RecordedWorks(lib.Works);
+                recordedLibrary = lib;
+            }
+            return recordedWorks.Find(p);
+        }
         static string Want(string k) => k == "影视" ? "想看" : k == "音乐" ? "想听" : "想读";
         static string Done(string k) => k == "影视" ? "看过" : k == "音乐" ? "听过" : "读过";
         static string WorkTimes(Work w, bool includeTime = false) => string.Join("   ·   ", new[] {
@@ -378,18 +395,8 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
             var bySite = Name(Combo(new[] { "全部渠道" }.Concat(Gallery().Select(s => s.Site).Distinct()).ToArray(), shelfSite), "来源渠道");
             var queryBox = Name(Box(shelfQuery), "搜选集、年份或类型");
             queryBox.ToolTip = "搜选集名称、渠道、年份、单曲或专辑";
-            queryBox.Padding = new Thickness(32, 5, 8, 5);
-            var search = new Grid();
-            search.Children.Add(queryBox);
-            var glass = Icon("search", Muted, 14);
-            glass.HorizontalAlignment = HorizontalAlignment.Left;
-            glass.IsHitTestVisible = false;
-            search.Children.Add(Gap(glass, 10));
-            var hint = T("搜选集、年份或类型", 12, Muted);
-            hint.TextWrapping = TextWrapping.NoWrap;
-            hint.TextTrimming = TextTrimming.CharacterEllipsis;
-            hint.IsHitTestVisible = false;
-            search.Children.Add(Gap(hint, 33, 0, 6));
+            p.Tag = queryBox;
+            var search = DirectoryInput(queryBox,"搜选集、年份或类型");
             var fav = new CheckBox
             {
                 Content = "只看已收藏",
@@ -425,10 +432,19 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
             {
                 box.Children.Clear();
                 var a = Gallery().Where(s => (galleryKind == "全部" || s.Kind == galleryKind) && (shelfType==WorkTypes.All || shelfType==WorkTypes.Normalize(s.Kind,s.Form)) && (shelfSite == "全部渠道" || shelfSite == s.Site) && Pick.Norm(s.Label + s.Edition + s.Kind + s.Form + s.Rule).Contains(Pick.Norm(shelfQuery))).ToList();
-                hint.Visibility = queryBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
                 count.Text = "共 " + a.Count + " 份";
                 if (a.Count == 0)
-                    box.Children.Add(Card(T("没有匹配的选集。试试其他关键词，或放宽筛选条件。", 14, Muted)));
+                {
+                    var empty = V(T("没有匹配的选集。试试其他关键词，或放宽筛选条件。",14,Muted));
+                    if (Data.Filled(shelfQuery))
+                        empty.Children.Add(Gap(Wrap(Small("转到作品与创作者搜索",() => {
+                            searchText = shelfQuery.Trim();
+                            searchKind = galleryKind;
+                            searchMode = "综合";
+                            SearchPage();
+                        })),0,7));
+                    box.Children.Add(Card(empty));
+                }
                 foreach (var s in a)
                 {
                     if (SiteCards.Contains(s))
@@ -548,167 +564,559 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
             SearchPage(true);
         }
 
+        static TextBlock DirectoryLine(TextBlock t)
+        {
+            t.TextWrapping = TextWrapping.NoWrap;
+            t.TextTrimming = TextTrimming.CharacterEllipsis;
+            t.ToolTip = t.Text;
+            return t;
+        }
+
+        static Grid DirectoryInput(TextBox input, string placeholder)
+        {
+            var field = new Grid();
+            field.Children.Add(input);
+            input.Padding = new Thickness(32, 5, 8, 5);
+            var icon = Icon("search", Muted, 14);
+            icon.HorizontalAlignment = HorizontalAlignment.Left;
+            icon.IsHitTestVisible = false;
+            field.Children.Add(Gap(icon, 10));
+            var hint = DirectoryLine(T(placeholder, 12, Muted));
+            hint.IsHitTestVisible = false;
+            field.Children.Add(Gap(hint, 33, 0, 5));
+            void Update() => hint.Visibility = input.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            input.TextChanged += (o,e) => Update();
+            input.PreviewKeyDown += (o,e) =>
+            {
+                if (e.Key == Key.Escape && input.Text.Length > 0) { e.Handled = true; input.Clear(); }
+            };
+            Update();
+            return field;
+        }
+
+        static Button LimitedAction(Button action)
+        {
+            var text = (string)action.Content;
+            action.MaxWidth = 183;
+            action.ToolTip = text;
+            action.Content = DirectoryLine(T(text,12));
+            return action;
+        }
+
+        // A Wikidata ID can identify either a creator or a work. In combined search,
+        // only route to a person automatically when the local directory confirms it.
+        static List<CreatorHit> CreatorMatches(string text, string mode, string category, out string id, out string medium)
+        {
+            if (!Catalog.TryCreatorReference(text,out id,out medium)) return null;
+            var people = Catalog.LocalCreatorReference(text,medium ?? category);
+            if (medium!=null || mode=="创作者" || !Data.Filled(Catalog.ReferenceKey(text))) return people;
+            return mode=="综合" && people.Count>0 ? people : null;
+        }
+
+        static bool ValidSearchLength(string text) => text.Length>0 &&
+            (text.Length<=160 || text.Length<=2048 && Catalog.ReferenceInput(text));
+
+        Button ManualRecord(string category, string title, string by)
+        {
+            var button = Small(Data.Filled(by) ? "手动补录作品" : "手动记录", () =>
+            {
+                var work = new Work { Kind=category ?? kind ?? Data.Kinds[0],
+                    Title=Catalog.ReferenceInput(title) ? "" : title ?? "",
+                    Creator=Catalog.ReferenceInput(by) ? "" : by ?? "", Date="", RecordedAt=Experience.Now };
+                Forms.WorkEdit(this,work,true,w => {
+                    SaveWork(w,false);
+                    term = "";
+                    typeFilter = WorkTypes.All;
+                    ShowHome();
+                });
+            });
+            button.ToolTip = "可以修改类别和署名。只填作品名即可保存，无需评分。";
+            return button;
+        }
+
+        static string CreditInfo(CreatorHit h)
+        {
+            string info = h.LocalOnly ? h.Info : Catalog.AuthorInfo(h);
+            if (!Data.Filled(info)) return null;
+            string role = CreditRole(h.Kind) + " · ";
+            if (info.StartsWith(role)) info = info.Substring(role.Length);
+            int sample = info.IndexOf(" · 《",StringComparison.Ordinal);
+            return sample>0 ? info.Substring(0,sample) : info;
+        }
+
+        static string CreditRole(string kind) => kind == "书籍" ? "作者" : kind == "影视" ? "导演" : "音乐人";
+
+        // Personal credits stay in this window. Never add them to the shared people or search indexes.
+        List<CreatorHit> PersonalCredits(SearchText query, string kind)
+        {
+            var found = new Dictionary<string,CreatorHit>();
+            var credits = lib.Works.Where(w=>(kind==null || w.Kind==kind) && Data.Filled(w.Creator) && WorkTypes.Of(w)!=WorkTypes.Musical)
+                .GroupBy(w=>new { w.Kind, w.Creator });
+            foreach (var group in credits)
+            {
+                var w = group.Key;
+                foreach (var names in Catalog.Signatures(w.Creator))
+                {
+                    var keys = names.Select(Catalog.PersonKey).Where(Data.Filled).Distinct().ToArray();
+                    if (keys.Length == 0 || query.Rank(keys) == 0 && query.Near(keys) == 0) continue;
+                    var known = Catalog.SignedCreator(w.Kind,keys);
+                    var key = w.Kind + "|" + (known?.Id ?? keys.Last());
+                    if (!found.TryGetValue(key, out var h))
+                    {
+                        h = known ?? new CreatorHit { Kind=w.Kind, Name=names[0], Original=names.Length>1?names[1]:null,
+                            Aliases=names, LocalOnly=true, Info="我的作品库 · 按署名匹配", DirectCredits=new List<Pick>() };
+                        found.Add(key,h);
+                    }
+                    if (h.LocalOnly && h.Id==null && h.DirectCredits!=null)
+                        h.DirectCredits.AddRange(group.Take(3-h.DirectCredits.Count).Select(Pick.From));
+                }
+            }
+            return found.Values.OrderByDescending(h=>Catalog.PersonRank(query,h)).Take(12).ToList();
+        }
+
+        static IEnumerable<CreatorHit> PeopleResults(SearchText query, List<CreatorHit> local, List<CreatorHit> personal,
+            IEnumerable<CreatorHit> remote = null)
+        {
+            var people = new List<CreatorHit>();
+            foreach (var h in (remote ?? Enumerable.Empty<CreatorHit>()).Concat(local))
+                if (!people.Any(x=>Catalog.SamePerson(x,h))) people.Add(h);
+            foreach (var h in personal)
+                if (!people.Any(x=>x.Kind == h.Kind && !x.ByTitle && (h.Id != null ? Catalog.SamePerson(h,x) : x.LocalOnly && Catalog.MatchesCreator(x,h.Name))))
+                    people.Add(h);
+            return people.OrderByDescending(h=>Catalog.PersonRank(query,h))
+                .ThenByDescending(h=>h.LocalOnly && h.Id==null);
+        }
+
+        void FocusLookup(TextBox field)
+        {
+            if (!field.Focus())
+                Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded,new Action(()=>
+                {
+                    if (field.IsVisible && !page.IsKeyboardFocusWithin) field.Focus();
+                }));
+        }
+
+        static void NavigatePeople(StackPanel list, TextBox field = null)
+        {
+            list.PreviewKeyDown += (o,e) =>
+            {
+                if (Keyboard.Modifiers!=ModifierKeys.None) return;
+                if (e.Key==Key.Escape && field!=null) { e.Handled=true; field.Focus(); return; }
+                if (e.Key!=Key.Up && e.Key!=Key.Down) return;
+                var buttons = list.Children.OfType<Button>().Where(b=>b.Tag is CreatorHit).ToList();
+                int index = buttons.IndexOf(e.Source as Button);
+                if (index<0) return;
+                int next = index + (e.Key==Key.Up?-1:1);
+                if (next<0 && field!=null) { e.Handled=true; field.Focus(); }
+                else if (next>=0 && next<buttons.Count) { e.Handled=true; buttons[next].Focus(); }
+            };
+        }
+
+        static void RestorePersonFocus(Panel choices, CreatorHit selected)
+        {
+            if (selected!=null) choices.Children.OfType<Button>()
+                .FirstOrDefault(b=>b.Tag is CreatorHit h && Catalog.SamePerson(h,selected))?.Focus();
+        }
+
+        Button PersonButton(CreatorHit h, SearchText query, DockPanel host, ScrollViewer scroll,
+            Action prepare=null, Action resumed=null, bool compact=false)
+        {
+            var button = Btn(h.Name, null);
+            button.Tag = h;
+            button.Click += (o,e) =>
+            {
+                prepare?.Invoke();
+                double offset = scroll.VerticalOffset;
+                CreatorPage(h,()=>
+                {
+                    // Return to the exact candidate list, without submitting the user's search again.
+                    StopDiscovery();
+                    discovering = true;
+                    discoveryJobs = new CancellationTokenSource();
+                    Sidebar();
+                    resumed?.Invoke();
+                    page.Content = host;
+                    host.UpdateLayout();
+                    button.Focus();
+                    scroll.ScrollToVerticalOffset(offset);
+                });
+            };
+            button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            button.Background = B(White);
+            button.Padding = new Thickness(14,11,14,11);
+            var role = Card(T(CreditRole(h.Kind),12,Accent(h.Kind),true),Tint(h.Kind),8,null);
+            role.VerticalAlignment = VerticalAlignment.Center;
+            var caption = string.Join("   ",new[] { h.Name, h.Original }.Where(Data.Filled).Distinct());
+            var lines = V(DirectoryLine(T(caption,16,Ink,true)));
+            string info = CreditInfo(h);
+            if (h.Ambiguous && Data.Filled(h.Id)) info = string.Join(" · ",new[]{info,h.Id}.Where(Data.Filled));
+            System.Windows.Automation.AutomationProperties.SetHelpText(button,
+                string.Join(" · ",new[]{CreditRole(h.Kind),h.Original,info}.Where(Data.Filled)));
+            if (Data.Filled(info)) lines.Children.Add(Gap(DirectoryLine(T(info,12,Muted)),0,2));
+            if (!compact)
+            {
+                var titles = Catalog.CreatorPreview(h).Select(x=>Data.Filled(x.Local)?x.Local:x.Title).Where(Data.Filled).ToArray();
+                if (titles.Length > 0)
+                    lines.Children.Add(Gap(DirectoryLine(T(string.Join("   /   ",titles),13,GreenText)),0,4));
+            }
+            var action = h.Ambiguous ? T("同名 · 核对 ›",12,Rust) :
+                Catalog.PersonRank(query,h)==1 ? T("近似姓名 · 核对 ›",12,Rust) : T("查看作品  ›",13,GreenText,true);
+            var row = Columns("Auto","*","Auto");
+            At(row,role,0);
+            At(row,Gap(lines,13,0,10),1);
+            At(row,action,2);
+            button.Content=row;
+            return Gap(button,0,0,0,6);
+        }
+
         internal void SearchPage(bool go = false)
         {
-            var p = DiscoverFrame("搜作品与创作者", "输入人名可直接看本地候选。点「查作者」或「查导演」按署名找作品。", 0);
-            var mode = Combo(new[] { "作品", "创作者" }, searchMode);
-            var cls = Combo(new[] { "全部", "影视", "书籍", "音乐" }, searchKind);
+            var net = online && !PublicOptions.Offline;
+            var p = DiscoverFrame("搜作品与创作者", net ? "输入时只查本地。提交搜索后再补查在线目录，手动记录无需评分。" :
+                "离线搜索作品库、本地目录和已收录的榜单。", 0);
+            var mode = Name(Combo(new[] { "综合", "作品", "创作者" }, searchMode),"搜索对象");
+            mode.ToolTip = "综合模式下，输入已确认的人名直接看作品目录，其他关键词按作品查找。";
+            var cls = Name(Combo(new[] { "全部", "影视", "书籍", "音乐" }, searchKind),"搜索类别");
             var input = Name(Box(searchText), "发现搜索关键词");
-            Action start = null;
-            DockTop(p, Gap(Ends(input, Wrap(mode, cls, Btn("搜索", () => start(), true))), 0, 0, 0, 10));
+            input.MinHeight = 38;
+            input.ToolTip = "支持作品名、创作者姓名、ISBN 和目录链接。↓ 选择候选，回车查看，Esc 清空。";
+            p.Tag = input;
             var box = V();
-            start = () =>
+            var sc = Scroll(box);
+            var results = V();
+            box.Children.Add(results);
+
+            void Start(string role = null)
             {
                 searchText = input.Text.Trim();
-                searchMode = Val(mode);
-                searchKind = Val(cls);
-                if (searchText.Length > 0 && searchText.Length <= 160)
-                    RunSearch(searchText, searchMode, searchKind == "全部" ? null : searchKind);
-                else
+                if (!Data.Filled(searchText) && role != null)
+                {
+                    mode.SelectedItem = "创作者";
+                    cls.SelectedItem = role;
+                    input.Focus();
+                    return;
+                }
+                if (!ValidSearchLength(searchText))
                 {
                     Notify("请输入 1–160 个字的作品名或创作者姓名。");
+                    return;
                 }
-            };
-            input.KeyDown += (o, e) =>
+                if (Catalog.ReferenceInput(searchText) && !Catalog.TryCreatorReference(searchText,out _,out _)) role = null;
+                searchMode = Val(mode);
+                searchKind = Val(cls);
+                RunSearch(searchText, role == null ? searchMode : "创作者", role ?? (searchKind == "全部" ? null : searchKind));
+            }
+            var controls = H(Gap(mode,8), Gap(cls,6), Gap(Btn("搜索", () => Start(), true),8));
+            DockTop(p, Gap(Ends(DirectoryInput(input,"作品名、人名、链接或编号"), controls),0,0,0,8));
+            DockTop(p, Gap(Wrap(Gap(T("按署名查作品",12,Muted),0,0,6),
+                Small("查作者",()=>Start("书籍")), Small("查导演",()=>Start("影视")), Small("查音乐人",()=>Start("音乐"))),0,0,0,10));
+            var examples = V(Gap(T("从一位创作者开始",14,Ink,true),0,10,0,9));
+            bool showingExamples = false;
+            async Task Examples()
             {
-                if (e.Key == Key.Enter)
+                if (showingExamples) return;
+                var t = discoveryJobs.Token;
+                showingExamples = true;
+                try
                 {
-                    e.Handled = true;
-                    start();
+                    var names = new[]{"莱姆","王家卫","万能青年旅店"};
+                    var suggested = await Task.Run(()=>names.Select(Catalog.KnownCreator).Where(h=>h!=null).ToList(),t);
+                    if (t.IsCancellationRequested || input.Text.Length>0) return;
+                    foreach (var h in suggested)
+                    {
+                        var link = PersonButton(h,new SearchText(h.Name),p,sc,()=>{
+                            searchText=h.Name;searchMode="创作者";searchKind=h.Kind;
+                        });
+                        examples.Children.Add(link);
+                    }
                 }
-            };
-            var peopleBox=V();
-            box.Children.Add(peopleBox);
-            void ByRole(string category){
-                mode.SelectedItem="创作者";cls.SelectedItem=category;
-                if(Data.Filled(input.Text))start();else input.Focus();
+                catch (Exception) when (t.IsCancellationRequested) { }
+                catch { examples.Children.Add(T("输入中文译名、原文或常用别名查找作品。",13,Muted)); }
+                finally { showingExamples=false; }
             }
-            DockTop(p,Gap(Wrap(Small("查作者",()=>ByRole("书籍")),Small("查导演",()=>ByRole("影视")),Small("查音乐人",()=>ByRole("音乐"))),0,0,0,6));
-            void SuggestPeople(){
-                peopleBox.Children.Clear();
-                var term=input.Text.Trim();if(term.Length<2 || term.Length>100)return;
-                var query=new SearchText(term);var kind=Val(cls);
-                foreach(var h in Catalog.LocalCreators(term,kind=="全部"?null:kind).Take(6)){
-                    var role=h.Kind=="书籍"?"作者":h.Kind=="影视"?"导演":"音乐人";
-                    var b=Btn(h.Name,()=>{searchText=term;searchKind=h.Kind;searchMode="创作者";CreatorPage(h);});
-                    b.Background=B(White);b.HorizontalContentAlignment=HorizontalAlignment.Stretch;
-                    var caption=string.Join(" · ",new[]{role,h.Name,h.Original}.Where(Data.Filled).Distinct());
-                    b.Content=Ends(V(T(caption,15,Ink,true),T(Catalog.AuthorInfo(h),12,Muted)),T(Catalog.PersonRank(query,h)==1?"近似姓名 · 核对 ›":"查看作品 ›",12,GreenText));
-                    peopleBox.Children.Add(Gap(b,0,0,0,5));
-                }
-            }
-            input.TextChanged+=(o,e)=>SuggestPeople();cls.SelectionChanged+=(o,e)=>SuggestPeople();
-            if(!go)SuggestPeople();
+            box.Children.Add(examples);
+            NavigatePeople(results,input);
+            NavigatePeople(examples,input);
+            p.Children.Add(sc);
 
-            p.Children.Add(Scroll(box));
-            input.Focus();
-            if (go)
-                start();
-            else
+            int generation = 0;
+            async void SuggestPeople()
             {
-                box.Children.Add(Gap(T("支持中文译名、原文名和常用简称。目录可能包含合著、联合执导和不同版本。", 14, Muted), 0, 7));
-                box.Children.Add(Gap(Wrap(Small("作者 · 莱姆",()=>DiscoveryCreator("书籍","莱姆")),Small("导演 · 王家卫",()=>DiscoveryCreator("影视","王家卫")),Small("导演 · 吕美特",()=>DiscoveryCreator("影视","吕美特"))),0,10));
+                if (page.Content!=p || discoveryJobs==null) return;
+                var t = discoveryJobs.Token;
+                int current = ++generation;
+                results.Children.Clear();
+                sc.ScrollToTop();
+                string term = input.Text.Trim(), kind = Val(cls)=="全部" ? null : Val(cls);
+                examples.Visibility = term.Length==0 ? Visibility.Visible : Visibility.Collapsed;
+                if (term.Length==0)
+                {
+                    if (examples.Children.Count==1) _=Examples();
+                    return;
+                }
+                if (!ValidSearchLength(term)) return;
+                void Prepare()
+                {
+                    searchText = term;
+                    searchKind = Val(cls);
+                    searchMode = Val(mode);
+                }
+                var identified = CreatorMatches(term,Val(mode),kind,out var id,out var medium);
+                if (identified!=null)
+                {
+                    string caption = medium==null ? "创作者" : CreditRole(medium);
+                    string text = identified.Count>0 ? caption+"编号匹配 · "+id :
+                        net ? "按回车核对"+caption+"编号，链接附带的参数会被忽略。" : "本地未收录此"+caption+"编号。可改用姓名查找。";
+                    results.Children.Add(Gap(T(text,13,Muted),0,1,0,7));
+                    foreach (var h in identified)
+                        results.Children.Add(PersonButton(h,new SearchText(h.Name),p,sc,Prepare));
+                    return;
+                }
+                if (Catalog.ReferenceInput(term))
+                {
+                    results.Children.Add(T(Catalog.ReferenceKey(term)=="" ? "暂不支持这个链接或编号。可改用作品名和创作者查找。" :
+                        Data.Filled(id) ? "按回车查作品编号。若是人物，请选择「创作者」后搜索。" :
+                        "按回车核对作品链接或编号，只显示准确匹配。",13,Muted));
+                    return;
+                }
+                var query = new SearchText(Catalog.PersonQuery(term));
+                if (query.Key.Length == 0) return;
+                var known = Catalog.KnownCreator(Catalog.PersonQuery(term),kind);
+                if (known!=null)
+                    results.Children.Add(PersonButton(known,query,p,sc,Prepare,compact:true));
+                try
+                {
+                    await Task.Delay(100,t);
+                    if (current!=generation) return;
+                    var local = await Task.Run(()=>Catalog.LocalCreators(term,kind),t);
+                    if (t.IsCancellationRequested || current!=generation) return;
+                    var people = PeopleResults(query,local,PersonalCredits(query,kind)).Take(7).ToList();
+                    var selected = results.IsKeyboardFocusWithin ? (Keyboard.FocusedElement as Button)?.Tag as CreatorHit : null;
+                    results.Children.Clear();
+                    if (people.Count>0) results.Children.Add(Gap(T("本地创作者",13,Muted),0,0,0,7));
+                    foreach (var h in people.Take(6)) results.Children.Add(PersonButton(h,query,p,sc,Prepare));
+                    RestorePersonFocus(results,selected);
+                    if (people.Count>6)
+                        results.Children.Add(Wrap(Small("查看更多创作者",()=>{mode.SelectedItem="创作者";Start();})));
+                    if (people.Count==0)
+                        results.Children.Add(T(Val(mode)=="创作者" ? (net ? "本地未命中。按回车联网查找这位创作者。" : "本地未命中。可试全名、原文或切换类别。") :
+                            (net ? "按回车联网查作品。若是人名，请点上方的「查作者」「查导演」或「查音乐人」。" :
+                            "按回车查作品。找人时也可以选择上面的署名类别。"),13,Muted));
+                }
+                catch (Exception) when (t.IsCancellationRequested || current!=generation) { }
+                catch { results.Children.Add(T("暂时无法显示本地建议，仍可以提交搜索。",13,Muted)); }
             }
+            input.PreviewKeyDown += (o,e) =>
+            {
+                if (e.Key==Key.Enter) { e.Handled=true; Start(); }
+                var choices = examples.Visibility==Visibility.Visible ? examples : results;
+                if (e.Key==Key.Down && choices.Children.OfType<Button>().FirstOrDefault() is Button first)
+                { e.Handled=true; first.Focus(); }
+            };
+            input.TextChanged += (o,e)=>SuggestPeople();
+            cls.SelectionChanged += (o,e)=>SuggestPeople();
+            mode.SelectionChanged += (o,e)=>SuggestPeople();
+            if (go) Start();
+            else { SuggestPeople(); FocusLookup(input); input.SelectAll(); }
         }
 
         void RunSearch(string q,string mode,string k)=>FindResults(q,mode,k,false);
-        async void FindResults(string q,string mode,string k,bool allCandidates)
+        async void FindResults(string q,string mode,string k,bool allCandidates,Action returnToWorks=null)
         {
-            if (Catalog.SearchKey(mode=="创作者" ? Catalog.PersonQuery(q) : q).Length==0)
+            var referenceKey = Catalog.ReferenceKey(q);
+            var identified = CreatorMatches(q,mode,k,out var id,out var medium);
+            bool reference = referenceKey!=null || identified!=null;
+            if (!reference && Catalog.SearchKey(mode=="创作者" ? Catalog.PersonQuery(q) : q).Length==0)
             { Notify("请输入作品名或创作者姓名，不能只输入标点。"); return; }
-            var person = Catalog.KnownCreator(q);
-            if(person!=null && k!=null && person.Kind!=k)person=null;
-            if (!allCandidates && mode=="创作者" && person != null && person.Id!="Q51559" && (k==null || person.Kind==k))
+            if (identified!=null) { mode = "创作者"; k = medium ?? k; }
+            else if (reference) mode = "作品";
+            var personQuery = reference ? null : Catalog.PersonQuery(q);
+            var person = identified?.Count==1 ? identified[0] : reference ? null : Catalog.KnownCreator(personQuery,k);
+            var net = online && !PublicOptions.Offline;
+            if (referenceKey=="" && identified==null) net=false;
+            bool smart = mode=="综合";
+            if (smart)
             {
-                CreatorPage(person);
+                bool byName = q.Length>personQuery.Length && q.Contains("的") && q.StartsWith(personQuery,StringComparison.Ordinal);
+                mode = person!=null || byName ? "创作者" : "作品";
+            }
+            if (!allCandidates && mode=="创作者" && person != null && (identified!=null || person.Id!="Q51559"))
+            {
+                CreatorPage(person,returnToWorks);
                 return;
             }
-            var query = new SearchText(mode=="创作者"?Catalog.PersonQuery(q):q);
-            var p = DiscoverFrame(q, mode + "检索   /   " + (k ?? "全部类别"), 0);
-            DockTop(p, Wrap(Small("‹  修改搜索", () => SearchPage())));
+            var query = reference ? null : new SearchText(mode=="创作者"?personQuery:q);
+            var label = identified!=null ? "按编号查创作者" : reference ? "链接或编号" : q;
+            var p = DiscoverFrame(label, mode + "检索   /   " + (k ?? "全部类别"), 0);
+            Action leave = returnToWorks ?? (()=>SearchPage());
+            var editSearch = Small(returnToWorks==null ? "‹  修改搜索" : "‹  返回作品列表", leave);
+            var actions = Wrap(editSearch);
+            if (mode=="创作者" && !reference) actions.Children.Add(Small("按作品名搜",()=>RunSearch(q,"作品",k)));
+            if (identified!=null && medium==null && Data.Filled(referenceKey))
+                actions.Children.Add(Small("按作品编号查",()=>RunSearch(q,"作品",k)));
+            DockTop(p,actions);
             var b = V();
-            p.Children.Add(Scroll(b));
+            var sc = Scroll(b);
+            p.Children.Add(sc);
+            NavigatePeople(b);
+            p.KeyDown += (o,e) =>
+            {
+                if (e.Key==Key.Escape || Keyboard.Modifiers==ModifierKeys.Alt && (e.Key==Key.System?e.SystemKey:e.Key)==Key.Left)
+                { e.Handled=true; leave(); }
+            };
+            editSearch.Focus();
             var t = discoveryJobs.Token;
             try
             {
                 if (mode == "作品")
                 {
+                    b.Children.Add(Gap(T("正在查找本地作品…",13,Muted),0,8));
+                    if (smart)
+                    {
+                        var credits = await Task.Run(()=>Catalog.LocalCreators(q,k),t);
+                        if (t.IsCancellationRequested) return;
+                        var name = new SearchText(personQuery);
+                        if (credits.Concat(PersonalCredits(name,k)).Any(h=>Catalog.PersonRank(name,h)>=8))
+                        {
+                            FindResults(q,"创作者",k,true);
+                            return;
+                        }
+                    }
                     var report=new SearchReport();
-                    var own = lib.Works.Where(w => k==null || w.Kind==k).Select(w => new { Item=ChineseTitles.For(w), Work=w })
-                        .Where(x=>Catalog.PickSearchRank(query,x.Item)>0)
-                        .Select(x=>x.Item).ToList();
-                    var a = (await Task.Run(()=>Catalog.LocalSearch(q,k),t)).Select(Pick.From).ToList();
+                    var own = reference ? new List<Pick>() : lib.Works.Where(w => k==null || w.Kind==k).Select(ChineseTitles.For)
+                        .Where(x=>Catalog.PickSearchRank(query,x)>0).ToList();
+                    var a = referenceKey=="" ? new List<Pick>() :
+                        (await Task.Run(()=>Catalog.LocalSearch(q,k,token:t),t)).Select(Pick.From).ToList();
                     if (t.IsCancellationRequested) return;
                     foreach (var x in own) if (!a.Any(y=>SameChartRecord(x,y,false))) a.Add(x);
-                    RowsPage("作品搜索 · " + q, (k ?? "全部类别") + " · 核对同名作品的年份、类型和创作者。", a,
+                    RowsPage("作品搜索 · " + label, (k ?? "全部类别") + " · 核对同名作品的年份、类型和创作者。", a,
                         () => SearchPage(), 0, searchTerm:q, creatorHint:person,
-                        searchRefresh: online ? (Func<CancellationToken,Action<List<MatchItem>>,Task<List<MatchItem>>>)((ct, first) => Catalog.Search(q,k,ct,first,report)) : null, searchReport:report);
+                        searchRefresh: net ? (Func<CancellationToken,Action<List<MatchItem>>,Task<List<MatchItem>>>)((ct, first) => Catalog.Search(q,k,ct,first,report)) : null, searchReport:report, searchCategory:k ?? "全部");
                     return;
                 }
 
-                var creatorReport=new SearchReport();
-                var local = Shelves.All.Where(s => k==null || s.Kind==k).SelectMany(s => s.Rows.Select(r=>r.Value))
-                    .Concat(lib.Works.Where(w=>(k==null || w.Kind==k) && WorkTypes.Of(w)!=WorkTypes.Musical).Select(w=>Pick.From(w)))
-                    .Where(x=>Data.Filled(x.By)).GroupBy(x=>new { x.Kind, Key = Catalog.PersonKey(x.By) })
-                    .Select(g=>new { Group=g, Rank=Math.Max(2*query.Rank(g.Key.Key),query.Near(g.Key.Key)) }).Where(x=>x.Rank>0)
-                    .Select(x=>new { Name=x.Group.First().By, x.Group.Key.Kind, Works=Unique(x.Group), x.Rank }).OrderByDescending(x=>x.Rank).ThenByDescending(x=>x.Works.Count).Take(8).ToList();
-                bool lumet = (k==null || k=="影视") && new[]{"吕美特","卢梅特","魯梅特","鲁迈特","Sidney Lumet"}.Any(s=>query.Matches(s));
-                void Draw(List<CreatorHit> hits, string message)
+                var creatorReport = new SearchReport();
+                if (identified!=null)
                 {
-                    hits=hits.Concat(Catalog.LocalCreators(q,k)).GroupBy(h=>h.Kind+"|"+h.Id).Select(g=>g.First()).ToList();
-                    b.Children.Clear();
-                    if (lumet && Shelves.All.Any(x=>x.Id=="lumet")) b.Children.Add(Gap(Btn("西德尼·吕美特  /  Sidney Lumet   ·   执导长片  ›", () => OpenCreatorSet(Shelves.Lumet)), 0, 0, 0, 8));
-                    foreach (var h in hits)
+                    var status = T("正在核对创作者编号…",13,Muted);
+                    b.Children.Add(Gap(status,0,5,0,10));
+                    if (identified.Count==0 && net)
                     {
-                        var button=Btn(h.Name,()=>CreatorPage(h,()=>FindResults(q,mode,k,allCandidates)));
-                        button.HorizontalContentAlignment=HorizontalAlignment.Stretch;
-                        button.Background=B(White);
-                        button.Content=Ends(V(T(h.Name,17,Ink,true),Gap(T(string.Join(" · ",new[]{h.Kind,h.Original,Catalog.AuthorInfo(h),Catalog.PersonRank(query,h)==1?"近似姓名 · 请核对":null}.Where(Data.Filled).Distinct()),12,Muted),0,3)),T("查看作品  ›",12,GreenText));
-                        b.Children.Add(Gap(button,0,0,0,6));
+                        identified = await Task.Run(()=>Catalog.CreatorReference(q,k,t,creatorReport),t);
+                        if (t.IsCancellationRequested) return;
                     }
-                    var onlineNames=new HashSet<string>(hits.Where(h=>!h.ByTitle).SelectMany(h=>h.Names().Select(n=>h.Kind+"|"+Catalog.PersonKey(n))));
-                    foreach (var g in local.Where(g=>!onlineNames.Contains(g.Kind+"|"+Catalog.PersonKey(g.Name)) && (!lumet || g.Name!="Sidney Lumet")))
+                    if (identified.Count==1 && !allCandidates)
                     {
-                        var btn=Btn(g.Name, () => RowsPage(g.Name, "仅列本地记录和选集已收录的作品。", g.Works, () => RunSearch(q,mode,k),0));
-                        btn.HorizontalContentAlignment=HorizontalAlignment.Stretch;
-                        btn.Background=B(White);
-                        btn.Content=Ends(V(T(g.Name,16,Ink,true),T(g.Kind+" · 本地收录 "+g.Works.Count+" 部",12,Muted)),T("查看作品  ›",12,GreenText));
-                        b.Children.Add(Gap(btn,0,0,0,6));
+                        CreatorPage(identified[0],returnToWorks);
+                        return;
                     }
-                    if (b.Children.Count==0 && message==null) message="没有匹配的人物。试试全名、别名、原文拼写或其他类别。";
-                    if (message!=null) b.Children.Add(Gap(T(message,13,Muted),0,6));
+                    if (identified.Count>0)
+                    {
+                        status.Text="编号匹配 · "+id+"   请选择作品类别";
+                        foreach (var h in identified)
+                            b.Children.Add(PersonButton(h,new SearchText(h.Name),p,sc));
+                        return;
+                    }
+                    status.Text = net ? "暂未确认此创作者编号，可改用创作者姓名查找。" :
+                        "本地未收录此创作者编号。可改用姓名，或开启在线目录后重试。";
+                    status.Text = id + "  ·  " + status.Text;
+                    if (Data.Filled(creatorReport.Note)) b.Children.Add(Gap(T(creatorReport.Note,12,Muted),0,0,0,9));
+                    var options = Wrap();
+                    if (medium==null && k!=null)
+                        options.Children.Add(Gap(Small("查全部类别",()=>FindResults(q,"创作者",null,true,returnToWorks)),0,0,6));
+                    options.Children.Add(ManualRecord(k,null,null));
+                    b.Children.Add(options);
+                    return;
                 }
-                Draw(new List<CreatorHit>(), online ? "正在查人物目录…" : null);
-                if (online)
+                var personal = PersonalCredits(query,k);
+                var local = new List<CreatorHit>();
+                bool lumet = (k==null || k=="影视") && new[]{"吕美特","卢梅特","魯梅特","鲁迈特","Sidney Lumet"}.Any(s=>query.Matches(s))
+                    && Shelves.All.Any(x=>x.Id=="lumet");
+                int shown = 12;
+                void Draw(List<CreatorHit> hits, string message, bool complete=false)
                 {
-                    List<CreatorHit> hits;
-                    try
+                    var selected = b.IsKeyboardFocusWithin ? (Keyboard.FocusedElement as Button)?.Tag as CreatorHit : null;
+                    b.Children.Clear();
+                    if (lumet) b.Children.Add(Gap(Btn("西德尼·吕美特  /  Sidney Lumet   ·   执导长片  ›", () => OpenCreatorSet(Shelves.Lumet)), 0, 0, 0, 8));
+                    var people = PeopleResults(query,local,personal,hits).ToList();
+
+                    var status = T(message,13,Muted);
+                    if (message!=null) b.Children.Add(Gap(status,0,5,0,9));
+                    void Resumed()
                     {
-                        var categories=k==null ? Data.Kinds : new[]{k};
-                        var shared=Catalog.PeopleLookup(q,t,creatorReport); // one identity lookup across all categories
-                        var pending=categories.Select(async category => {
-                            using(var budget=CancellationTokenSource.CreateLinkedTokenSource(t))
-                            {
-                                budget.CancelAfter(TimeSpan.FromSeconds(16));
-                                try { return await Catalog.Creators(q,category,budget.Token,shared,creatorReport); }
-                                catch { t.ThrowIfCancellationRequested(); return new List<CreatorHit>(); }
-                            }
-                        }).ToList();
-                        hits=new List<CreatorHit>();
-                        while(pending.Count>0){var done=await Task.WhenAny(pending);pending.Remove(done);hits.AddRange(await done);
-                            if(t.IsCancellationRequested)return;
-                            if(hits.Count>0 && pending.Count>0)Draw(hits,"其他类别仍在查询，可先打开已有结果。");}
+                        if (complete) return;
+                        complete = true;
+                        status.Text = message = "已保留离开前找到的候选。";
+                        actions.Children.Add(Gap(Small("继续查找",()=>FindResults(q,mode,k,allCandidates,returnToWorks)),6));
                     }
-                    catch when (!t.IsCancellationRequested) { Draw(new List<CreatorHit>(), "在线人物目录暂不可用，以上是本地结果。"); return; }
-                    if (!t.IsCancellationRequested) Draw(hits,Data.Filled(creatorReport.Note)?creatorReport.Note:hits.Count==0 && local.Count==0 && !lumet && !Catalog.LocalCreators(q,k).Any() ? "未找到匹配人物。可试全名、原文拼写或切换类别。" : null);
+                    foreach (var h in people.Take(shown)) b.Children.Add(PersonButton(h,query,p,sc,resumed:Resumed));
+                    RestorePersonFocus(b,selected);
+                    if (people.Count>shown)
+                        b.Children.Add(Wrap(Small("查看更多创作者",()=>{ shown+=12; Draw(hits,message,complete); })));
+                    if (complete && !lumet)
+                    {
+                        var manual = ManualRecord(k,null,personQuery);
+                        if (people.Count==0)
+                        {
+                            var tip = net ? "试试原文全名，或改搜一部已知作品。也可以只记作品名和署名。" :
+                                "可改搜作品名，或在「资料来源与关于」开启在线目录后重试。";
+                            var alternatives = Wrap(manual);
+                            if (k!=null)
+                                alternatives.Children.Insert(0,Gap(Small("查全部类别",()=>FindResults(q,mode,null,true,returnToWorks)),0,2,8,2));
+                            b.Children.Add(Gap(Card(V(T("没有找到匹配的创作者",15,Ink,true),Gap(T(tip,13,Muted),0,4),Gap(alternatives,0,7))),0,7));
+                        }
+                        else b.Children.Add(Gap(Wrap(T("没有合适的同名人物？",12,Muted),manual),0,6));
+                    }
+                }
+                Draw(null,"正在查找本地署名…");
+                local = await Task.Run(()=>Catalog.LocalCreators(q,k),t);
+                if (t.IsCancellationRequested) return;
+                Draw(null, net ? "正在补查在线人物目录，可以先查看本地结果。" : null, !net);
+                if (net)
+                {
+                    var hits = new List<CreatorHit>();
+                    var categories = k==null ? Data.Kinds : new[]{k};
+                    var shared = Catalog.PeopleLookup(q,t,creatorReport);
+                    int finished = 0;
+                    bool incomplete = false;
+                    async Task Lookup(string category)
+                    {
+                        using (var budget = CancellationTokenSource.CreateLinkedTokenSource(t))
+                        {
+                            budget.CancelAfter(TimeSpan.FromSeconds(16));
+                            void Replace(List<CreatorHit> batch)
+                            {
+                                hits.RemoveAll(h=>h.Kind==category);
+                                hits.AddRange(batch);
+                            }
+                            Task First(List<CreatorHit> batch) => Dispatcher.InvokeAsync(() =>
+                            {
+                                if (budget.IsCancellationRequested) return;
+                                Replace(batch);
+                                Draw(hits,"已有在线匹配，正在查询其他来源…");
+                            }).Task;
+                            try
+                            {
+                                var batch = await Task.Run(()=>Catalog.Creators(q,category,budget.Token,shared,creatorReport,First),t);
+                                if (t.IsCancellationRequested) return;
+                                Replace(batch);
+                            }
+                            catch { t.ThrowIfCancellationRequested(); incomplete=true; }
+                            if (++finished<categories.Length && hits.Count>0)
+                                Draw(hits,"其他类别仍在查询，可先打开已有结果。");
+                        }
+                    }
+                    await Task.WhenAll(categories.Select(Lookup));
+                    if (!t.IsCancellationRequested)
+                        Draw(hits,Data.Filled(creatorReport.Note)?creatorReport.Note:incomplete?"部分目录未响应，已保留找到的人物。":null,true);
                 }
             }
             catch (Exception) when (t.IsCancellationRequested) { }
             catch (Exception ex)
             {
                 b.Children.Add(T("在线目录暂不可用：" + ex.Message, 13, Muted));
-                b.Children.Add(Small("重试", () => RunSearch(q, mode, k)));
-                if (mode=="作品") b.Children.Add(Small("按创作者搜「"+q+"」",()=>RunSearch(q,"创作者",k)));
+                b.Children.Add(Small("重试", () => FindResults(q,mode,k,allCandidates,returnToWorks)));
+                if (mode=="作品" && !reference) b.Children.Add(Small("按创作者搜「"+q+"」",()=>RunSearch(q,"创作者",k)));
             }
         }
 
@@ -728,11 +1136,21 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
 
         internal void CreatorPage(CreatorHit h, Action back=null)
         {
-            var local=h.ByTitle ? new List<Pick>() : Catalog.LocalCredits(h).Concat(lib.Works.Where(w=>w.Kind==h.Kind &&
-                (Catalog.KnownCreator(w.Creator)==h || h.Names().Select(Catalog.PersonKey).Contains(Catalog.PersonKey(w.Creator))))
-                .Select(Pick.From)).ToList();
-            var desc=string.Join("   ·   ",new[]{h.Original==h.Name ? null : h.Original,Catalog.AuthorInfo(h)}.Where(Data.Filled));
-            RowsPage(h.Name,desc,Catalog.OrderCredits(h,Array.Empty<Pick>(),local),back ?? (()=>SearchPage()),0,creator:h);
+            var local = h.ByTitle ? Data.Copy(h.DirectCredits ?? new List<Pick>()) :
+                h.LocalOnly && h.Id==null ? new List<Pick>() : Catalog.LocalCredits(h);
+            if (!h.ByTitle && !h.ByReference && !h.Ambiguous && (h.LocalOnly || Catalog.KnownCreatorId(h.Id,h.Kind)!=null || Catalog.KnownCreatorId(h.MusicBrainzId,h.Kind)!=null))
+            {
+                var personal = lib.Works.Where(w=>w.Kind==h.Kind && WorkTypes.Of(w)!=WorkTypes.Musical &&
+                    Catalog.MatchesCreator(h,w.Creator)).Select(Pick.From).ToList();
+                if (personal.Count>0)
+                {
+                    local.AddRange(Data.Copy(personal));
+                    local=Catalog.OrderCredits(h,Array.Empty<Pick>(),local);
+                }
+            }
+            var desc = string.Join("   ·   ",new[]{ CreditRole(h.Kind), h.Original==h.Name ? null : h.Original,
+                h.ByReference ? "编号匹配" : null, CreditInfo(h) }.Where(Data.Filled).Distinct());
+            RowsPage(h.Name,desc,local,back ?? (()=>SearchPage()),0,creator:h);
         }
 
         Dictionary<string, Rating> Scores(Pick x)
@@ -806,36 +1224,56 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
             previewsDone.Add(key);
         }
 
-        internal void RowsPage(string title, string sub, List<Pick> all, Action back, int tab, Selection set = null, CreatorHit creator=null, string searchTerm=null, CreatorHit creatorHint=null, Func<CancellationToken,Action<List<MatchItem>>,Task<List<MatchItem>>> searchRefresh=null, SearchReport searchReport=null)
+        // In-memory only. Returning from a creator must not repeat a submitted search.
+        internal sealed class ResultPosition
         {
+            public string Filter, Draft, Kind, Music, Sort, Status, Anchor;
+            public bool Hide;
+            public int Page;
+            public double Offset;
+        }
+
+        internal void RowsPage(string title, string sub, List<Pick> all, Action back, int tab, Selection set = null, CreatorHit creator=null, string searchTerm=null, CreatorHit creatorHint=null, Func<CancellationToken,Action<List<MatchItem>>,Task<List<MatchItem>>> searchRefresh=null, SearchReport searchReport=null, string searchCategory=null, ResultPosition position=null)
+        {
+            bool canFetch = online && !PublicOptions.Offline && creator?.LocalOnly!=true;
+            bool awaiting = searchRefresh!=null || creator!=null && canFetch;
+            bool updating = false;
+            var category = searchCategory=="全部" ? null : searchCategory ?? (searchKind=="全部" ? null : searchKind);
             var originalCredits = creator==null ? null : all.ToList();
             var p = DiscoverFrame(title, sub, tab);
             var t = discoveryJobs.Token;
             var listBack = Small("‹  返回", back);
             var top = Wrap(listBack);
-            if(creator!=null && creator.Kind!="音乐"){
-                var name=Data.Filled(searchText)&&Catalog.PersonRank(new SearchText(searchText),creator)>0?searchText:creator.Name;
-                top.Children.Add(Small("其他同名候选",()=>FindResults(name,"创作者",creator.Kind,true)));
+            if (creator!=null)
+            {
+                bool typed = Data.Filled(searchText) && !Catalog.ReferenceInput(searchText) && Catalog.PersonRank(new SearchText(Catalog.PersonQuery(searchText)),creator)>0;
+                var name = typed ? searchText : creator.Name;
+                if (!creator.LocalOnly) top.Children.Add(Small("其他同名候选",()=>FindResults(name,"创作者",creator.Kind,true)));
+                if (typed)
+                    top.Children.Add(Gap(LimitedAction(Small("按作品名搜「"+name+"」",()=>RunSearch(name,"作品",creator.Kind))),6));
             }
-            if(creator!=null && Data.Filled(searchText))
-                top.Children.Add(Small("按作品名搜「"+searchText+"」",()=>RunSearch(searchText,"作品",creator.Kind)));
+            TextBox edit = null;
+            Button openPerson = null;
             if (searchTerm!=null)
             {
-                var category=searchKind=="全部" ? null : searchKind;
-                top.Children.Add(Gap(creatorHint==null ? Small("按创作者搜「"+searchTerm+"」",()=>RunSearch(searchTerm,"创作者",category)) :
-                    Small("查看创作者："+creatorHint.Name,()=>CreatorPage(creatorHint,()=>RunSearch(searchTerm,"作品",category))), 6, 0));
-                var edit = Name(Box(searchTerm),"编辑作品搜索关键词");
-                edit.Width=172;
+                bool byId = Catalog.TryCreatorReference(searchTerm,out _,out _);
+                if (byId || !Catalog.ReferenceInput(searchTerm))
+                {
+                    openPerson = LimitedAction(Small(byId ? "按创作者编号查" : creatorHint==null ? "按创作者搜「"+searchTerm+"」" : "查看创作者："+creatorHint.Name,null));
+                    top.Children.Add(Gap(openPerson, 6, 0));
+                }
+                edit = Name(Box(position?.Draft ?? (Catalog.ReferenceKey(searchTerm)=="" ? "" : searchTerm)),"编辑作品搜索关键词");
+                edit.Width = 144;
+                edit.ToolTip = "修改关键词，按回车重新查找。";
                 void Rerun()
                 {
                     var entered=edit.Text.Trim();
-                    if(entered.Length==0 || entered.Length>160) { Notify("请输入 1–160 个字。"); return; }
+                    if(!ValidSearchLength(entered)) { Notify("请输入 1–160 个字。"); return; }
                     searchText=entered;
                     RunSearch(entered,"作品",category);
                 }
                 edit.KeyDown+=(o,e)=>{ if(e.Key==Key.Enter){e.Handled=true;Rerun();} };
-                top.Children.Add(Gap(edit,4));
-                top.Children.Add(Small("搜新关键词",Rerun));
+                top.Children.Add(Gap(H(edit,Gap(Small("搜新关键词",Rerun),6)),4));
             }
             if (set != null)
             {
@@ -875,7 +1313,7 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                     top.Children.Add(save);
                 }
 
-                if (set.Id == "olweekly" && online)
+                if (set.Id == "olweekly" && canFetch)
                 {
                     Button refresh = null;
                     refresh = Small("刷新周榜", null);
@@ -916,7 +1354,7 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
             }
 
             DockTop(p, top);
-            var within = Name(Box(""), "榜内搜索");
+            var within = Name(Box(position?.Filter ?? ""), "榜内搜索");
             if (set != null)
             {
                 within.Width = 210;
@@ -934,11 +1372,12 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
             string listForm(Pick x) => artistDirectory && x.Track && x.Item?.Key?.StartsWith("/apple/")==true ?
                 "单曲发行" : WorkTypes.Normalize(x.Kind,x.Form);
             musicForm.Visibility = tab==0 && set==null && (creator?.Kind=="音乐" || all.Any(x=>x.Kind=="音乐")) ? Visibility.Visible : Visibility.Collapsed;
-            kindBox.Visibility=creator==null ? Visibility.Visible : Visibility.Collapsed;
+            kindBox.Visibility=creator==null && (searchTerm==null || category==null) ? Visibility.Visible : Visibility.Collapsed;
             var findSongs=Small("联网补查歌曲",null);
             var sites = new List<string>
             {
-                creator==null ? "原单顺序" : creator.Kind=="影视" ? "榜单收录优先" : "目录顺序"
+                searchTerm!=null ? "相关度优先" : creator==null ? "原单顺序" :
+                    creator.Kind=="影视" && all.Any(r=>r.Initial!=null) ? "榜单收录优先" : "目录顺序"
             };
             if (creator?.Kind=="影视" || all.Any(x => x.Kind == "影视"))
                 sites.Add("IMDb");
@@ -948,41 +1387,76 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                 sites.Add("Open Library");
             if (creator?.Kind=="音乐" || all.Any(x => x.Kind == "音乐"))
                 sites.Add("Pitchfork");
-            if(creator!=null && creator.Kind!="音乐")sites.InsertRange(1,new[]{"年份从早到晚","年份从晚到早"});
-            var orderBy = Combo(sites.ToArray());
+            if(creator!=null || searchTerm!=null)sites.InsertRange(1,new[]{"年份从早到晚","年份从晚到早"});
+            var orderBy = Name(Combo(sites.ToArray()),"作品排序");
             bool ByYear()=>Val(orderBy)=="年份从早到晚" || Val(orderBy)=="年份从晚到早";
-            Button fetch = null;
-            var filters=Wrap(hide, kindBox, musicForm, T("排序", 12, Muted), orderBy, fetch = Small("补查整单评分", null));
-            if(searchTerm!=null && (searchKind=="书籍" || searchKind=="全部"))
+            var fetch = Small("补查整单评分", null);
+            if (creator!=null || !canFetch) fetch.Visibility=Visibility.Collapsed;
+            if (set!=null || searchTerm!=null || creator!=null) p.Tag = within;
+            var filters = Wrap(Gap(hide,0,0,7), kindBox, musicForm, H(Gap(T("排序",12,Muted),0,0,5),orderBy),fetch);
+            if (searchTerm!=null || creator!=null)
             {
-                within.Width=130;
-                Name(within,"筛选搜索结果");
-                filters.Children.Insert(0,Gap(Ends(Gap(T("出版社 / 译者 / 年份",12,Muted),0,0,6),within),0,2,12,2));
-            }
-            if(creator!=null)
-            {
-                within.Width=146;
-                Name(within,"在作品中查找");
-                filters.Children.Insert(0,Gap(Ends(Gap(T("查找作品",12,Muted),0,0,6),within),0,2,12,2));
-                if(creator.Kind=="音乐" && online) filters.Children.Add(findSongs);
+                Name(within, creator!=null?"在作品中查找":"筛选搜索结果");
+                string hint = creator==null ? "筛选作品、署名、年份" :
+                    creator.Kind=="书籍" ? "书名、译者、年份" : creator.Kind=="音乐" ? "歌曲、专辑、年份" : "片名、年份";
+                var field = DirectoryInput(within,hint);
+                within.ToolTip = "用空格组合标题、署名、年份、专辑或出版信息。Esc 清空。";
+                field.Width = 163;
+                filters.Children.Insert(0,Gap(field,0,2,12,2));
+                if (artistDirectory && canFetch) top.Children.Add(findSongs);
             }
             DockTop(p, Gap(filters, 0, 6, 0, 3));
-            if(creator!=null) fetch.Visibility=Visibility.Collapsed;
             var summary = T("", 12, Muted);
-            summary.ToolTip = "— 表示尚未取得平台评分。评分人数按来源公开的数据展示。";
+            summary.ToolTip = "未取得平台评分的作品仍可查看、收藏或记录。Ctrl+PageUp / PageDown 翻页。";
             var prog = T("", 12, Rust);
+            prog.Visibility = Visibility.Collapsed;
             var prev = Small("上一页", null);
             var next = Small("下一页", null);
-            var sourceStatus=T("",12,Muted);
-            DockTop(p, Gap(Ends(V(summary, sourceStatus, prog), Wrap(prev, next)), 0, 2, 0, 5));
-            sourceStatus.Visibility=creator==null && searchRefresh==null ? Visibility.Collapsed : Visibility.Visible;
+            var jump = Name(new ComboBox { FontSize=12, MaxDropDownHeight=210 },"跳转到页");
+            jump.ToolTip = "选择页码";
+            var sourceStatus = T("",12,Muted);
+            sourceStatus.MaxHeight = 38;
+            sourceStatus.TextTrimming = TextTrimming.CharacterEllipsis;
+            sourceStatus.SetBinding(ToolTipProperty,new System.Windows.Data.Binding("Text"){Source=sourceStatus});
+            var pager = H(prev,Gap(jump,6),Gap(next,6));
+            DockTop(p, Gap(Ends(V(summary, sourceStatus, prog), pager),0,3,0,7));
+            sourceStatus.Visibility = canFetch && (creator!=null || searchRefresh!=null) ? Visibility.Visible : Visibility.Collapsed;
             var box = V();
             var sc = Scroll(box);
             p.Children.Add(sc);
             var cards=new System.Windows.Controls.Primitives.UniformGrid {Columns=1,HorizontalAlignment=HorizontalAlignment.Stretch};
-            if(creator!=null) sc.SizeChanged+=(o,e)=>cards.Columns=e.NewSize.Width>=700 ? 2 : 1;
+            if(creator!=null) sc.SizeChanged+=(o,e)=>cards.Columns=e.NewSize.Width>=760 ? 2 : 1;
             const int size = 8;
-            int num = 0;
+            int num = position?.Page ?? 0;
+            if (position!=null)
+            {
+                kindBox.SelectedItem=position.Kind;
+                musicForm.SelectedItem=position.Music;
+                if (orderBy.Items.Contains(position.Sort)) orderBy.SelectedItem=position.Sort;
+                hide.IsChecked=position.Hide;
+                sourceStatus.Text=position.Status;
+                if (Data.Filled(position.Status)) sourceStatus.Visibility=Visibility.Visible;
+            }
+            void Explore(string name, string medium, double offset, Pick row=null)
+            {
+                if (!ValidSearchLength(name)) { Notify("请输入 1–160 个字。"); return; }
+                var previous = new ResultPosition {
+                    Filter=within.Text, Draft=edit.Text, Kind=Val(kindBox), Music=Val(musicForm), Sort=Val(orderBy),
+                    Hide=hide.IsChecked==true, Page=num, Offset=offset, Anchor=row==null ? null : PickKey(row),
+                    Status=awaiting ? "已保留离开前找到的作品，可在关键词框按回车重新搜索。" : sourceStatus.Text
+                };
+                string query=searchText, mode=searchMode, scope=searchKind;
+                void Resume()
+                {
+                    searchText=query; searchMode=mode; searchKind=scope;
+                    RowsPage(title,sub,all,back,tab,searchTerm:searchTerm,creatorHint:creatorHint,
+                        searchCategory:category ?? "全部",position:previous);
+                }
+                searchText=name; searchMode="创作者"; searchKind=medium ?? "全部";
+                if (row==null && creatorHint!=null) CreatorPage(creatorHint,Resume);
+                else FindResults(name,"创作者",medium,false,Resume);
+            }
+            if (openPerson!=null) openPerson.Click+=(o,e)=>Explore(searchTerm,category,sc.VerticalOffset);
             bool bulk = false;
             var busy = new HashSet<string>();
             var active = new SemaphoreSlim(2, 2);
@@ -991,6 +1465,13 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
             var rowButtons = new Dictionary<Pick, Button>();
             var artwork=new Dictionary<string,Task<System.Windows.Media.ImageSource>>();
             var artSlots=new SemaphoreSlim(3);
+            // An online batch may replace a visible row with a new object for the same edition.
+            Pick CurrentRow(Pick x)
+            {
+                if (visible.ContainsKey(x)) return x;
+                var key=PickKey(x);
+                return visible.Keys.FirstOrDefault(r=>PickKey(r)==key);
+            }
             // The poster and score on one card must use the very same provider match.
             var resolving=new Dictionary<string,Task<MatchItem>>();
             Task<MatchItem> resolve(Pick x){
@@ -1007,6 +1488,7 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                     await artSlots.WaitAsync(t);
                     try
                     {
+                        if (CurrentRow(x)==null) return null;
                         MatchItem resolved=null;
                         if(x.Kind=="影视" && !Catalog.UsablePoster(x.Item?.Pic))resolved=await resolve(x);
                         var bytes = await Catalog.DirectoryArtwork(x,t,resolved);
@@ -1022,7 +1504,7 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                 var key=PickKey(x);
                 if(!directoryCovers.TryGetValue(key,out var prior))prior=Experienced(x)?.External?.Thumbnail ?? Catalog.CachedPoster(x);
                 if(Pictures.Safe(prior) is System.Windows.Media.ImageSource cached){image.Source=cached;return;}
-                if(!online || PublicOptions.Offline){hint.Text="离线";return;}
+                if(!canFetch) return;
                 if(x.Kind=="影视" && !PublicOptions.Enabled("neodb.social") && !Catalog.UsablePoster(x.Item?.Pic)){
                     hint.Text="来源已关";hint.ToolTip="可在资料来源与关于开启 NeoDB";return;
                 }
@@ -1030,6 +1512,11 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                 var k=key+"|"+x.Item?.Pic;
                 if(!artwork.TryGetValue(k,out var task)) artwork[k]=task=picture(x);
                 var src=await task;
+                if (!visible.ContainsKey(x))
+                {
+                    if (src==null && artwork.TryGetValue(k,out var old) && old==task) artwork.Remove(k);
+                    return;
+                }
                 if(t.IsCancellationRequested)return;
                 if(src==null){
                     hint.Text="暂无封面";
@@ -1041,13 +1528,16 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
             }
             Action draw = null;
             bool pendingDraw = false;
+            string anchor = position?.Anchor;
+            Button firstRow = null;
             void RestoreList(Pick pick, double offset)
             {
                 if (t.IsCancellationRequested) return;
                 page.Content = p;
+                anchor = PickKey(pick);
                 draw();
                 p.UpdateLayout();
-                if (rowButtons.TryGetValue(pick, out var row)) row.Focus();
+                if (CurrentRow(pick) is Pick current && rowButtons.TryGetValue(current,out var row)) row.Focus();
                 else if (prev.IsEnabled) prev.Focus();
                 else listBack.Focus();
                 sc.ScrollToVerticalOffset(offset);
@@ -1086,18 +1576,19 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                     return string.Join("   ·   ", rs.Concat(wanted.Where(site => !Scores(x).ContainsKey(site)).Select(site => site + " —")));
                 }
 
-                return online && !previewsDone.Contains(PickKey(x)) ? "等待核对平台评分…" : "暂无可核验评分";
+                return canFetch && !previewsDone.Contains(PickKey(x)) ? "等待核对平台评分…" : "暂无可核验评分";
             };
             async Task load(Pick x)
             {
                 var key = PickKey(x);
-                if (!online || Catalog.ProjectStatus(x)!=null || previewsDone.Contains(key) || !busy.Add(key))
+                if (!canFetch || Catalog.ProjectStatus(x)!=null || previewsDone.Contains(key) || !busy.Add(key))
                     return;
                 try
                 {
                     await active.WaitAsync(t);
                     try
                     {
+                        if (!bulk && CurrentRow(x)==null) return;
                         await Quick(x, t, resolve);
                         failedPreviews.Remove(key);
                         await Task.Delay(280, t);
@@ -1111,13 +1602,15 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                 finally
                 {
                     busy.Remove(key);
-                    if (!t.IsCancellationRequested && visible.ContainsKey(x))
+                    if (!t.IsCancellationRequested && CurrentRow(x) is Pick current)
                     {
-                        visible[x].Text = rateLine(x);
-                        visible[x].ToolTip=string.Join("\n",Scores(x).Values.Select(RateText));
-                        var known = ChineseTitles.Known(x);
+                        visible[current].Text = rateLine(x);
+                        visible[current].Visibility = Data.Filled(visible[current].Text)?Visibility.Visible:Visibility.Collapsed;
+                        visible[current].Foreground = B(Scores(x).Count>0?Rust:Muted);
+                        visible[current].ToolTip=string.Join("\n",Scores(x).Values.Select(RateText));
+                        var known = ChineseTitles.Known(current);
                         if (known != null)
-                            titles[x].Text = known;
+                            titles[current].Text = known;
                     }
 
                     if (!t.IsCancellationRequested && !bulk && !ByYear() && orderBy.SelectedIndex > 0 && !pendingDraw && previewsDone.Contains(key))
@@ -1137,10 +1630,11 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
             Func<List<Pick>> filtered = () =>
             {
                 var term = new SearchText(within.Text);
-                return original.Where(x => (tab != 2 || Wished(x)) && (hide.IsChecked != true || Experienced(x) == null)
+                return original.Where(x => (tab != 2 || Wished(x)) && (hide.IsChecked!=true || Experienced(x)==null)
                     && (Val(kindBox) == "全部类别" || x.Kind == Val(kindBox))
                     && (musicForm.SelectedIndex<=0 || listForm(x)==Val(musicForm))
-                    && (term.Key.Length==0 || term.Matches(x.By,x.Item?.CollectionName,x.Year,x.Item?.Publisher,x.Item?.Translator)
+                    && (term.Key.Length==0 || term.Matches(new[]{x.Title,x.Local,x.By,x.Year,x.Item?.Original,x.Item?.ChineseName,
+                        x.Item?.CollectionName,x.Item?.Publisher,x.Item?.Translator,x.Item?.Isbn}.Concat(Catalog.WorkAliases(x)).ToArray())
                         || Catalog.PickSearchRank(term,x)>0)).ToList();
             };
             draw = () =>
@@ -1149,48 +1643,118 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                     return;
                 box.Children.Clear();
                 cards.Children.Clear();
+                firstRow=null;
                 rowButtons.Clear();
                 visible.Clear();
                 titles.Clear();
                 var f = filtered();
-                findSongs.Visibility=Data.Filled(within.Text) ? Visibility.Visible : Visibility.Collapsed;
+                findSongs.Visibility=Data.Filled(within.Text) && !Catalog.ReferenceInput(within.Text) ? Visibility.Visible : Visibility.Collapsed;
                 string site = Val(orderBy);
                 if(ByYear())f=f.OrderBy(x=>int.TryParse(x.Year,out var y)?(site=="年份从早到晚"?y:-y):int.MaxValue).ToList();
                 else if (orderBy.SelectedIndex > 0)
                     f = f.OrderByDescending(x => Scores(x).ContainsKey(site) ? (decimal? )Scores(x)[site].Value : null).ThenByDescending(x => Scores(x).ContainsKey(site) ? Scores(x)[site].Votes : null).ToList();
+                if (anchor!=null)
+                {
+                    int index=f.FindIndex(x=>PickKey(x)==anchor);
+                    if (index>=0) num=index/size;
+                    anchor=null;
+                }
                 int pages = Math.Max(1, (f.Count + size - 1) / size);
                 num = Math.Max(0, Math.Min(num, pages - 1));
                 summary.Text = f.Count + (creator?.Kind=="书籍"?" 条书目   ·   第 ":" 项作品   ·   第 ") + (num + 1) + " / " + pages + " 页" + (!ByYear() && orderBy.SelectedIndex > 0 ? "   ·   已取得 " + f.Count(x => Scores(x).ContainsKey(site)) + " 个" + site + "评分，缺分排后" : "");
+                pager.Visibility=pages>1 || tab!=0 ? Visibility.Visible : Visibility.Collapsed;
+                summary.Visibility=f.Count>0 || tab!=0 ? Visibility.Visible : Visibility.Collapsed;
                 prev.IsEnabled = num > 0;
                 next.IsEnabled = num + 1 < pages;
-                fetch.IsEnabled = online && f.Count > 0 && !bulk;
-                if (f.Count == 0 && (creator==null || all.Count>0))
-                    box.Children.Add(Card(T(tab == 2 ? "待体验清单还是空的。在作品或选集旁点「想读／想看／想听」即可加入。" : "没有符合条件的作品。可以放宽筛选，或换几份单子比较。", 14, Muted)));
+                jump.Visibility = pages > 2 ? Visibility.Visible : Visibility.Collapsed;
+                if (pages>2)
+                {
+                    if (jump.Items.Count!=pages) jump.ItemsSource=Enumerable.Range(1,pages).Select(i=>"第 "+i+" 页").ToArray();
+                    jump.SelectedIndex=num;
+                }
+                fetch.IsEnabled = canFetch && f.Count > 0 && !bulk;
+                if (f.Count==0)
+                {
+                    if (original.Count>0 && (tab!=2 || original.Any(Wished)))
+                    {
+                        var reset = Small("重置筛选", () => {
+                            updating = true;
+                            within.Clear();
+                            hide.IsChecked = false;
+                            kindBox.SelectedIndex = musicForm.SelectedIndex = 0;
+                            updating = false;
+                            FirstPage();
+                            within.Focus();
+                        });
+                        var choices = Wrap(reset);
+                        if (creator!=null && Data.Filled(within.Text) && within.Text.Trim().Length<=160)
+                        {
+                            if (!creator.LocalOnly)
+                                choices.Children.Add(Gap(Small(canFetch?"联网搜作品名":"按作品名搜",
+                                    ()=>RunSearch(within.Text.Trim(),"作品",creator.Kind)),0,2,7,2));
+                            choices.Children.Add(ManualRecord(creator.Kind,within.Text.Trim(),creator.Name));
+                        }
+                        box.Children.Add(Card(V(T("没有符合当前筛选条件的作品。",14,Muted),Gap(choices,0,7))));
+                    }
+                    else if (tab==2)
+                        box.Children.Add(Card(T("待体验清单还是空的。在作品或选集旁点「想读／想看／想听」即可加入。",14,Muted)));
+                    else if (creator!=null || searchTerm!=null)
+                    {
+                        var message = creator!=null ? "目录里暂时没有这位"+CreditRole(creator.Kind)+"的作品。" : "暂未找到可确认的作品。";
+                        var tip = awaiting ? "正在补查在线目录，也可以先手动记录。" :
+                            canFetch ? "试试原文标题或更少的关键词。没有平台评分也能记录。" :
+                            creator?.LocalOnly==true ? "这里只显示本地署名。可返回用全名或原文查询其他候选。" :
+                            "当前只查本地。可在「资料来源与关于」开启在线目录后再搜。";
+                        if (Catalog.ReferenceKey(searchTerm) is string key)
+                        {
+                            message = key.Length==0 ? "暂不支持这个链接或编号。" : awaiting ? "正在核对作品编号…" : "未找到与编号一致的作品。";
+                            tip = "仅核对可用来源的准确编号。未收录时，请改用题名和创作者检索。";
+                        }
+                        var add = ManualRecord(creator?.Kind ?? category,searchTerm,creator?.Name);
+                        box.Children.Add(Card(V(T(message,15,Ink,true),Gap(T(tip,13,Muted),0,5),Gap(Wrap(add),0,9))));
+                    }
+                    else box.Children.Add(Card(T("没有符合条件的作品。请放宽筛选或换一份选集。",14,Muted)));
+                }
                 var shown = f.Skip(num * size).Take(size).ToList();
                 if(creator!=null && shown.Count>0) box.Children.Add(cards);
                 foreach (var x in shown)
                 {
                     var w = Experienced(x);
+                    var alias = creator!=null && Data.Filled(within.Text) ?
+                        Catalog.WorkAliases(x).FirstOrDefault(n=>Catalog.SearchKey(n)==Catalog.SearchKey(within.Text)) : null;
                     var label = set == null || set.Id == "lumet" ? x.Kind : Shelves.Position(set.Rows.First(r => r.Value == x).Key);
                     var meta = string.Join("   ·   ", new[] { set!=null && set.Id!="lumet" ? label : null, x.ImportedScore, listForm(x) ?? x.Kind,
-                        x.Year, creator==null ? x.By : null, x.Item?.Publisher,
+                        x.Year, creator==null ? x.By : null,
+                        alias!=null && alias!=x.Title && alias!=x.Display ? "匹配别名「"+alias+"」" : null, x.Item?.Publisher,
                         x.Item?.TranslatorCredit,
                         Catalog.DoubanBook(x.Item) ? "豆瓣读书" : null,
                         x.Kind=="书籍" && Data.Filled(x.Item?.Isbn) ? "ISBN "+x.Item.Isbn : null, x.Track ? x.Item?.CollectionName : null,
                         x.Kind!="音乐" && x.Display!=x.Title ? x.Title : null }.Where(Data.Filled).Distinct());
-                    var rt = T(rateLine(x), 12, Rust, true);
+                    var rt = T(rateLine(x), 12, Scores(x).Count>0?Rust:Muted, true);
                     rt.ToolTip=string.Join("\n",Scores(x).Values.Select(RateText));
                     visible[x] = rt;
                     var info = Btn(x.Display, () =>
                     {
                         var offset = sc.VerticalOffset;
-                        Preview(x, () => RestoreList(x, offset), set);
+                        Action explore = null;
+                        if (searchTerm!=null && Data.Filled(x.By))
+                            explore = () => Explore(x.By.Split('、')[0].Trim(),x.Kind,offset,x);
+                        Preview(x, () => RestoreList(x, offset), set, creator?.LocalOnly==true, explore);
                     });
                     rowButtons[x] = info;
+                    if (firstRow==null) firstRow=info;
                     info.HorizontalContentAlignment = HorizontalAlignment.Stretch;
                     info.Background = B(White);
-                    titles[x] = ChineseTitles.Label(x, online, 16, Ink);
-                    info.Content = V(titles[x], T(meta, 12, Muted), Gap(rt, 0, 5));
+                    info.Padding = new Thickness(8,7,10,7);
+                    titles[x] = ChineseTitles.Label(x, canFetch, 16, Ink);
+                    titles[x].MaxHeight=47;
+                    titles[x].TextTrimming=TextTrimming.CharacterEllipsis;
+                    var detailsLine=T(meta,12,Muted);
+                    detailsLine.ToolTip=meta;
+                    detailsLine.MaxHeight=38;
+                    detailsLine.TextTrimming=TextTrimming.CharacterEllipsis;
+                    if(!Data.Filled(rt.Text))rt.Visibility=Visibility.Collapsed;
+                    info.Content = V(titles[x], Gap(detailsLine,0,3), Gap(rt,0,5));
                     if (w != null && Data.Filled(WorkTimes(w)))
                     {
                         var time = T(WorkTimes(w), 11, Muted);
@@ -1250,6 +1814,9 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                     container.Children.Add(Gap(Card(Ends(info, right), White, creator==null ? 9 : 6), 0, 0, 6, 6));
                 }
 
+                if (shown.Count>0 && num+1==pages && !awaiting && (creator!=null || searchTerm!=null))
+                    box.Children.Add(Gap(Wrap(T("没找到要记录的作品或版本？",12,Muted),
+                        ManualRecord(creator?.Kind ?? category,searchTerm,creator?.Name)),0,5));
                 if (!bulk)
                     foreach (var x in shown)
                         if (!previewsDone.Contains(PickKey(x)))
@@ -1257,14 +1824,28 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                             var ignored = load(x);
                         }
             };
-            within.TextChanged += (o, e) => { num = 0; sc.ScrollToTop(); draw(); };
+            within.TextChanged += (o,e) => FirstPage();
+            within.PreviewKeyDown += (o,e) =>
+            {
+                if (firstRow!=null && (e.Key==Key.Down || e.Key==Key.Enter))
+                { e.Handled=true; firstRow.Focus(); }
+            };
+            p.KeyDown += (o,e) =>
+            {
+                if (e.Key==Key.Escape)
+                {
+                    e.Handled=true;
+                    if (within.Text.Length>0) { within.Clear(); within.Focus(); }
+                    else back();
+                }
+            };
             Button retryDirector=null;
             var moreBooks=Small("继续加载书目",null);
             int bookOffset=0;
             Catalog.BookBatch firstPage=null;
-            if(online && creator?.Kind=="书籍" && PublicOptions.Enabled("openlibrary.org") && creator.OpenLibraryIds?.Length>0){
+            if(canFetch && creator?.Kind=="书籍" && PublicOptions.Enabled("openlibrary.org") && creator.OpenLibraryIds?.Length>0){
                 moreBooks.Visibility=Visibility.Collapsed;
-                filters.Children.Add(moreBooks);
+                top.Children.Add(Gap(moreBooks,6));
             }
             void ShowMore(Catalog.BookBatch page){
                 bool retry=page.Backup || page.Rows.Count==0;
@@ -1290,7 +1871,7 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
             };
 
             var extraSongs=new List<Pick>();
-            if(creator?.Kind=="影视" && online){
+            if(creator?.Kind=="影视" && canFetch){
                 var retry=Small("刷新导演目录",null);
                 retry.Click+=async (o,e)=>{
                     foreach(var x in visible.Keys){
@@ -1299,14 +1880,15 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                         artwork.Remove(artKey);resolving.Remove(key);
                         if(matched.TryGetValue(key,out var prior) && !Catalog.UsablePoster(prior.Pic))matched.Remove(key);
                     }
-                    sourceStatus.Text="正在按导演署名核对…";draw();await refreshDirectory();
+                    sourceStatus.Text="正在按导演署名核对…";await refreshDirectory();
                 };
-                filters.Children.Add(retry);
+                top.Children.Add(Gap(retry,6));
                 retryDirector=retry;
             }
             findSongs.Click+=async (o,e)=>
             {
                 var q=within.Text.Trim();
+                if (Catalog.ReferenceInput(q)) return;
                 findSongs.IsEnabled=false;
                 findSongs.Content="正在补查…";
                 try
@@ -1322,39 +1904,45 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                 catch { if(!t.IsCancellationRequested) sourceStatus.Text="歌曲目录暂不可用，可重试。"; }
                 finally { findSongs.IsEnabled=true; findSongs.Content="联网补查歌曲"; }
             };
-            musicForm.SelectionChanged += (o,e) => { num=0; draw(); };
-            prev.Click += (o, e) =>
+            void GoTo(int index)
             {
-                num--;
+                num = index;
                 sc.ScrollToTop();
                 draw();
-            };
-            next.Click += (o, e) =>
+            }
+            void FirstPage()
             {
-                num++;
-                sc.ScrollToTop();
-                draw();
-            };
-            hide.Click += (o, e) =>
+                if (!updating) GoTo(0);
+            }
+            musicForm.SelectionChanged += (o,e) => FirstPage();
+            prev.Click += (o,e) => GoTo(num-1);
+            next.Click += (o,e) => GoTo(num+1);
+            jump.SelectionChanged += (o,e) =>
             {
-                num = 0;
-                draw();
+                if (jump.SelectedIndex>=0 && jump.SelectedIndex!=num) GoTo(jump.SelectedIndex);
             };
-            kindBox.SelectionChanged += (o, e) =>
+            hide.Click += (o,e) => FirstPage();
+            kindBox.SelectionChanged += (o,e) => FirstPage();
+            orderBy.SelectionChanged += (o,e) => FirstPage();
+            p.PreviewKeyDown += (o,e) =>
             {
-                num = 0;
-                draw();
-            };
-            orderBy.SelectionChanged += (o, e) =>
-            {
-                num = 0;
-                draw();
+                if (e.Key==Key.Up && e.Source==firstRow && p.Tag==within)
+                { e.Handled=true; within.Focus(); return; }
+                if (Keyboard.Modifiers==ModifierKeys.Control && (e.Key==Key.PageUp || e.Key==Key.PageDown))
+                {
+                    e.Handled=true;
+                    if (e.Key==Key.PageUp && prev.IsEnabled) GoTo(num-1);
+                    else if (e.Key==Key.PageDown && next.IsEnabled) GoTo(num+1);
+                }
+                if (Keyboard.Modifiers==ModifierKeys.Alt && (e.Key==Key.System?e.SystemKey:e.Key)==Key.Left)
+                { e.Handled=true; back(); }
             };
             fetch.Click += async (o, e) =>
             {
                 if (bulk)
                     return;
                 bulk = true;
+                prog.Visibility=Visibility.Visible;
                 fetch.IsEnabled = false;
                 var items = filtered();
                 int done = 0;
@@ -1378,6 +1966,12 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                 draw();
             };
             draw();
+            if (creator!=null || searchTerm!=null) FocusLookup(within);
+            if (position!=null)
+            {
+                p.UpdateLayout();
+                sc.ScrollToVerticalOffset(position.Offset);
+            }
             if (searchRefresh != null) _=UpdateSearchResults();
             async Task UpdateSearchResults()
             {
@@ -1388,6 +1982,8 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                 {
                     if(t.IsCancellationRequested || complete) return;
                     complete=final;
+                    awaiting=!final;
+
                     var merged=found.Select(Pick.From).ToList();
                     foreach (var item in local)
                         if (!merged.Any(other=>Catalog.SameResult(other.Item,item.Item) || PickKey(item)==PickKey(other))) merged.Add(item);
@@ -1405,27 +2001,32 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                 catch
                 {
                     complete=true;
+                    awaiting=false;
+                    draw();
                     sourceStatus.Text=all.Count==0 ? "在线目录暂不可用，本地也没有匹配。请稍后重试。" : "部分在线目录不可用，已保留找到的作品。";
                 }
             }
             if(creator!=null)
             {
-                sourceStatus.Text=online ? (all.Count>0 ? "已显示本地目录，正在更新…" : "正在读取作品目录…") :
+                sourceStatus.Text=canFetch ? (all.Count>0 ? "已显示本地目录，正在更新…" : "正在读取作品目录…") :
                     all.Count>0 ? "本地收录" : "本地暂无收录";
-                if(online) _=refreshDirectory();
+                if(canFetch) _=refreshDirectory();
             }
             async Task refreshDirectory()
             {
                 if(retryDirector!=null)retryDirector.IsEnabled=false;
+                bool retry = !awaiting;
+                awaiting=true;
+                if (retry) draw();
                 try
                 {
                     var fresh=await Catalog.Credits(creator,t,page=>Dispatcher.InvokeAsync(()=>{
                         if(t.IsCancellationRequested)return;
-                        firstPage=page;
+                        if (creator.Kind=="书籍" && (page.Next>0 || page.Backup)) firstPage=page;
                         if(page.Rows.Count>0){
-                            var now=Catalog.OrderCredits(creator,page.Rows,originalCredits);
+                            var now=Catalog.OrderCredits(creator,page.Rows,all);
                             all.Clear();all.AddRange(now);draw();
-                            sourceStatus.Text="已载入 "+page.Rows.Count+" 条书目，正在核对其他来源…";
+                            sourceStatus.Text="已载入 "+page.Rows.Count+(creator.Kind=="书籍"?" 条书目":" 部作品")+"，正在核对其他来源…";
                         }
                     }).Task);
                     if(t.IsCancellationRequested) return;
@@ -1434,7 +2035,13 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                         bookOffset=firstPage.Next;
                         ShowMore(firstPage);
                     }
-                    if(fresh.Count==0) { sourceStatus.Text="在线目录未返回作品"+(all.Count>0 ? "，已保留本地收录。" : "。"); return; }
+                    if (fresh.Count==0)
+                    {
+                        sourceStatus.Text = (Data.Filled(creator.DirectoryStatus)?creator.DirectoryStatus:"在线目录未返回作品。") +
+                            (all.Count>0 ? " 已保留已有结果。" : "");
+                        return;
+                    }
+                    awaiting=false;
                     var merged=Catalog.OrderCredits(creator,fresh.Concat(extraSongs),creator.Kind=="影视"?all:originalCredits);
                     all.Clear();
                     all.AddRange(merged);
@@ -1442,10 +2049,25 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                     draw();
                     if(creator.Kind=="影视") BatchImdb();
                 }
-                catch { if(!t.IsCancellationRequested && creator.Kind=="书籍")ShowMore(new Catalog.BookBatch()); if(!t.IsCancellationRequested) sourceStatus.Text=all.Count>0 ? "在线目录暂不可用，显示本地收录。" : "未能读取目录，请返回重试。"; }
-                finally{if(retryDirector!=null)retryDirector.IsEnabled=true;}
+                catch
+                {
+                    if (t.IsCancellationRequested) return;
+                    if (creator.Kind=="书籍")
+                    {
+                        bookOffset = firstPage?.Next ?? 0;
+                        ShowMore(firstPage ?? new Catalog.BookBatch());
+                    }
+                    sourceStatus.Text=all.Count>0 ? "部分目录未响应，已保留找到的作品。" : "未能读取目录，请返回重试。";
+                }
+                finally
+                {
+                    bool redraw = awaiting;
+                    awaiting=false;
+                    if(retryDirector!=null) retryDirector.IsEnabled=true;
+                    if (!t.IsCancellationRequested && redraw) draw();
+                }
             }
-            if (online && all.Any(x => Data.Filled(x.Imdb) && !Scores(x).ContainsKey("IMDb")))
+            if (canFetch && all.Any(x => Data.Filled(x.Imdb) && !Scores(x).ContainsKey("IMDb")))
                 BatchImdb();
             async void BatchImdb()
             {
@@ -1467,13 +2089,17 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                 catch
                 {
                     if (!t.IsCancellationRequested)
+                    {
+                        prog.Visibility=Visibility.Visible;
                         prog.Text = "本地 IMDb 评分表读取失败，已保留其他来源。";
+                    }
                 }
             }
         }
 
-        void Preview(Pick x, Action restoreList, Selection set = null)
+        void Preview(Pick x, Action restoreList, Selection set = null, bool localOnly = false, Action explore = null)
         {
+            bool canFetch = online && !PublicOptions.Offline && !localOnly;
             var root = BasePage();
             void back()
             {
@@ -1494,7 +2120,7 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
             DockPanel.SetDock(footer, Dock.Bottom);
             root.Children.Add(footer);
             root.Children.Add(Scroll(body));
-            var heading = ChineseTitles.Label(x, online, 23, Ink);
+            var heading = ChineseTitles.Label(x, canFetch, 23, Ink);
             var head=V(T(WorkTypes.Normalize(x.Kind,x.Form) ?? x.Kind,12,Accent(x.Kind),true),Gap(heading,0,3),
                 T(string.Join("  ·  ", new[] { x.Year, x.By, x.Item?.CollectionName }.Where(Data.Filled).Distinct()),13,Muted));
             if(x.Display!=x.Title) head.Children.Add(T(x.Title,13,Muted));
@@ -1536,7 +2162,7 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                 if(image!=null){coverImage.Source=image;coverImage.Visibility=Visibility.Visible;}
             }
             Snapshot remembered=null;
-            var lens = new Lens(this, online, snap => { RememberPreview(x, snap, recorded); remembered=snap; ShowSelectedCover(snap); });
+            var lens = new Lens(this, canFetch, snap => { RememberPreview(x, snap, recorded); remembered=snap; ShowSelectedCover(snap); });
             if(x.Kind=="书籍")lens.MatchChanged+=m=>{
                 if(m==null || m.Douban==x.Item?.Douban)return;
                 coverImage.Visibility=Visibility.Collapsed;
@@ -1597,14 +2223,11 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                     RecordDiscovered(x, lens.Current, restoreList, set, () => lens.Current);
                 }, true));
             if (Data.Filled(x.By))
-                footer.Children.Add(Gap(Small("探索创作者", () =>
-                {
-                    DiscoveryCreator(x.Kind, x.By.Split('、')[0]);
-                }), 6));
+                footer.Children.Add(Gap(Small("探索创作者", explore ?? (()=>DiscoveryCreator(x.Kind,x.By.Split('、')[0]))),6));
             async Task load()
             {
                 if(project!=null) { status.Text="BFI 将本作收录于希区柯克未完成项目。"; return; }
-                if(online) _=loadCover();
+                if(canFetch) _=loadCover();
                 try
                 {
                     var stored = Experienced(x)?.External;
@@ -1619,7 +2242,7 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                     }
                     matched.TryGetValue(PickKey(x), out var m);
                     if(m==null && x.Kind=="书籍" && x.Item==null) m=Catalog.ChartItem(x) ?? Catalog.LocalItem(x);
-                    if (m == null && online)
+                    if (m == null && canFetch)
                     {
                         try { m = await Catalog.ResolvePick(x, token); }
                         catch when (!token.IsCancellationRequested && (x.Item!=null || Catalog.ChartItem(x)!=null)) { }

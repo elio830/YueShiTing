@@ -27,7 +27,7 @@ namespace Journal {
     internal static int DirectoryWeight(CreatorHit h) {
         if(h.Kind!="书籍")return 0;
         if(h.BookCount>1)return 4;
-        if(h.Id.StartsWith("Q"))return 3;
+        if(h.Id?.StartsWith("Q")==true)return 3;
         if(h.OpenLibraryIds?.Length>0 && h.BookCount==0)return 2;
         return h.ByTitle?0:1;
     }
@@ -49,9 +49,11 @@ namespace Journal {
         var page=new BookBatch();var rows=Rows(json,"docs").ToArray();
         if(offset>0 && S(json,"start")!=offset.ToString())return page;
         page.Total=Count(S(json,"numFound"))??Count(S(json,"num_found"))??0;
+        var authors=new HashSet<string>(ids.Select(AuthorKey).Where(AuthorId));
+        var seen=new HashSet<string>();
         foreach(var row in rows){
-            if(!Arr(row,"author_key").OfType<string>().Any(ids.Contains))continue;
-            var m=OpenLibraryWork(row);if(m==null)continue;
+            if(!Arr(row,"author_key").OfType<string>().Select(AuthorKey).Any(authors.Contains))continue;
+            var m=OpenLibraryWork(row);if(m==null || !seen.Add(m.Ol))continue;
             var p=Pick.From(m);var n=Num(S(row,"ratings_average"));
             if(n>0 && n<=5)p.Initial=new Rating{Site="Open Library",Url=m.Page,Date=Data.Today,Value=decimal.Round(n.Value,2),Scale=5,Votes=Count(S(row,"ratings_count"))};
             page.Rows.Add(p);
@@ -73,12 +75,12 @@ namespace Journal {
     }
     internal static async Task<BookBatch> AuthorBatch(CreatorHit h,int offset,CancellationToken token){
         var ids=ShelfIds(h);var empty=new BookBatch();
-        if(ids.Length==0||!PublicOptions.Enabled("openlibrary.org"))return empty;
+        if(h.LocalOnly || ids.Length==0 || !PublicOptions.Enabled("openlibrary.org"))return empty;
         try{
-            var url="https://openlibrary.org/search.json?q="+E(string.Join(" OR ",ids.Select(id=>"author_key:"+id)))+"&fields="+BookFields+"&limit=100";
+            var url="https://openlibrary.org/search.json?q="+E(string.Join(" OR ",ids.Select(id=>"author_key:"+id)))+"&fields="+BookFields+",ratings_average,ratings_count&limit=100";
             if(offset>0)url+="&offset="+offset;
             var batch=ParseBookBatch(await DirectoryJson(url,token,14).ConfigureAwait(false),ids,offset);
-            if(batch.Rows.Count!=0||offset>0)return batch;
+            if(batch.Rows.Count!=0 || batch.Next>0 || offset>0)return batch;
         }catch(AccessRestrictedException){return empty;}catch{token.ThrowIfCancellationRequested();if(offset>0)return empty;}
         try{
             var j=await DirectoryJson("https://openlibrary.org/authors/"+ids[0]+"/works.json?limit=50",token,10).ConfigureAwait(false);
