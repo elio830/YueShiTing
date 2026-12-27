@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 namespace Journal {
     static class Checks {
         static void Require(bool ok, string label) {
@@ -16,6 +17,61 @@ namespace Journal {
             for (int i=0; i<VisualTreeHelper.GetChildrenCount(root); ++i)
                 foreach (var child in Elements<T>(VisualTreeHelper.GetChild(root,i))) yield return child;
         }
+        static void CheckNineModel()
+        {
+            Work Entry(string kind, string form, string title) => new Work { Kind=kind, Form=form, Title=title, Creator="示例创作者" };
+            var films=Enumerable.Range(1,10).Select(i=>Entry("影视","电影","试片"+i)).ToArray();
+            var duplicate=Entry("影视","电影",films[0].Title);
+            var doc=Entry("影视","纪录片","山野");
+            doc.Id="a0123456789abcdef0123456789abcde";
+            var anime=Entry("影视","动画电影","云朵");
+            var old=Entry("影视","影视","旧记录");
+            var album=Entry("音乐","音乐专辑","潮声");
+            var song=Entry("音乐","单曲","潮声");
+            var lib=new Library();
+            lib.Works.AddRange(new[]{films[0],duplicate,doc,anime,old,album,song});
+            var ids=new[]{doc.Id.ToUpperInvariant(),"missing",anime.Id,duplicate.Id,old.Id,films[0].Id,song.Id};
+            lib.NineBoards["电影"]=ids.ToList();
+            Require(NineWorks.Selected(lib,"电影").SequenceEqual(new[]{doc,duplicate,old}) && lib.NineBoards["电影"].SequenceEqual(ids),
+                "旧九宫格保留入选顺序和首个版本，跳过失效ID及已改分类的作品，读取不回写");
+            Require(!NineWorks.Selected(lib,"书籍").Any() && NineWorks.Fits(Entry("书籍","小说","远方"),"书籍") &&
+                NineWorks.Fits(anime,"动漫") && !NineWorks.Fits(anime,"电影") && NineWorks.Fits(doc,"电影"), "空主题与书影音分类");
+            Require(NineWorks.Unclassified(old,"电影") && !NineWorks.Fits(old,"电影") && !NineWorks.Unclassified(old,"专辑") &&
+                NineWorks.Fits(album,"专辑") && NineWorks.Fits(song,"单曲") && !NineWorks.Same(album,song), "未分类只限同类，同名单曲和专辑分开");
+            var full=films.Take(9).ToList();
+            var draft=films.Take(3).ToList();
+            Require(NineWorks.ValidBoard("电影",full.Select(w=>w.Id).ToList()) &&
+                !NineWorks.ValidBoard("电影",films.Select(w=>w.Id).ToList()) &&
+                !NineWorks.ValidBoard("电影",new List<string>{doc.Id,doc.Id.ToUpperInvariant()}), "保存时限制九项并按ID去重");
+            Require(NineWorks.Arrange(draft,films[3]).SequenceEqual(films.Take(4)) &&
+                NineWorks.Arrange(full,films[9],4).SequenceEqual(films.Take(9).Select((w,i)=>i==4?films[9]:w)),
+                "追加及满九原位替换，其他位置不变");
+            Require(NineWorks.Arrange(full,films[9])==null && NineWorks.Arrange(draft,duplicate)==null &&
+                NineWorks.Arrange(draft,films[0],0)==null && NineWorks.Arrange(draft,duplicate,2)==null, "满九拒绝追加，禁止重复加入或重复替换");
+            Require(NineWorks.Arrange(draft,null)==null && NineWorks.Arrange(draft,null,1)==null &&
+                NineWorks.Arrange(draft,films[4],-2)==null && NineWorks.Arrange(draft,films[4],3)==null, "拒绝空作品及越界替换");
+            Require(NineWorks.Move(draft,0,2).SequenceEqual(new[]{films[1],films[2],films[0]}) &&
+                NineWorks.Move(draft,2,0).SequenceEqual(new[]{films[2],films[0],films[1]}), "首尾双向移动按插入顺序排列");
+            Require(NineWorks.Move(draft,1,1)==null && NineWorks.Move(draft,-1,0)==null && NineWorks.Move(draft,0,-1)==null &&
+                NineWorks.Move(draft,3,0)==null && NineWorks.Move(draft,0,3)==null, "同位及越界移动无效");
+            Require(full.SequenceEqual(films.Take(9)) && draft.SequenceEqual(films.Take(3)), "编辑不改变原列表");
+
+            byte[] Png(int width)
+            {
+                using (var stream=new System.IO.MemoryStream())
+                {
+                    NineWorks.WritePng(stream,BitmapSource.Create(width,1,96,96,PixelFormats.Bgra32,null,new byte[width*4],width*4));
+                    return stream.ToArray();
+                }
+            }
+            doc.External=new Snapshot { Thumbnail=Png(2) };
+            lib.NineCovers[doc.Id]=Png(3);
+            Require((NineWorks.Cover(lib,doc) as BitmapSource)?.PixelWidth==3, "九宫格专用封面优先");
+            lib.NineCovers[doc.Id]=new byte[]{0};
+            Require((NineWorks.Cover(lib,doc) as BitmapSource)?.PixelWidth==2 && NineWorks.Cover(lib,old)==null,
+                "无效封面回退缩略图，无图时保留空位");
+        }
+
         static void CheckSearchAndCredits()
         {
             var releases=Catalog.LocalCredits(Catalog.LocalCreatorReference("Q26876","音乐").Single());
@@ -218,12 +274,39 @@ namespace Journal {
             Layout(765);
             Require(Elements<TextBlock>(root).Any(t=>t.Text=="我的手记"), "record click opens journal");
             CheckStars("details");
+            var books=data.Works.Where(w=>w.Kind=="书籍").Take(10).ToArray();
+            data.NineBoards["书籍"]=books.Take(9).Select(w=>w.Id).ToList();
+            Click("构成我的九部");
+            Layout(1200);
+            Button Cell(int number) => Elements<Button>(root).Single(b=>AutomationProperties.GetAutomationId(b)=="NineCell"+number);
+            bool Shows(int number,Work work) => AutomationProperties.GetName(Cell(number)).Contains("《"+work.Title+"》");
+            Require(Enumerable.Range(1,9).All(i=>Cell(i).IsEnabled && Shows(i,books[i-1])),"九个格子按已有顺序显示并可直接点选");
+            Elements<TextBox>(root).Single(t=>AutomationProperties.GetName(t)=="搜索入选作品").Text=books[9].Title;
+            Layout(765);
+            Click("替换为《"+books[9].Title+"》");
+            Layout(765);
+            Require(Shows(4,books[3]) && !System.IO.File.Exists(path),"选满后等待指定格子，不提前写入");
+            Click("取消替换");
+            Layout(765);
+            Require(Shows(4,books[3]) && !System.IO.File.Exists(path),"取消替换时保留原有九格");
+            Click("替换为《"+books[9].Title+"》");
+            Layout(765);
+            Cell(4).RaiseEvent(new RoutedEventArgs(Button.ClickEvent,Cell(4)));
+            Layout(765);
+            Require(Shows(4,books[9]) && Data.Read(path).NineBoards["书籍"].SequenceEqual(
+                books.Take(9).Select((w,i)=>i==3 ? books[9].Id : w.Id)),"替换仅写入目标位置，其他作品顺序不变");
+            Click("撤销");
+            Layout(1200);
+            Require(Shows(4,books[3]) && Data.Read(path).NineBoards["书籍"].SequenceEqual(data.NineBoards["书籍"]),
+                "撤销后恢复原有九格并保存");
             desk.Close();
             UI.Resources(app,true);
             Require(UI.NightArt.Value.IsFrozen && UI.NightArt.Value.ImageSource.Width>0, "offline night illustration");
             app.Shutdown();
         }
         [STAThread] static void Main(string[] args) {
+            CheckNineModel();
+            if (args.Contains("--nine-model")) return;
             MatchItem Edition(string id,string parent,string year) => new MatchItem {
                 Name="同名书",Kind="书籍",Who="测试作者",Year=year,Publisher="样例社",
                 Key="/book/"+id,NeoWork=parent,Pic="https://neodb.social/m/item/book/test.jpg"

@@ -5,6 +5,9 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Automation;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Microsoft.Win32;
@@ -36,6 +39,82 @@ namespace Journal
         }
 
         internal static bool Same(Work a, Work b) => string.Equals(a.Id, b.Id, StringComparison.OrdinalIgnoreCase) || Pick.From(a).Same(Pick.From(b));
+
+        // Prepare changes on a new list. The page only switches to it after a successful save.
+        internal static List<Work> Arrange(IReadOnlyList<Work> current, Work pick, int replaceIndex = -1)
+        {
+            if (pick == null || replaceIndex < -1 || replaceIndex >= current.Count ||
+                (replaceIndex < 0 && current.Count >= Limit) || current.Any(w => Same(w, pick))) return null;
+            var result = current.ToList();
+            if (replaceIndex == -1) result.Add(pick);
+            else result[replaceIndex] = pick;
+            return result;
+        }
+
+        internal static List<Work> Move(IReadOnlyList<Work> current, int from, int to)
+        {
+            if (from < 0 || from >= current.Count || to < 0 || to >= current.Count || from == to) return null;
+            var result = current.ToList();
+            result.RemoveAt(from);
+            result.Insert(to, current[from]);
+            return result;
+        }
+
+        internal static Image Art(ImageSource cover)
+        {
+            var image = new Image { Source = cover, Stretch = Stretch.Uniform };
+            RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+            return image;
+        }
+
+        internal static FrameworkElement Tile(Work work, ImageSource cover, int index, bool active)
+        {
+            var number = (index + 1).ToString("00");
+            var face = new Grid();
+            var badge = LineText(number, 11, active ? GreenText : Muted, true);
+            badge.FontFamily = new FontFamily("Segoe UI");
+            badge.HorizontalAlignment = HorizontalAlignment.Left;
+            badge.VerticalAlignment = VerticalAlignment.Top;
+            var stack = new DockPanel();
+            if (work != null)
+            {
+                var title = LineText(Caption(work), 13, active ? GreenText : Ink, true);
+                title.TextAlignment = TextAlignment.Center;
+                DockPanel.SetDock(title, Dock.Bottom);
+                stack.Children.Add(Gap(title, 3, 6, 3, 0));
+                if (cover != null)
+                {
+                    var image = Art(cover);
+                    image.Effect = new System.Windows.Media.Effects.DropShadowEffect
+                    {
+                        ShadowDepth = 2, BlurRadius = 6, Opacity = Night ? 0.45 : 0.20, Direction = 280
+                    };
+                    face.Children.Add(Gap(image, 16, 1, 16, 1));
+                }
+                else
+                {
+                    var label = V(Icon(work.Kind, Accent(work.Kind), 25), Gap(T("暂无封面", 11, Muted), 0, 6));
+                    label.HorizontalAlignment = HorizontalAlignment.Center;
+                    label.VerticalAlignment = VerticalAlignment.Center;
+                    face.Children.Add(label);
+                }
+            }
+            else
+            {
+                face.Children.Add(Icon("plus", "#859888", 18));
+            }
+            face.Children.Add(badge);
+            if (active)
+            {
+                var tick = T("✓", 12, "#FFFFFF", true);
+                tick.TextAlignment = TextAlignment.Center;
+                face.Children.Add(new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(9),
+                    Background = B(Green), HorizontalAlignment = HorizontalAlignment.Right,
+                    VerticalAlignment = VerticalAlignment.Top, Child = tick });
+            }
+            stack.Children.Add(face);
+            return stack;
+        }
 
         internal static ImageSource Cover(Library library, Work work)
         {
@@ -170,101 +249,178 @@ namespace Journal
             Sidebar();
             page.Content = p;
             var theme = nineTheme;
-            var themePicker = Name(Combo(NineWorks.Themes, theme), "九宫格主题");
-            themePicker.MinWidth = 110;
-            themePicker.SelectionChanged += (o,e) =>
-            {
-                if (ninePage != p || Val(themePicker) == null || Val(themePicker) == theme) return;
-                nineTheme = Val(themePicker);
-                ShowNine();
-            };
-            var head = Columns("*", "Auto");
-            At(head, HeadingText(NineWorks.Title(theme), 28), 0);
-            At(head, themePicker, 1);
-            DockTop(p, V(head, Gap(T("挑选对你影响最深的作品，留下一张自己的九宫格。", 13, Muted), 0, 6, 0, 13)));
+            var selected = NineWorks.Selected(lib, theme);
+            int active = selected.Count - 1;
+            Work pending = null;
+            List<Work> undoItems = null;
+            int undoIndex = -1;
 
-            var layout = Columns("*", "14", "*");
+            var tabs = Name(H(), "九宫格主题");
+            foreach (var name in NineWorks.Themes)
+            {
+                bool current = name == theme;
+                var tab = Btn(name, () =>
+                {
+                    if (ninePage != p || current) return;
+                    nineTheme = name;
+                    ShowNine();
+                }, current);
+                AutomationProperties.SetAutomationId(tab, "NineTheme" + Array.IndexOf(NineWorks.Themes, name));
+                tab.FontSize = 13;
+                tab.MinHeight = 31;
+                tab.Padding = new Thickness(13, 5, 13, 5);
+                if (!current) tab.Background = Brushes.Transparent;
+                else tab.FontWeight = FontWeights.SemiBold;
+                tabs.Children.Add(tab);
+            }
+            var title = HeadingText(NineWorks.Title(theme), 28);
+            var switcher = Card(tabs, Soft, 3, null);
+            switcher.VerticalAlignment = VerticalAlignment.Center;
+            var lead = NineWorks.LineText("", 13, Muted);
+            var head = Ends(title, switcher);
+            DockTop(p, V(head, Gap(lead, 0, 5, 0, 14)));
+
+            var layout = Columns("37*", "16", "63*");
+            var viewport = Scroll(layout);
+            p.Children.Add(viewport);
+            var catalog = new DockPanel();
+            var editor = new DockPanel();
+            var shelf = Card(catalog, padding: 15);
+            var board = Card(editor, padding: 15);
+            At(layout, shelf, 0);
+            At(layout, board, 2);
+            var total = T("", 12, Muted);
             var search = nineSearch = Name(Box(), "搜索入选作品");
-            search.ToolTip = "搜索作品名或创作者";
-            var showUnknown = Name(new CheckBox { Content = "也显示未分类记录", IsChecked = false, Foreground = B(Muted) }, "也显示未分类记录");
-            var candidates = V();
-            var footer = T("", 12, Muted);
-            int offset = 0;
-            const int pageSize = 6;
+            search.ToolTip = "搜索作品名、别名或创作者（Ctrl+F）";
+            search.MinHeight = 36;
+            search.Padding = new Thickness(32, 5, 29, 5);
+            var field = new Grid();
+            field.Children.Add(search);
+            var lens = Gap(Icon("search", Muted, 14), 11);
+            lens.HorizontalAlignment = HorizontalAlignment.Left;
+            lens.IsHitTestVisible = false;
+            field.Children.Add(lens);
+            var placeholder = Gap(NineWorks.LineText("搜索作品名或创作者", 13, Muted), 32, 0, 5);
+            placeholder.IsHitTestVisible = false;
+            field.Children.Add(placeholder);
+            var clear = Name(Small("×", () => { search.Clear(); search.Focus(); }), "清空九宫格搜索");
+            clear.Width = 26;
+            clear.FontSize = 17;
+            clear.Padding = new Thickness(0);
+            clear.Background = Brushes.Transparent;
+            clear.HorizontalAlignment = HorizontalAlignment.Right;
+            clear.Visibility = Visibility.Collapsed;
+            field.Children.Add(Gap(clear, 0, 0, 3));
+            var showUnknown = Name(new CheckBox { Content = "也显示未分类记录", FontSize = 12,
+                IsChecked = false, Foreground = B(Muted) }, "也显示未分类记录");
             var available = lib.Works.AsEnumerable().Reverse().Where(w => NineWorks.Fits(w, theme) ||
                 (theme != "书籍" && NineWorks.Unclassified(w, theme)))
                 .Select(w => new { Work = w, Title = NineWorks.Caption(w),
                     Creator = Data.Filled(w.Creator) ? w.Creator : Pick.From(w).By,
                     Known = NineWorks.Fits(w, theme) }).ToList();
-            var col = V(T("从作品库挑选", 17, Ink, true), Gap(T("搜索作品名或创作者", 12, Muted), 0, 9, 0, 4), search);
-            if (theme != "书籍" && available.Any(row => !row.Known))
-            {
-                showUnknown.IsChecked = !available.Any(row => row.Known);
-                col.Children.Add(Gap(showUnknown, 0, 8));
-            }
-            col.Children.Add(Gap(candidates, 0, 10));
-            col.Children.Add(Gap(footer, 0, 10, 0, 5));
-            var pages = new WrapPanel();
-            col.Children.Add(pages);
-            var catalogCard = Card(col, padding:12);
-            catalogCard.VerticalAlignment = VerticalAlignment.Top;
-            At(layout, catalogCard, 0);
+            bool hasUnknown = theme != "书籍" && available.Any(row => !row.Known);
+            showUnknown.Visibility = hasUnknown ? Visibility.Visible : Visibility.Collapsed;
+            showUnknown.IsChecked = hasUnknown && !available.Any(row => row.Known);
+            DockTop(catalog, V(Ends(T("作品库", 17, Ink, true), total), Gap(field, 0, 11, 0, 8), Gap(showUnknown, 0, 0, 0, 6)));
+            var previous = Small("上一页", null);
+            var more = Small("下一页", null);
+            var footer = T("", 12, Muted);
+            footer.TextAlignment = TextAlignment.Center;
+            var pages = Columns("Auto", "*", "Auto");
+            At(pages, previous, 0);
+            At(pages, footer, 1);
+            At(pages, more, 2);
+            DockPanel.SetDock(pages, Dock.Bottom);
+            catalog.Children.Add(Gap(pages, 0, 10));
+            int offset = 0;
+            const int pageSize = 6;
+            var candidates = new UniformGrid { Columns = 1, Rows = pageSize };
+            var empty = Gap(T("", 13, Muted), 7, 12, 7, 0);
+            var addFirst = Btn("记一部作品", Add, true);
+            addFirst.HorizontalAlignment = HorizontalAlignment.Left;
+            addFirst.Visibility = available.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            var emptyShelf = V(empty, Gap(addFirst, 7, 14));
+            emptyShelf.VerticalAlignment = VerticalAlignment.Top;
+            catalog.Children.Add(new Grid { Children = { candidates, emptyShelf } });
 
-            var selected = NineWorks.Selected(lib, theme);
-            var order = Name(new ComboBox { ToolTip = "选择一部作品调整顺序" }, "已入选作品");
-            var preview = new Image { Stretch = Stretch.Uniform, MaxWidth = 385, ToolTip = "分享图片预览" };
-            // At normal window sizes, keep all nine tiles visible under the editor controls.
-            p.SizeChanged += (o, e) => preview.MaxHeight = Math.Max(190, e.NewSize.Height - 267);
-            var tally = T("", 13, Muted);
-            BitmapSource poster = null;
-            int active = selected.Count - 1;
-            bool resetting = false;
-            var controls = new WrapPanel();
+            var tally = T("", 13, GreenText, true);
+            var preview = Small("预览海报", null);
+            var copy = Small("复制图片", null);
+            var save = Small("保存 PNG", null);
+            save.Background = B(Green);
+            save.Foreground = Brushes.White;
+            var actions = H(preview, Gap(copy, 6), Gap(save, 6));
+            var bar = Ends(H(T("我的九宫格", 17, Ink, true), Gap(tally, 10)), actions);
+            var tiles = Name(new UniformGrid { Rows = 3, Columns = 3 }, "已入选作品");
+            var caption = NineWorks.LineText("", 13, Ink, true);
+            var hint = NineWorks.LineText("", 12, Muted);
             var up = Small("前移", null);
             var down = Small("后移", null);
             var remove = Small("移除", null);
+            remove.Foreground = B(Rust);
             var setCover = Small("换封面…", null);
             var resetCover = Small("恢复封面", null);
-            foreach (var b in new[] {up, down, remove, setCover, resetCover})
+            var undo = Small("撤销", null);
+            undo.ToolTip = "撤销上一次选入、替换、移除或排序（Ctrl+Z）";
+            var cancel = Small("取消替换", null);
+            var controls = new WrapPanel();
+            foreach (var b in new[] { up, down, setCover, resetCover, remove, undo, cancel })
+                controls.Children.Add(Gap(b, 0, 0, 5, 3));
+            var commands = Ends(V(caption, Gap(hint, 0, 2)), controls);
+            DockTop(editor, Gap(bar, 0, 0, 0, 10));
+            var bottom = new Border { BorderBrush = B(Line), BorderThickness = new Thickness(0, 1, 0, 0),
+                Padding = new Thickness(0, 10, 0, 0), Child = commands };
+            DockPanel.SetDock(bottom, Dock.Bottom);
+            editor.Children.Add(Gap(bottom, 0, 10));
+            editor.Children.Add(Gap(tiles, -4, 0, -4, 0));
+
+            // Keep the two panes aligned, with scrolling for short windows.
+            void StackRow(Grid row, FrameworkElement second, bool stack)
             {
-                b.Margin = new Thickness(0, 0, 5, 4);
-                controls.Children.Add(b);
-            }
-            var actions = new WrapPanel();
-            var copy = Btn("复制图片", () =>
-            {
-                try { Clipboard.SetImage(poster); Notify("图片已复制，可以粘贴到微信或其他聊天窗口。"); }
-                catch (Exception ex) { Notify("未能复制图片，可改用「保存 PNG」。" + ex.Message); }
-            }, true);
-            var save = Btn("保存 PNG", () =>
-            {
-                try
+                if (row.RowDefinitions.Count == 0)
                 {
-                    var dialog = new SaveFileDialog { Filter = "PNG 图片 (*.png)|*.png", DefaultExt = ".png",
-                        AddExtension = true, FileName = NineWorks.Title(theme) + ".png" };
-                    if (dialog.ShowDialog(this) != true) return;
-                    Data.AtomicExport(dialog.FileName, file=>NineWorks.WritePng(file, poster),".png");
-                    Notify("九宫格已保存：" + Path.GetFileName(dialog.FileName));
+                    row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                    row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
                 }
-                catch (Exception ex) { Notify("保存图片失败：" + ex.Message); }
-            });
-            actions.Children.Add(Gap(copy, 0, 0, 6, 5));
-            actions.Children.Add(Gap(save, 0, 0, 0, 5));
-            At(layout, Card(V(T("我的九宫格", 17, Ink, true), Gap(tally, 0, 5, 0, 7), order,
-                Gap(controls, 0, 6, 0, 1), Gap(actions, 0, 2, 0, 2), preview), padding:12), 2);
-            p.Children.Add(Scroll(layout));
-
-            void Move(int delta)
-            {
-                int dest = active + delta;
-                if (active < 0 || active >= selected.Count || dest < 0 || dest >= selected.Count) return;
-                var next = selected.ToList();
-                var work = next[active]; next.RemoveAt(active); next.Insert(dest, work);
-                Change(next, dest, "已调整顺序");
+                Grid.SetColumn(second, stack ? 0 : 1);
+                Grid.SetRow(second, stack ? 1 : 0);
+                Grid.SetColumnSpan(second, stack ? 2 : 1);
+                second.Margin = new Thickness(0, stack ? 7 : 0, 0, 0);
             }
 
-            void Change(List<Work> items, int index, string message)
+            void Fit()
             {
+                bool narrow = viewport.ActualWidth < 720;
+                placeholder.Text = narrow ? "作品名或作者" : "搜索作品名或创作者";
+                title.FontSize = narrow ? 23 : 28;
+                foreach (Button tab in tabs.Children) tab.Padding = new Thickness(narrow ? 8 : 13, 5, narrow ? 8 : 13, 5);
+                shelf.Padding = board.Padding = new Thickness(narrow ? 9 : 15);
+                layout.ColumnDefinitions[1].Width = new GridLength(narrow ? 9 : 16);
+                StackRow(head, switcher, viewport.ActualWidth < 480);
+                StackRow(bar, actions, editor.ActualWidth < 370);
+                StackRow(commands, controls, editor.ActualWidth < 488);
+                layout.Height = Math.Max(narrow ? 614 : 535, Math.Floor(viewport.ActualHeight));
+            }
+            p.SizeChanged += (o, e) =>
+            {
+                p.Margin = e.NewSize.Width + p.Margin.Left + p.Margin.Right < 740 ?
+                    new Thickness(16, 17, 16, 14) : new Thickness(32, 26, 32, 18);
+            };
+            viewport.SizeChanged += (o, e) => Fit();
+            editor.SizeChanged += (o, e) => Fit();
+            // Keep at most one candidate page of decoded thumbnails.
+            var thumbnails = new Dictionary<string, ImageSource>();
+            var covers = new Dictionary<string, ImageSource>();
+            var attempted = new HashSet<string>();
+            ImageSource Cover(Work w)
+            {
+                if (!covers.TryGetValue(w.Id, out var art)) covers[w.Id] = art = NineWorks.Cover(lib, w);
+                return art;
+            }
+
+            void Change(List<Work> items, int index, bool remember = true)
+            {
+                if (items == null || ninePage != p) return;
                 try
                 {
                     var next = lib.Next();
@@ -272,22 +428,13 @@ namespace Journal
                     SaveLibrary(next);
                 }
                 catch (Exception ex) { Notify("未能保存这次调整：" + ex.Message); return; }
+                undoItems = remember ? selected : null;
+                undoIndex = active;
                 selected = items;
+                pending = null;
                 active = index;
-                UpdateSelected();
-                UpdateCandidates();
-                Notify(message);
+                Refresh();
             }
-
-            void UpdateOrder()
-            {
-                up.IsEnabled = active > 0;
-                down.IsEnabled = active >= 0 && active + 1 < selected.Count;
-                remove.IsEnabled = setCover.IsEnabled = active >= 0;
-                resetCover.Visibility = active >= 0 && lib.NineCovers.ContainsKey(selected[active].Id) ? Visibility.Visible : Visibility.Collapsed;
-            }
-
-            ImageSource Cover(Work work) => NineWorks.Cover(lib, work);
 
             void ChangeCover(byte[] image)
             {
@@ -297,81 +444,291 @@ namespace Journal
                 if (image == null) next.NineCovers.Remove(id);
                 else next.NineCovers[id] = image;
                 SaveLibrary(next);
-                UpdateSelected();
+                covers.Remove(id);
+                Refresh();
                 Notify(image == null ? "已恢复作品库封面" : "已更换九宫格封面");
             }
 
-            void UpdatePoster()
+            void Choose(int index)
             {
-                var covers = selected.ToDictionary(w => w.Id, Cover);
-                int missing = covers.Values.Count(v => v == null);
-                poster = NineWorks.Picture(theme, selected, w => covers[w.Id]);
-                preview.Source = poster;
-                tally.Text = selected.Count + " / 9 已选" + (missing == 0 ? "" : " · " + missing + " 部暂无封面");
-                copy.IsEnabled = save.IsEnabled = selected.Count > 0;
+                if (index >= selected.Count)
+                {
+                    search.Focus();
+                    search.SelectAll();
+                }
+                else if (pending != null) Change(NineWorks.Arrange(selected, pending, index), index);
+                else
+                {
+                    active = index;
+                    Refresh();
+                }
             }
 
-            var attempted = new HashSet<string>();
-            async Task LoadCover(Work w)
+            void Move(int from, int to)
             {
-                var bytes = await LibraryCover(w);
-                if (bytes != null && ninePage == p && selected.Any(v => v.Id == w.Id)) UpdatePoster();
+                if (pending != null) return;
+                Change(NineWorks.Move(selected, from, to), to);
+                if (active == to && to >= 0 && to < selected.Count) ((Button)tiles.Children[to]).Focus();
             }
 
-            void UpdateSelected()
+            // Drag only inside this page. No clipboard, external payloads or file paths are used.
+            int dragging = -1;
+            void AddTile(int index)
             {
-                resetting = true;
-                order.ItemsSource = selected.Select((w, i) => (i + 1) + ". " + NineWorks.Caption(w)).ToArray();
-                order.SelectedIndex = active;
-                order.IsEnabled = selected.Count > 0;
-                resetting = false;
-                UpdateOrder();
-                UpdatePoster();
-                if (online)
-                    foreach (var w in selected.Where(w => w.External?.Item != null && Cover(w) == null && attempted.Add(w.Id)))
-                        _ = LoadCover(w);
+                var cell = Btn("", () => Choose(index));
+                AutomationProperties.SetAutomationId(cell, "NineCell" + (index + 1));
+                cell.AllowDrop = true;
+                cell.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                cell.VerticalContentAlignment = VerticalAlignment.Stretch;
+                cell.Padding = new Thickness(8);
+                cell.BorderThickness = new Thickness(1.5);
+                Point? start = null;
+                cell.PreviewMouseLeftButtonDown += (o, e) => start = e.GetPosition(cell);
+                cell.LostMouseCapture += (o, e) => start = null;
+                cell.PreviewMouseMove += (o, e) =>
+                {
+                    if (!start.HasValue || pending != null || index >= selected.Count ||
+                        !cell.IsMouseCaptured || e.LeftButton != MouseButtonState.Pressed) return;
+                    var delta = e.GetPosition(cell) - start.Value;
+                    if (Math.Abs(delta.X) < SystemParameters.MinimumHorizontalDragDistance &&
+                        Math.Abs(delta.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+                    start = null;
+                    cell.ReleaseMouseCapture();
+                    dragging = index;
+                    try { DragDrop.DoDragDrop(cell, new DataObject("Journal.NineGrid", index), DragDropEffects.Move); }
+                    catch (System.Runtime.InteropServices.COMException) { Notify("暂时无法拖动，请使用前移或后移。"); }
+                    finally { dragging = -1; }
+                };
+                bool CanMove() => dragging >= 0 && dragging != index && index < selected.Count;
+                cell.DragOver += (o, e) =>
+                {
+                    e.Effects = CanMove() ? DragDropEffects.Move : DragDropEffects.None;
+                    if (CanMove()) cell.BorderBrush = B(Amber);
+                    e.Handled = true;
+                };
+                cell.DragLeave += (o, e) => cell.BorderBrush = Edge(index);
+                cell.Drop += (o, e) =>
+                {
+                    e.Handled = true;
+                    e.Effects = CanMove() ? DragDropEffects.Move : DragDropEffects.None;
+                    if (CanMove()) Move(dragging, index);
+                    cell.BorderBrush = Edge(index);
+                };
+                cell.PreviewKeyDown += (o, e) =>
+                {
+                    if (index >= selected.Count || pending != null || Keyboard.Modifiers != ModifierKeys.Control) return;
+                    int delta = e.Key == Key.Left ? -1 : e.Key == Key.Right ? 1 : e.Key == Key.Up ? -3 : e.Key == Key.Down ? 3 : 0;
+                    if (delta == 0) return;
+                    e.Handled = true;
+                    Move(index, index + delta);
+                };
+                tiles.Children.Add(Gap(cell, 4, 4, 4, 4));
+            }
+            Brush Edge(int index) => index == active && pending == null ? B(Night ? "#88CFB0" : Green) :
+                pending != null ? B("#ADBDAD") : Brushes.Transparent;
+            for (int i = 0; i < NineWorks.Limit; i++) AddTile(i);
+
+            void UpdateBoard()
+            {
+                bool replacing = pending != null;
+                var chosen = active >= 0 ? selected[active] : null;
+                int missing = 0;
+                for (int i = 0; i < NineWorks.Limit; i++)
+                {
+                    var cell = (Button)tiles.Children[i];
+                    var w = i < selected.Count ? selected[i] : null;
+                    var art = w == null ? null : Cover(w);
+                    bool current = i == active && !replacing;
+                    if (w != null && art == null) missing++;
+                    var label = w == null ? "待添加" : "《" + NineWorks.Caption(w) + "》";
+                    Name(cell, "第 " + (i + 1) + " 格，" + label);
+                    cell.ToolTip = w == null ? "点此搜索作品，按顺序填入空格" : replacing ?
+                        "用《" + NineWorks.Caption(pending) + "》替换" + label :
+                        label + (Data.Filled(w.Creator) ? " · " + w.Creator : "") + "\n拖动或按 Ctrl + 方向键调整顺序";
+                    cell.Background = B(current ? "#DFEEDF" : w == null ? Paper : Rail);
+                    cell.BorderBrush = Edge(i);
+                    cell.Content = NineWorks.Tile(w, art, i, current);
+                }
+                lead.Text = replacing ? "点选要替换的格子，按 Esc 取消  ·  换入《" + NineWorks.Caption(pending) + "》" :
+                    selected.Count == NineWorks.Limit ? "拖动封面调整顺序。想换一部，先从作品库挑选，再点要替换的格子。" :
+                    "从作品库挑选对你影响最深的作品，拖动封面调整顺序。";
+                lead.Foreground = B(replacing ? GreenText : Muted);
+                lead.ToolTip = lead.Text;
+                tally.Text = selected.Count + " / 9";
+                tally.ToolTip = missing > 0 ? missing + " 部暂无封面，可选中后更换封面" : "已入选 " + selected.Count + " 部";
+                caption.Text = replacing ? "换入《" + NineWorks.Caption(pending) + "》" : chosen == null ? "尚未挑选作品" :
+                    (active + 1).ToString("00") + "  " + NineWorks.Caption(chosen);
+                hint.Text = replacing ? "点击上方任一格完成替换" : chosen == null ? "选好第一部就能预览海报" :
+                    Cover(chosen) == null ? "可为这部作品补上封面" : Data.Filled(chosen.Creator) ? chosen.Creator : "已选中";
+                caption.ToolTip = caption.Text;
+                hint.ToolTip = hint.Text;
+                foreach (var b in new[] { up, down, setCover, remove, undo })
+                    b.Visibility = replacing || chosen == null && b != undo ? Visibility.Collapsed : Visibility.Visible;
+                undo.IsEnabled = undoItems != null;
+                cancel.Visibility = replacing ? Visibility.Visible : Visibility.Collapsed;
+                resetCover.Visibility = !replacing && chosen != null && lib.NineCovers.ContainsKey(chosen.Id) ?
+                    Visibility.Visible : Visibility.Collapsed;
+                up.IsEnabled = active > 0;
+                down.IsEnabled = active >= 0 && active + 1 < selected.Count;
+                preview.IsEnabled = copy.IsEnabled = save.IsEnabled = selected.Count > 0 && !replacing;
+                Fit();
             }
 
-            var previous = Small("上一页", null);
-            var more = Small("下一页", null);
-            pages.Children.Add(Gap(previous, 0, 0, 6, 0));
-            pages.Children.Add(more);
+            void PickCandidate(Work work)
+            {
+                int index = selected.FindIndex(w => NineWorks.Same(w, work));
+                if (index >= 0)
+                {
+                    pending = null;
+                    active = index;
+                }
+                else if (selected.Count == NineWorks.Limit)
+                    pending = pending == work ? null : work;
+                else
+                {
+                    Change(NineWorks.Arrange(selected, work), selected.Count);
+                    return;
+                }
+                Refresh();
+                if (index >= 0) ((Button)tiles.Children[index]).BringIntoView();
+            }
 
             void UpdateCandidates()
             {
                 var query = new SearchText(search.Text);
                 var rows = available.Where(row => (row.Known || showUnknown.IsChecked == true) &&
-                    (Catalog.PickSearchRank(query,ChineseTitles.For(row.Work))>0 || query.Matches(row.Title, row.Work.Title, row.Creator, row.Work.External?.Item?.Original))).ToList();
+                    (query.Key.Length == 0 || Catalog.PickSearchRank(query, ChineseTitles.For(row.Work)) > 0 ||
+                        query.Matches(row.Title, row.Work.Title, row.Creator, row.Work.External?.Item?.Original))).ToList();
                 offset = Math.Min(Math.Max(offset, 0), Math.Max(0, (rows.Count - 1) / pageSize * pageSize));
+                var focused = Keyboard.FocusedElement as Button;
+                int focusIndex = focused == null ? -1 : candidates.Children.IndexOf(focused);
                 candidates.Children.Clear();
-                if (rows.Count == 0)
-                    candidates.Children.Add(T(available.Count == 0 ? "作品库还没有这个类别的记录。先记一部作品，或在作品页补上细分类。" : "没有匹配的记录。试试别名、创作者，或查看未分类记录。", 13, Muted));
-                foreach (var row in rows.Skip(offset).Take(pageSize))
+                empty.Text = available.Count == 0 ? "这个分类还没有作品。先在作品库添加记录，或为已有作品补上分类。" :
+                    "没有匹配的作品。试试原名、别名或创作者。" + (hasUnknown ? "也可以勾选未分类记录。" : "");
+                emptyShelf.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                var visible = rows.Skip(offset).Take(pageSize).ToList();
+                foreach (var key in thumbnails.Keys.Where(id => !visible.Any(row => row.Work.Id == id)).ToList())
+                    thumbnails.Remove(key);
+                foreach (var row in visible)
                 {
-                    bool included = selected.Any(w => NineWorks.Same(w, row.Work));
-                    var button = Btn("加入「" + row.Title + "」", () =>
-                    {
-                        if (selected.Count >= NineWorks.Limit || selected.Any(w => NineWorks.Same(w, row.Work))) return;
-                        Change(selected.Concat(new[] { row.Work }).ToList(), selected.Count, "已入选《" + row.Title + "》");
-                    });
-                    button.IsEnabled = !included && selected.Count < NineWorks.Limit;
+                    var w = row.Work;
+                    int index = selected.FindIndex(item => NineWorks.Same(item, w));
+                    bool included = index >= 0;
+                    bool full = selected.Count == NineWorks.Limit;
+                    bool waiting = pending == w;
+                    var verb = included ? "定位" : full ? "替换为" : "加入";
+                    var button = Btn(verb + "《" + row.Title + "》", () => PickCandidate(w));
                     button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-                    button.Padding = new Thickness(9, 5, 9, 5);
-                    button.ToolTip = row.Title + (included ? " · 已入选" : "");
-                    var text = Columns("*", "Auto");
+                    button.VerticalContentAlignment = VerticalAlignment.Stretch;
+                    button.Padding = new Thickness(6, 4, 6, 4);
+                    button.Background = waiting || included && index == active && pending == null ? B("#DFEEDF") : Brushes.Transparent;
                     var subtitle = string.Join(" · ", new[] { row.Creator, row.Known ? null : "未分类" }.Where(Data.Filled));
-                    At(text, V(NineWorks.LineText(row.Title, 14, Ink, true), NineWorks.LineText(subtitle, 11, Muted)), 0);
-                    At(text, Gap(T(included ? "✓" : "＋", 15, GreenText, true), 5), 1);
-                    button.Content = text;
-                    candidates.Children.Add(Gap(button, 0, 0, 0, 5));
+                    button.ToolTip = row.Title + (Data.Filled(subtitle) ? " · " + subtitle : "") + "\n" +
+                        (included ? "定位到第 " + (index + 1) + " 格" : waiting ? "取消替换" : full ? "选好后，点要替换的格子" : "加入九宫格");
+                    var rowGrid = Columns("36", "*", "Auto");
+                    if (!thumbnails.TryGetValue(w.Id, out var art))
+                        thumbnails[w.Id] = art = Pictures.Safe(w.External?.Thumbnail, 96);
+                    if (art == null && included) art = Cover(selected[index]);
+                    var thumb = new Border { Background = B(Tint(w.Kind)), CornerRadius = new CornerRadius(4),
+                        MaxHeight = 51, Child = art == null ? Icon(w.Kind, Accent(w.Kind), 17) : NineWorks.Art(art) };
+                    if (art != null) thumb.Background = Brushes.Transparent;
+                    At(rowGrid, thumb, 0);
+                    var text = V(NineWorks.LineText(row.Title, 14, Ink, true), Gap(NineWorks.LineText(subtitle, 12, Muted), 0, 3));
+                    text.VerticalAlignment = VerticalAlignment.Center;
+                    At(rowGrid, Gap(text, 10, 0, 5), 1);
+                    var tag = T(included ? "✓ " + (index + 1).ToString("00") : waiting ? "取消" : full ? "替换" : "＋",
+                        included || waiting || full ? 12 : 16, GreenText, true);
+                    At(rowGrid, tag, 2);
+                    rowGrid.SizeChanged += (o, e) =>
+                    {
+                        bool compact = e.NewSize.Width < 194;
+                        thumb.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+                        rowGrid.ColumnDefinitions[0].Width = new GridLength(compact ? 0 : 36);
+                        text.Margin = new Thickness(compact ? 0 : 10, 0, 5, 0);
+                    };
+                    button.Content = rowGrid;
+                    candidates.Children.Add(Gap(button, 0, 2, 0, 2));
                 }
-                footer.Text = rows.Count + " 条记录" + (rows.Count > pageSize ? " · 第 " + (offset / pageSize + 1) + " / " + ((rows.Count + pageSize - 1) / pageSize) + " 页" : "") +
-                    (selected.Count == NineWorks.Limit ? " · 已选满，移除后可替换" : "");
+                // Keep Esc and Ctrl+Z available when an action redraws the focused row.
+                if (focusIndex >= 0 && focusIndex < candidates.Children.Count) candidates.Children[focusIndex].Focus();
+                total.Text = rows.Count + " 部";
+                footer.Text = (offset / pageSize + 1) + " / " + ((rows.Count + pageSize - 1) / pageSize);
                 pages.Visibility = rows.Count > pageSize ? Visibility.Visible : Visibility.Collapsed;
                 previous.IsEnabled = offset > 0;
                 more.IsEnabled = offset + pageSize < rows.Count;
             }
 
+            async Task LoadCover(Work work)
+            {
+                var bytes = await LibraryCover(work);
+                if (bytes == null || ninePage != p || !selected.Any(w => w.Id == work.Id)) return;
+                covers.Remove(work.Id);
+                thumbnails.Remove(work.Id);
+                UpdateBoard();
+                UpdateCandidates();
+            }
+
+            void Refresh()
+            {
+                foreach (var key in covers.Keys.Where(id => !selected.Any(w => w.Id == id)).ToList()) covers.Remove(key);
+                UpdateBoard();
+                UpdateCandidates();
+                if (online)
+                    foreach (var w in selected.Where(w => w.External?.Item != null && Cover(w) == null && attempted.Add(w.Id)))
+                        _ = LoadCover(w);
+            }
+
+            // Make one full-resolution snapshot on demand, never on selection or a background cover arrival.
+            BitmapSource Poster() => NineWorks.Picture(theme, selected, Cover);
+            void CopyImage(Window owner, BitmapSource snapshot)
+            {
+                try
+                {
+                    Clipboard.SetImage(snapshot ?? Poster());
+                    if (owner == this) Notify("图片已复制，可以粘贴到聊天窗口。");
+                    else owner.Title = "图片已复制 · " + NineWorks.Title(theme);
+                }
+                catch (Exception ex) { Warn(owner, ex); }
+            }
+            void SaveImage(Window owner, BitmapSource snapshot)
+            {
+                try
+                {
+                    var dialog = new SaveFileDialog { Filter = "PNG 图片 (*.png)|*.png", DefaultExt = ".png",
+                        AddExtension = true, FileName = NineWorks.Title(theme) + ".png" };
+                    if (dialog.ShowDialog(owner) != true) return;
+                    var poster = snapshot ?? Poster();
+                    Data.AtomicExport(dialog.FileName, file => NineWorks.WritePng(file, poster), ".png");
+                    if (owner == this) Notify("九宫格已保存：" + Path.GetFileName(dialog.FileName));
+                    else owner.Title = "已保存 · " + Path.GetFileName(dialog.FileName);
+                }
+                catch (Exception ex) { Warn(owner, ex); }
+            }
+            preview.Click += (o, e) =>
+            {
+                try
+                {
+                    var image = Poster();
+                    var window = new Window { Owner = this, Title = "预览海报 · " + NineWorks.Title(theme),
+                        WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = B(Rail),
+                        Width = Math.Min(720, ActualWidth), Height = Math.Min(926, ActualHeight),
+                        MinWidth = 340, MinHeight = 330, ShowInTaskbar = false };
+                    var content = new DockPanel { Margin = new Thickness(15) };
+                    window.Content = content;
+                    var close = Small("关闭预览", () => window.Close());
+                    var tools = H(close, Gap(Small("复制图片", () => CopyImage(window, image)), 7),
+                        Gap(Btn("保存 PNG", () => SaveImage(window, image), true), 7));
+                    tools.HorizontalAlignment = HorizontalAlignment.Center;
+                    DockPanel.SetDock(tools, Dock.Bottom);
+                    content.Children.Add(Gap(tools, 0, 12));
+                    content.Children.Add(Name(NineWorks.Art(image), "九宫格海报预览"));
+                    window.PreviewKeyDown += (sender, key) => { if (key.Key == Key.Escape) window.Close(); };
+                    window.ShowDialog();
+                }
+                catch (Exception ex) { Warn(this, ex); }
+            };
+            copy.Click += (o, e) => CopyImage(this, null);
+            save.Click += (o, e) => SaveImage(this, null);
             setCover.ToolTip = "选用一张本地图片，只替换九宫格里的封面";
             setCover.Click += (o, e) =>
             {
@@ -387,29 +744,37 @@ namespace Journal
                 try { ChangeCover(null); }
                 catch (Exception ex) { Notify("恢复封面失败：" + ex.Message); }
             };
-            up.Click += (o, e) => Move(-1);
-            down.Click += (o, e) => Move(1);
+            up.Click += (o, e) => Move(active, active - 1);
+            down.Click += (o, e) => Move(active, active + 1);
             remove.Click += (o, e) =>
             {
                 if (active < 0 || active >= selected.Count) return;
                 var next = selected.ToList();
-                var caption = NineWorks.Caption(next[active]);
                 next.RemoveAt(active);
-                Change(next, Math.Min(active, next.Count - 1), "已移除《" + caption + "》");
+                Change(next, Math.Min(active, next.Count - 1));
             };
+            undo.Click += (o, e) => Change(undoItems, undoIndex, false);
+            cancel.Click += (o, e) => { pending = null; Refresh(); };
             previous.Click += (o, e) => { offset -= pageSize; UpdateCandidates(); };
             more.Click += (o, e) => { offset += pageSize; UpdateCandidates(); };
-            search.TextChanged += (o, e) => { offset = 0; UpdateCandidates(); };
+            search.TextChanged += (o, e) =>
+            {
+                bool blank = search.Text.Length == 0;
+                placeholder.Visibility = blank ? Visibility.Visible : Visibility.Collapsed;
+                clear.Visibility = blank ? Visibility.Collapsed : Visibility.Visible;
+                offset = 0;
+                UpdateCandidates();
+            };
             showUnknown.Checked += (o, e) => { offset = 0; UpdateCandidates(); };
             showUnknown.Unchecked += (o, e) => { offset = 0; UpdateCandidates(); };
-            order.SelectionChanged += (o, e) =>
+            p.PreviewKeyDown += (o, e) =>
             {
-                if (resetting) return;
-                active = order.SelectedIndex;
-                UpdateOrder();
+                if (e.Key == Key.Escape && pending != null) { pending = null; Refresh(); e.Handled = true; }
+                else if (e.Key == Key.Escape && search.Text.Length != 0) { search.Clear(); e.Handled = true; }
+                else if (e.Key == Key.Z && Keyboard.Modifiers == ModifierKeys.Control && !search.IsKeyboardFocusWithin &&
+                    pending == null && undoItems != null) { Change(undoItems, undoIndex, false); e.Handled = true; }
             };
-            UpdateSelected();
-            UpdateCandidates();
+            Refresh();
         }
     }
 }

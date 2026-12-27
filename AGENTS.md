@@ -11,6 +11,7 @@
 | 修复封面和评分 | `Catalog.cs`、`Covers.cs`、`AlbumRatings.cs`、`BookEditions.cs` | 核对作品身份和版次、分制、来源与日期，断网时保留手动记录 |
 | 接入授权的数据源 | `Public.cs`、`Settings.cs`、`Catalog.cs` | 来源开关、请求范围、限速、署名、离线模式和隐私说明 |
 | 修改手记或图库 | `Desk.cs`、`Forms.cs`、`JournalMedia.cs`、`JournalBackup.cs` | 旧记录重开、附件顺序、编辑和备份恢复 |
+| 调整九宫格和海报 | `NineWorks.cs`、`Data.cs` | 保留已有顺序，验证替换、取消、撤销、换封面及导出 |
 | 扩展分享与手机上传 | `Sharing.cs`、`SharePackage.cs`、`PhoneTransfer.cs`、`PhoneUpload.html` | 默认隐私、预览确认、会话失效和附件限制 |
 
 ## 让本地目录更丰富
