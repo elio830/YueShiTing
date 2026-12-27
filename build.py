@@ -32,7 +32,7 @@ def package(name, version, expected):
 def compile_app(work):
     src = work / '源码'
     src.mkdir()
-    for pattern in ['*.cs','build*.ps1','app.manifest','Journal.ico','Logo.png','馆藏封面.jpg','Theme.xaml','PhoneUpload.html','人物署名.tsv','原站阅读器/Reader.cs']:
+    for pattern in ['*.cs','build*.ps1','app.manifest','Journal.ico','Logo.png','海岸-日.jpg','海岸-夜.jpg','Theme.xaml','PhoneUpload.html','人物署名.tsv','原站阅读器/Reader.cs']:
         for file in (ROOT / '源码').glob(pattern):
             target = src / file.relative_to(ROOT / '源码')
             target.parent.mkdir(exist_ok=True)
@@ -61,7 +61,7 @@ def archive(target, files):
 
 def bundle(work):
     version = re.search(r'const string Version\s*=\s*"([0-9a-z.-]+)"', (ROOT/'源码/Settings.cs').read_text('utf-8-sig'))[1]
-    kit = 'docs/AI协作指南.md docs/使用指南.md docs/更新与迁移.md docs/榜单导入示例.tsv images/home.png images/detail.png images/sites.png'.split()
+    kit = 'docs/AI协作指南.md docs/使用指南.md docs/更新与迁移.md docs/榜单导入示例.tsv images/home.png images/detail.png images/sites.png images/shelf.png'.split()
     docs = 'LICENSE.txt PRIVACY.md CHANGELOG.md SECURITY.md THIRD_PARTY_NOTICES.md ZXing.Net-LICENSE.txt docs/常见问题.md 使用说明.txt'.split()
     files = {n:(ROOT/n).read_bytes() for n in docs+kit}
     buf = io.BytesIO()

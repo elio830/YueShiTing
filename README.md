@@ -4,7 +4,7 @@
 
 一本放在 Windows 电脑里的私人手记。当天只打个分也行。几年后重读，点「再记一次」，上一次的文字和照片还留在原处。
 
-[下载 Windows 公开预览版](https://github.com/elio830/YueShiTing/releases/download/v1.29.0-preview.12/YueShiTing-1.29.0-preview.12-Windows.zip) · [查看所有版本与校验值](https://github.com/elio830/YueShiTing/releases) · [使用指南](docs/使用指南.md) · [更新与迁移](docs/更新与迁移.md)
+[下载 Windows 公开预览版](https://github.com/elio830/YueShiTing/releases/download/v1.29.0-preview.13/YueShiTing-1.29.0-preview.13-Windows.zip) · [查看所有版本与校验值](https://github.com/elio830/YueShiTing/releases) · [使用指南](docs/使用指南.md) · [更新与迁移](docs/更新与迁移.md)
 
 ## 写在前面
 
@@ -22,7 +22,7 @@
 
 > **使用前请留意**　提供 19 份原榜单的原站入口，压缩包未附第三方排名。评分按来源显示，评论可到原站阅读。[了解公开预览版的范围](#公开预览版的范围)
 
-![三条虚构的书影音手记，按记录时间排列](images/home.png)
+![日间作品库，展示虚构的书影音手记和个人短评](images/home.png)
 
 ## 联系我
 
@@ -30,7 +30,7 @@
 
 ## 第一次使用
 
-1. 下载 `YueShiTing-1.29.0-preview.12-Windows.zip`。想自己改程序，请下载同一版本的 [Source code](https://github.com/elio830/YueShiTing/archive/refs/tags/v1.29.0-preview.12.zip)。
+1. 下载 `YueShiTing-1.29.0-preview.13-Windows.zip`。想自己改程序，请下载同一版本的 [Source code](https://github.com/elio830/YueShiTing/archive/refs/tags/v1.29.0-preview.13.zip)。
 2. 完整解压到自己可写的文件夹，打开 `阅视听.exe`。需要 Windows 桌面和 .NET Framework 4.8 或兼容的 4.x 更新版。免安装，无需注册。
 3. 点「记一部作品」，填名称并选择类别。查不到也可以自己记。体验时间可以写「去海边的火车上」。
 4. 从「备份与恢复」导出完整备份到另一块磁盘。**保留程序旁的「我的资料」文件夹**，换版本前先备份。
@@ -43,6 +43,12 @@
 - 导出 HTML 和附件，即使以后不再使用阅视听也能翻阅。
 
 ![作品详情中的评分、手记与再记一次入口，使用虚构数据](images/detail.png)
+
+## 像逛书店一样翻作品库
+
+想找当时写下的那句话，用列表。只记得封面是什么颜色，就点排序旁的四格图标，切换到封面视图。搜索词、分类和排序都会保留。喜欢在晚上翻手记，可以在「外观设置」里选夜间模式。
+
+![夜间封面视图，示例作品和手记均为虚构](images/shelf.png)
 
 ## 从喜欢的作者和导演出发
 

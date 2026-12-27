@@ -179,7 +179,7 @@ namespace Journal
                 ShowNine();
             };
             var head = Columns("*", "Auto");
-            At(head, T(NineWorks.Title(theme), 28, Ink, true), 0);
+            At(head, HeadingText(NineWorks.Title(theme), 28), 0);
             At(head, themePicker, 1);
             DockTop(p, V(head, Gap(T("挑选对你影响最深的作品，留下一张自己的九宫格。", 13, Muted), 0, 6, 0, 13)));
 

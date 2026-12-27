@@ -76,7 +76,7 @@ namespace Journal
         readonly bool online;
         readonly Action<Snapshot> saved;
         readonly StackPanel actions = V(), body = V();
-        readonly TextBlock heading = T("平台口碑", 21, Ink, true);
+        readonly TextBlock heading = HeadingText("平台口碑", 21);
         readonly TextBlock status = T("", 12, Muted);
         CancellationTokenSource active;
         string query, kind, creator;
@@ -813,7 +813,7 @@ namespace Journal
             }
             lens.MatchChanged += UpdateTypes;
             UpdateTypes(null);
-            var intro = Gap(V(Eyebrow("NEW ENTRY    /    私人文娱手记", Rust), Gap(T("今天想记下哪部作品？", 25, Ink, true), 0, 3, 0, 5), T("输入名称查找，或选择类别直接记录。纸质书可手动关联豆瓣版本。", 13, Muted)), 0, 0, 0, 13);
+            var intro = Gap(V(HeadingText("今天想记下哪部作品？", 26), Gap(T("输入名称查找，或选择类别直接记录。纸质书可手动关联豆瓣版本。", 13, Muted), 0, 6)), 0, 0, 0, 16);
             DockPanel.SetDock(intro, Dock.Top);
             dock.Children.Add(intro);
             var search = Columns("*", "14", "110","12","140");

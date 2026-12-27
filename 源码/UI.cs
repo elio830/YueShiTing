@@ -17,13 +17,15 @@ namespace Journal
 {
     static class UI
     {
-        public const string Green = "#275544", Ink = "#203A30", Muted = "#58685E", Paper = "#F6F5EF", White = "#FFFFFC", Line = "#DADFD5", Rust = "#945232";
+        public const string Green = "#21584D", Ink = "#222F2B", Muted = "#696E68", Paper = "#FCFBF8", White = "#FFFEFB", Line = "#E6E4DD", Rust = "#AD492B";
+        public const string Rail = "#F4F2EB", Soft = "#EAEFEA", Amber = "#D67734";
+        internal static readonly FontFamily Serif = new FontFamily("Source Han Serif SC Heavy, STZhongsong, Noto Serif SC, SimSun, Microsoft YaHei UI");
         internal static bool Night { get; private set; }
         internal static string GreenText => Night ? "#A0D5BB" : Green;
         static readonly Dictionary<string,string> nightColors = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase)
         {
-            [Paper]="#151D1B", [White]="#202C28", [Ink]="#E8F0EA", [Muted]="#B1C4BA", [Line]="#3B4D46", [Rust]="#F0B98E",
-            ["#213F35"]="#111B17", ["#EEF2EA"]="#2C3D36", ["#BBC7B9"]="#50665C", ["#859888"]="#839F91",
+            [Paper]="#182322", [White]="#202E2C", [Ink]="#F4F0E7", [Muted]="#AEBDB6", [Line]="#354543", [Rust]="#FDA881",
+            [Rail]="#111C1B", [Soft]="#2B403B", [Amber]="#F5A564", ["#DCDDD6"]="#465A56", ["#859888"]="#839F91",
             ["#ADBDAD"]="#51695D", ["#546E60"]="#A8C3B5", ["#667168"]="#91A49A", ["#E8EAE4"]="#27312C",
             ["#F4EAD8"]="#44382A", ["#80512F"]="#F4C9A0", ["#EDF0E9"]="#34433B", ["#607065"]="#C5D7CA",
             ["#E7EBDA"]="#29382C", ["#F2DFCE"]="#3D302A", ["#DAE8E4"]="#243D38",
@@ -74,6 +76,14 @@ namespace Journal
             };
         }
 
+        public static TextBlock HeadingText(string title, double size)
+        {
+            var text = T(title, size, Ink, true);
+            text.FontFamily = Serif;
+            TextOptions.SetTextFormattingMode(text, TextFormattingMode.Ideal);
+            return text;
+        }
+
         public static TextBlock Eyebrow(string s, string color = Muted)
         {
             var t = T(s, 10, color, true);
@@ -83,7 +93,7 @@ namespace Journal
 
         public static Button Btn(string label, Action click, bool primary = false)
         {
-            var b = Name(new Button { Content = label, Background = B(primary ? Green : "#EEF2EA"), Foreground = B(primary ? "#FFFFFF" : Ink) }, label);
+            var b = Name(new Button { Content = label, Background = B(primary ? Green : Soft), Foreground = B(primary ? "#FFFFFF" : Ink) }, label);
             if (click != null)
                 b.Click += (o, e) => click();
             return b;
@@ -250,10 +260,13 @@ namespace Journal
             return kind == "书籍" ? "#4A6141" : kind == "影视" ? "#865234" : "#396257";
         }
 
-        public static readonly Lazy<ImageBrush> LibraryArt = new Lazy<ImageBrush>(() =>
+        public static readonly Lazy<ImageBrush> LibraryArt = new Lazy<ImageBrush>(() => LoadArt("CoastDay"));
+        public static readonly Lazy<ImageBrush> NightArt = new Lazy<ImageBrush>(() => LoadArt("CoastNight"));
+
+        static ImageBrush LoadArt(string resource)
         {
             var bitmap = new BitmapImage();
-            using (var stream = Assets.Has("LibraryCover") ? Assets.Open("LibraryCover") : typeof(UI).Assembly.GetManifestResourceStream("DefaultLibraryCover"))
+            using (var stream = typeof(UI).Assembly.GetManifestResourceStream(resource))
             {
                 bitmap.BeginInit();
                 bitmap.CacheOption = BitmapCacheOption.OnLoad;
@@ -264,7 +277,7 @@ namespace Journal
             var brush = new ImageBrush(bitmap) { Stretch = Stretch.UniformToFill };
             brush.Freeze();
             return brush;
-        });
+        }
 
         public static FrameworkElement Icon(string name, string color, double size = 19)
         {
@@ -298,6 +311,13 @@ namespace Journal
                     "backup",
                     "M3,8 H21 V21 H3 Z M2,3 H22 V8 H2 Z M9,12 H15"
                 },
+                { "compass", "M22,12 A10,10 0 1 1 2,12 A10,10 0 1 1 22,12 Z M16.5,7.5 L13.6,13.6 7.5,16.5 10.4,10.4 Z" },
+                { "receive", "M3,12 V20 H21 V12 M12,2 V14 M7,9 L12,14 17,9" },
+                { "info", "M22,12 A10,10 0 1 1 2,12 A10,10 0 1 1 22,12 Z M12,11 V17 M12,7 V7.5" },
+                { "update", "M21,9 C19,2 8,0 4,9 M3,4 L4,9 9,8 M3,15 C5,22 16,24 20,15 M21,20 L20,15 15,16" },
+                { "rows", "M3,5 H4 M9,5 H21 M3,12 H4 M9,12 H21 M3,19 H4 M9,19 H21" },
+                { "plus", "M2,12 H22 M12,2 V22" },
+                { "lock", "M5,10 H19 V21 H5 Z M8,10 V7 A4,4 0 0 1 16,7 V10 M12,14 V17" },
                 {
                     "search",
                     "M16,16 L22,22 M18,10 A8,8 0 1 1 2,10 A8,8 0 1 1 18,10"
@@ -308,6 +328,8 @@ namespace Journal
                 Data = Geometry.Parse(paths[name]),
                 Stroke = B(color),
                 StrokeThickness = 1.6,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
                 StrokeLineJoin = PenLineJoin.Round,
                 Stretch = Stretch.Uniform,
                 Width = size,
@@ -337,7 +359,7 @@ namespace Journal
                 Margin = new Thickness(24, 20, 24, 18)
             };
             Content = root;
-            var header = UI.Gap(UI.V(UI.Eyebrow("YUE SHI TING    /    JOURNAL DESK"), UI.Gap(UI.T(title, 25, UI.Ink, true), 0, 4, 0, 3), UI.T(desc, 12, UI.Muted)), 0, 0, 0, 16);
+            var header = UI.Gap(UI.V(UI.HeadingText(title, 25), UI.Gap(UI.T(desc, 13, UI.Muted), 0, 5)), 0, 0, 0, 16);
             DockPanel.SetDock(header, Dock.Top);
             root.Children.Add(header);
             Save = UI.Btn("保存", () =>

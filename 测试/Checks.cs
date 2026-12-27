@@ -1,10 +1,63 @@
 using System;
 using System.Linq;
+using System.Collections.Generic;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Media;
 namespace Journal {
     static class Checks {
         static void Require(bool ok, string label) {
             if (!ok) throw new InvalidOperationException(label);
             Console.WriteLine("PASS " + label);
+        }
+        static IEnumerable<T> Elements<T>(DependencyObject root) where T : DependencyObject {
+            if (root is T match) yield return match;
+            for (int i=0; i<VisualTreeHelper.GetChildrenCount(root); ++i)
+                foreach (var child in Elements<T>(VisualTreeHelper.GetChild(root,i))) yield return child;
+        }
+        static void CheckLibraryViews() {
+            var app = new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
+            UI.Resources(app);
+            var data = new Library();
+            for (int i=0; i<61; ++i)
+                data.Works.Add(new Work { Kind=Data.Kinds[i%3], Title="海岸手记"+i, Date="" });
+            data.Works[37].Title="山谷回声";
+            var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid().ToString("N"), "library.json");
+            var desk = new Desk(path, data, false);
+            var root = (FrameworkElement)desk.Content;
+            void Layout(int width) {
+                root.Measure(new Size(width,720));
+                root.Arrange(new Rect(0,0,width,720));
+                root.UpdateLayout();
+            }
+            void Click(string label) {
+                var b = Elements<Button>(root).First(x=>AutomationProperties.GetName(x)==label);
+                b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,b));
+            }
+            Layout(1200);
+            var list = Elements<ListBox>(root).Single();
+            var rows = list.Items.Cast<Row>().ToArray();
+            Click("封面视图");
+            Layout(1200);
+            var lines = list.Items.Cast<List<Row>>().ToList();
+            Require(lines.SelectMany(x=>x).SequenceEqual(rows) && lines.Count>1, "cover grid retains works and order");
+            int visible = Elements<Button>(list).Count(x=>x.Tag is string);
+            Require(visible>0 && visible<rows.Length, "cover grid renders a limited viewport");
+            Layout(765);
+            Require(list.Items.Count>lines.Count, "cover grid reflows in a narrow window");
+            Elements<TextBox>(root).First().Text=data.Works[37].Title;
+            Layout(765);
+            Click("列表视图");
+            Layout(765);
+            Require(list.Items.Count==1 && ((Row)list.Items[0]).Id==data.Works[37].Id, "filter persists across views");
+            Click(data.Works[37].Title);
+            Layout(765);
+            Require(Elements<TextBlock>(root).Any(t=>t.Text=="我的手记"), "record click opens journal");
+            desk.Close();
+            UI.Resources(app,true);
+            Require(UI.NightArt.Value.IsFrozen && UI.NightArt.Value.ImageSource.Width>0, "offline night illustration");
+            app.Shutdown();
         }
         [STAThread] static void Main(string[] args) {
             MatchItem Edition(string id,string parent,string year) => new MatchItem {
@@ -41,6 +94,7 @@ namespace Journal {
             Require(Desk.BuildNumber("v1.29.0-preview.10") > Desk.BuildNumber("v1.29.0-preview.9"), "numeric preview ordering");
             Require(!PublicCatalogHandler.Allowed(new Uri("https://example.org/private")), "unknown data host blocked");
             Require(Sharing.BlueskyText("示例", new[]{"https://neodb.social/book/6HEM4B7Qn0zt5Qb1eZpzag?private=1"}) == "示例", "no private query in share text");
+            CheckLibraryViews();
         }
     }
 }

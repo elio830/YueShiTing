@@ -124,8 +124,8 @@ namespace Journal
                     updated.ChartLookupQueued = false;
                     next.Works[index] = updated;
                     SaveLibrary(next, false);
-                    if (openId == null && list?.ItemsSource is IEnumerable<Row> rows)
-                        rows.FirstOrDefault(row => row.Id == id)?.UpdateCover(current.Thumbnail);
+                    if (openId == null)
+                        shownRows?.FirstOrDefault(row => row.Id == id)?.UpdateCover(current.Thumbnail);
                     return current;
                 }
                 finally { chartRequests.Remove(key);  }

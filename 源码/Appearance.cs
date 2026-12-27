@@ -111,7 +111,7 @@ namespace Journal
             Sidebar();
             var p = BasePage();
             page.Content = p;
-            DockTop(p,V(T("外观设置",29,Ink,true),Gap(T("给阅视听换个样子。设置和背景图只保存在这台电脑。",13,Muted),0,5,0,14)));
+            DockTop(p,V(HeadingText("外观设置",29),Gap(T("给阅视听换个样子。设置和背景图只保存在这台电脑。",13,Muted),0,5,0,14)));
             var slider = Name(new Slider { Minimum=0, Maximum=35, TickFrequency=1, IsSnapToTickEnabled=true, Value=photoOpacity, Width=155 },"背景浓度");
             var strength = T(photoOpacity + "%", 13, Muted);
             slider.ValueChanged += (o,e)=>strength.Text=(int)slider.Value + "%";
@@ -120,8 +120,23 @@ namespace Journal
                 try { operation(); ShowAppearance(); Notify(ok); }
                 catch (Exception e) { Notify("未能更新外观："+e.Message); }
             }
-            var day = Btn("日间模式",()=>Change(()=>SetAppearance(false,(int)slider.Value),"已切换到日间模式"),!nightLook);
-            var night = Btn("夜间模式",()=>Change(()=>SetAppearance(true,(int)slider.Value),"已切换到夜间模式"),nightLook);
+            Button Preview(bool dark)
+            {
+                string label = dark ? "夜间模式" : "日间模式";
+                bool selected = dark == nightLook;
+                var button = Btn(label, () => Change(() => SetAppearance(dark,(int)slider.Value), "已切换到" + label));
+                button.Padding = new Thickness(6);
+                button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                button.Background = B(selected ? Soft : White);
+                button.BorderBrush = B(selected ? GreenText : Line);
+                button.BorderThickness = new Thickness(selected ? 2 : 1);
+                var picture = new Border { Height=115, Background=(dark ? NightArt : LibraryArt).Value, CornerRadius=new CornerRadius(5) };
+                picture.SizeChanged += (o,e) => picture.Height = Math.Max(70, e.NewSize.Width / 3);
+                RenderOptions.SetBitmapScalingMode(picture, BitmapScalingMode.HighQuality);
+                var caption = Ends(T(label,14,Ink,true), T(selected ? "使用中" : "",12,GreenText));
+                button.Content = V(picture, Gap(caption,9,10,9,5));
+                return button;
+            }
             var choose = Btn("选择背景图…",()=>
             {
                 var dialog = new OpenFileDialog { Filter="图片 (*.jpg;*.jpeg;*.png;*.bmp)|*.jpg;*.jpeg;*.png;*.bmp", Title="选择主界面背景图" };
@@ -132,7 +147,7 @@ namespace Journal
             var background = Card(V(T("主界面背景",18,Ink,true),
                 Gap(T("背景显示在内容区，卡片保持纯色，便于阅读。原图移动或删除后仍可使用。",13,Muted),0,6,0,11),
                 Wrap(choose,remove), Gap(Wrap(T("背景浓度",13,Muted),slider,strength,Small("应用浓度",()=>Change(()=>SetAppearance(nightLook,(int)slider.Value),"已调整背景浓度"))),0,9)));
-            p.Children.Add(Scroll(V(Card(V(T("颜色模式",18,Ink,true),Gap(Wrap(day,night),0,9))),Gap(background,0,12))));
+            p.Children.Add(Scroll(V(Gap(Pair(Preview(false), Preview(true)),0,2,0,16), background)));
         }
     }
 }

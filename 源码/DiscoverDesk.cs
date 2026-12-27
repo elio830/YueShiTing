@@ -46,7 +46,7 @@ namespace Journal
             }
         }
 
-        DockPanel DiscoverFrame(string title, string desc, int tab)
+        DockPanel DiscoverFrame(string title, string desc, int tab, FrameworkElement actions = null)
         {
             appearancePage = false;
             StopNine();
@@ -59,7 +59,9 @@ namespace Journal
             Sidebar();
             var p = BasePage();
             page.Content = p;
-            DockTop(p, V(T(title, 29, Ink, true), Gap(T(desc, 13, Muted), 0, 4, 0, 0)));
+            var heading = HeadingText(title, 29);
+            DockTop(p, actions == null ? (FrameworkElement)heading : Ends(heading, actions));
+            DockTop(p, Gap(T(desc, 13, Muted), 0, 5));
             var tabs = new WrapPanel();
             string[] labels =
             {
@@ -70,7 +72,7 @@ namespace Journal
             for (int i = 0; i < labels.Length; i++)
             {
                 int j = i;
-                tabs.Children.Add(Gap(Btn(labels[i], () =>
+                var link = Btn(labels[i], () =>
                 {
                     if (j == 0)
                         SearchPage();
@@ -78,10 +80,23 @@ namespace Journal
                         Discovery();
                     else
                         Wishes();
-                }, i == tab), 0, 0, 6));
+                });
+                link.Background = System.Windows.Media.Brushes.Transparent;
+                link.Foreground = B(i == tab ? GreenText : Muted);
+                link.FontWeight = i == tab ? FontWeights.SemiBold : FontWeights.Normal;
+                link.Padding = new Thickness(3, 6, 3, 7);
+                tabs.Children.Add(Gap(new Border
+                {
+                    Child = link,
+                    BorderBrush = i == tab ? B(GreenText) : null,
+                    BorderThickness = new Thickness(0, 0, 0, 2)
+                }, 0, 0, 24));
             }
 
-            DockTop(p, Gap(tabs, 0, 12, 0, 12));
+            var strip = new Grid();
+            strip.Children.Add(new Border { Background = B(Line), Height = 1, VerticalAlignment = VerticalAlignment.Bottom });
+            strip.Children.Add(tabs);
+            DockTop(p, Gap(strip, 0, 8, 0, 14));
             return p;
         }
 
@@ -96,8 +111,8 @@ namespace Journal
         Work Experienced(Pick p) => lib.Works.FirstOrDefault(w => SameChartRecord(p, Pick.From(w), w.External?.ReferenceEdition == true));
         static string Want(string k) => k == "影视" ? "想看" : k == "音乐" ? "想听" : "想读";
         static string Done(string k) => k == "影视" ? "看过" : k == "音乐" ? "听过" : "读过";
-        static string WorkTimes(Work w) => string.Join("   ·   ", new[] {
-            Data.Filled(w.RecordedAt ?? w.RecordedOn) ? "记录于 " + Experience.RecordedDay(w.RecordedAt ?? w.RecordedOn) : null,
+        static string WorkTimes(Work w, bool includeTime = false) => string.Join("   ·   ", new[] {
+            Data.Filled(w.RecordedAt ?? w.RecordedOn) ? "记录于 " + (includeTime ? Experience.When(w.RecordedAt ?? w.RecordedOn) : Experience.RecordedDay(w.RecordedAt ?? w.RecordedOn)) : null,
             Data.Filled(w.Date) ? "体验于 " + w.Date : null }.Where(Data.Filled));
 
         // These snapshots come from the version selected in Lens, not from a fuzzy title match.
@@ -121,8 +136,7 @@ namespace Journal
             var next = lib.Next();
             next.Works[next.Works.FindIndex(w=>w.Id==updated.Id)] = updated;
             SaveLibrary(next, false);
-            if (list?.ItemsSource is IEnumerable<Row> rows)
-                rows.FirstOrDefault(row=>row.Id==updated.Id)?.UpdateCover(updated.External.Thumbnail);
+            shownRows?.FirstOrDefault(row=>row.Id==updated.Id)?.UpdateCover(updated.External.Thumbnail);
         }
 
         static void ApplyPreview(Work work, Snapshot snapshot)
@@ -166,7 +180,7 @@ namespace Journal
             var back = Small("‹  返回", ()=>{if(MayLeaveRecord())Cancel();});
             back.HorizontalAlignment = HorizontalAlignment.Left;
             DockTop(root, Gap(back, 0, 0, 0, 12));
-            DockTop(root, Gap(V(T(existing == null ? "标记为" + Done(pick.Kind) : "编辑我的记录", 25, Ink, true),
+            DockTop(root, Gap(V(HeadingText(existing == null ? "标记为" + Done(pick.Kind) : "编辑我的记录", 25),
                 Gap(ChineseTitles.Label(pick, online, 19, Ink), 0, 8), T("评分和感想可以以后再补。", 12, Muted)), 0, 0, 0, 12));
             Lens editions=null;
             bool changedEdition=false;
@@ -346,17 +360,36 @@ new Selection{Id="pfreaders25",Kind="音乐",Form="专辑",Name="Pitchfork · �
 new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史上最佳100张独立摇滚专辑",Site="Pitchfork",Edition="2026 年编辑评选",Url="https://pitchfork.com/story/the-100-best-indie-rock-albums-of-all-time/",Rule="原站入口"}};
         internal void Discovery()
         {
-            var p = DiscoverFrame("榜单与选集", Assets.Loaded?"已载入本地榜单。可查看快照、收藏、勾选两份比较共同收录。":"原站入口标注原版参考期次，网页可能已更新。导入或自建榜单后可查看进度、收藏和比较。", 1);
-            DockTop(p, Gap(Wrap(Small("新建选集",()=>ListWindow().ShowDialog()),Small("历史版本",()=>FolderOpen(Shelves.HistoryDir(path))),Small("导入榜单快照…", ImportChart)), 0, 1, 0, 4));
+            var create = Small("新建选集", () => ListWindow().ShowDialog());
+            create.Background = B(Green);
+            create.Foreground = B("#FFFFFF");
+            var actions = H(Small("历史版本", () => FolderOpen(Shelves.HistoryDir(path))),
+                Gap(Small("导入榜单快照…", ImportChart), 8, 0, 8), create);
+            var intro = Assets.Loaded ? "已载入本地榜单。勾选两份或更多选集，查看共同收录的作品。" :
+                (PublicOptions.Offline ? "原站链接需联网，所列期次供参考。" : "原站榜单仅提供链接，所列期次供参考。") +
+                "导入或自建榜单后可收藏和比较。";
+            var p = DiscoverFrame("榜单与选集", intro, 1, actions);
             IEnumerable<Selection> Gallery() => Shelves.Gallery(favOnly, lib.Favorites).Concat(favOnly || Shelves.Builtin.Any() ? Array.Empty<Selection>() : SiteCards);
             var seenWorks = Shelves.Index(lib.Works.Select(Pick.From));
-            var category = Combo(new[] { "全部", "影视", "书籍", "音乐" }, galleryKind);
+            var category = Name(Combo(new[] { "全部", "影视", "书籍", "音乐" }, galleryKind), "筛选作品类别");
             string[] ShelfTypes() => new[]{WorkTypes.All}.Concat(Gallery().Where(s=>galleryKind=="全部" || s.Kind==galleryKind)
                 .Select(s=>WorkTypes.Normalize(s.Kind,s.Form)).Where(Data.Filled).Distinct()).ToArray();
             var typeBox=Name(Combo(ShelfTypes(),shelfType),"筛选选集细分类");
-            var bySite = Combo(new[] { "全部渠道" }.Concat(Gallery().Select(s => s.Site).Distinct()).ToArray(), shelfSite);
-            var queryBox = Name(Box(shelfQuery), "搜选集名称、渠道、年份、单曲或专辑");
+            var bySite = Name(Combo(new[] { "全部渠道" }.Concat(Gallery().Select(s => s.Site).Distinct()).ToArray(), shelfSite), "来源渠道");
+            var queryBox = Name(Box(shelfQuery), "搜选集、年份或类型");
             queryBox.ToolTip = "搜选集名称、渠道、年份、单曲或专辑";
+            queryBox.Padding = new Thickness(32, 5, 8, 5);
+            var search = new Grid();
+            search.Children.Add(queryBox);
+            var glass = Icon("search", Muted, 14);
+            glass.HorizontalAlignment = HorizontalAlignment.Left;
+            glass.IsHitTestVisible = false;
+            search.Children.Add(Gap(glass, 10));
+            var hint = T("搜选集、年份或类型", 12, Muted);
+            hint.TextWrapping = TextWrapping.NoWrap;
+            hint.TextTrimming = TextTrimming.CharacterEllipsis;
+            hint.IsHitTestVisible = false;
+            search.Children.Add(Gap(hint, 33, 0, 6));
             var fav = new CheckBox
             {
                 Content = "只看已收藏",
@@ -370,12 +403,21 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                     RowsPage("共同收录", string.Join("  ∩  ", sets.Select(s => s.Label)), Shelves.Common(sets), () => Discovery(), 1);
             });
             compareBtn.IsEnabled = compare.Count >= 2;
-            DockTop(p, Gap(Pair(Field("搜选集、年份或类型", queryBox), Field("来源渠道", bySite)), 0, 0, 0, 4));
-            DockTop(p, Gap(Wrap(category, typeBox, fav, compareBtn, Small("清空勾选", () =>
+            var filters = Columns("1.6*", "86", "136", "*");
+            At(filters, search, 0);
+            At(filters, Gap(category, 8), 1);
+            At(filters, Gap(typeBox, 8), 2);
+            At(filters, Gap(bySite, 8), 3);
+            DockTop(p, filters);
+            var count = T("", 13, Muted);
+            var compareTools = H(compareBtn, Gap(Small("清空勾选", () =>
             {
                 compare.Clear();
                 Discovery();
-            })), 0, 0, 0, 8));
+            }), 8));
+            if (!Shelves.All.Any() && compare.Count == 0)
+                compareTools.Visibility = Visibility.Collapsed;
+            DockTop(p, Gap(Ends(H(count, Gap(fav, 18)), compareTools), 0, 12, 0, 12));
             var box = V();
             p.Children.Add(Scroll(box));
             Action draw = null;
@@ -383,15 +425,31 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
             {
                 box.Children.Clear();
                 var a = Gallery().Where(s => (galleryKind == "全部" || s.Kind == galleryKind) && (shelfType==WorkTypes.All || shelfType==WorkTypes.Normalize(s.Kind,s.Form)) && (shelfSite == "全部渠道" || shelfSite == s.Site) && Pick.Norm(s.Label + s.Edition + s.Kind + s.Form + s.Rule).Contains(Pick.Norm(shelfQuery))).ToList();
+                hint.Visibility = queryBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+                count.Text = "共 " + a.Count + " 份";
                 if (a.Count == 0)
-                    box.Children.Add(T("暂无匹配选集。可清空筛选、新建选集或导入榜单快照。", 14, Muted));
+                    box.Children.Add(Card(T("没有匹配的选集。试试其他关键词，或放宽筛选条件。", 14, Muted)));
                 foreach (var s in a)
                 {
-                    if (SiteCards.Contains(s)) {
-                        var link=Small("原站查看 ↗",()=>Browse(this,s.Url));
-                        link.IsEnabled=!PublicOptions.Offline;
-                        var row=V(T(s.Site+"   ·   "+s.Edition+"   ·   "+s.Form,12,Accent(s.Kind)),Gap(T(s.Name,18,Ink,true),0,4),Wrap(link,T(PublicOptions.Offline?"离线中，联网后可访问":"仅链接，未附排名",12,Muted)));
-                        box.Children.Add(Gap(Card(row,White,14),0,0,4,8));continue;
+                    if (SiteCards.Contains(s))
+                    {
+                        var link = Small("原站查看 ↗", () => Browse(this, s.Url));
+                        link.VerticalAlignment = VerticalAlignment.Center;
+                        link.IsEnabled = !PublicOptions.Offline;
+                        link.ToolTip = PublicOptions.Offline ? "离线中，联网后可访问" : "仅链接，未附排名";
+                        ToolTipService.SetShowOnDisabled(link, true);
+                        var symbol = Card(Icon(s.Kind, Accent(s.Kind), 21), Tint(s.Kind), 0, null);
+                        symbol.Width = symbol.Height = 44;
+                        symbol.HorizontalAlignment = HorizontalAlignment.Left;
+                        var info = V(T(s.Name, 16, Ink, true), Gap(T(s.Site + "  ·  " + s.Form, 12, Muted), 0, 4));
+                        info.VerticalAlignment = VerticalAlignment.Center;
+                        var row = Columns("59", "2.5*", "*", "Auto");
+                        At(row, symbol, 0);
+                        At(row, Gap(info, 0, 0, 12), 1);
+                        At(row, Gap(T(s.Edition, 12, Muted), 0, 0, 12), 2);
+                        At(row, link, 3);
+                        box.Children.Add(Gap(Card(row, White, 14), 0, 0, 4, 8));
+                        continue;
                     }
                     var cb = new CheckBox
                     {
