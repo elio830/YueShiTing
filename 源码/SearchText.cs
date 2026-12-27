@@ -13,6 +13,7 @@ namespace Journal
         readonly CreditPair[] creditPairs;
         readonly SearchText quotedTitle;
         readonly string quotedCredit;
+        readonly string spacedQuote, trailingSymbol, symbolCredit;
         readonly bool creditFirst;
         internal bool HasCredit => quotedTitle!=null && quotedCredit.Length>0;
 
@@ -28,9 +29,22 @@ namespace Journal
             if(close<=open+1 || (creditFirst ? open==0 || close!=raw.Length-1 : open!=0 || close==raw.Length-1))return false;
             return TitleKey(raw.Substring(open+1,close-open-1))==quotedTitle.Key && TitleKey(raw)==Key;
         }
+        // In "陶渊明 读《山海经》" the last pair of brackets belongs to the
+        // title itself. Only split on the whitespace immediately preceding
+        // that complete title and require the remaining name to match.
+        internal bool SpacedQuote(string value,string[] creators)
+        {
+            if(spacedQuote==null || string.IsNullOrEmpty(value) || !value.Contains("《"))return false;
+            string title=value.Trim();
+            int cut=spacedQuote.Length-title.Length;
+            if(cut<2 || title.IndexOf('《')<1 || !char.IsWhiteSpace(spacedQuote[cut-1]) ||
+                !spacedQuote.EndsWith(title,StringComparison.Ordinal))return false;
+            return ExactCredit(Catalog.SearchKey(spacedQuote.Substring(0,cut)),creators)==8;
+        }
         internal int ListedRank(Pick p,string[] titles,string[] creators,string[] hints)
         {
             if(HasCredit && Array.IndexOf(titles,Key)>=0 && (LiteralTitle(p.Title) || LiteralTitle(p.Local)))return 8;
+            if(spacedQuote!=null && (SpacedQuote(p.Title,creators) || SpacedQuote(p.Local,creators)))return 8;
             return WorkRank(titles,creators,hints);
         }
         readonly struct CreditPair
@@ -67,12 +81,31 @@ namespace Journal
                 {
                     var before=quote.Groups[1].Success; creditFirst=before;
                     var names=quote.Groups[before?1:4].Value.Trim();
+                    if(before && names.Any(char.IsWhiteSpace))spacedQuote=query.Trim();
                     if(before && names.Length>=3 && names.EndsWith("的",StringComparison.Ordinal))names=names.Substring(0,names.Length-1);
                     quotedTitle=new SearchText(quote.Groups[before?2:3].Value,token);
                     quotedCredit=Catalog.SearchKey(names);
                     creditPairs=Regex.Matches(names,@"\s*(?:[、，；/／&＆]|(?i:\band\b)|和|与|與)\s*|\s+").Cast<Match>().Take(12)
                         .Select(m=>new CreditPair(Catalog.SearchKey(names.Substring(0,m.Index)),Catalog.SearchKey(names.Substring(m.Index+m.Length))))
                         .Where(p=>p.Left.Length>=2 && p.Right.Length>=2 && p.Left!=p.Right).ToArray();
+                }
+            }
+            // A separated punctuation-only work such as "陈奕迅 ?" needs its
+            // original symbols. Do not strip punctuation from other names.
+            if(!HasCredit && !symbolTitle && query!=null && query.Length<=200)
+            {
+                var raw=query.Trim();
+                if(raw.Length>2 && (char.IsPunctuation(raw[raw.Length-1]) || char.IsSymbol(raw[raw.Length-1])))
+                {
+                    int sep=raw.Length-1;
+                    while(sep>0 && (char.IsPunctuation(raw[sep]) || char.IsSymbol(raw[sep]) || char.IsWhiteSpace(raw[sep])))sep--;
+                    int space=sep+1;
+                    while(space<raw.Length && !char.IsWhiteSpace(raw[space]))space++;
+                    if(space<raw.Length && raw.Length-space<=65)
+                    {
+                        trailingSymbol=TitleKey(raw.Substring(space+1));
+                        symbolCredit=Catalog.SearchKey(raw.Substring(0,space));
+                    }
                 }
             }
             words = Regex.Matches(query ?? "", @"[\p{L}\p{M}\p{N}]+").Cast<Match>()
@@ -168,6 +201,8 @@ namespace Journal
             token.ThrowIfCancellationRequested();
             if(Key.Length==0)return 0;
             if(symbolTitle)return Array.IndexOf(titles,Key)>=0?8:0;
+            if(trailingSymbol!=null && Array.IndexOf(titles,trailingSymbol)>=0 &&
+                ExactCredit(symbolCredit,creators)==8)return 8;
             int best=0;
             foreach(var raw in titles)
             {

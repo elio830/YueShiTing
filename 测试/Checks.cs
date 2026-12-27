@@ -574,6 +574,36 @@ namespace Journal {
                 Catalog.PickSearchRank(named,new Pick{Title="北山《来信》",Kind="书籍",By="南川"})==8 &&
                 Catalog.PickSearchRank(named,new Pick{Title="来信",Kind="书籍",By="北山"})==8,
                 "精确识别带书名号的题名，同时保持外部署名约束");
+            var nova=Catalog.LocalSearch("Pizzicato Five Bossa Nova 2001","音乐").FirstOrDefault();
+            check(nova?.MusicGroup=="42e01b2f-e278-3672-94e4-6123ae2559ce" && nova.Year=="1993" &&
+                Catalog.LocalSearch("Pizzicato Five 的 Bossa Nova 2001","音乐").FirstOrDefault()?.MusicGroup==nova.MusicGroup,
+                "作者与题名合查时区分题名中的年份和实际发行年份");
+            check(!Catalog.LocalSearch("Pizzicato Five Bossa Nova（2001）","音乐").Any(m=>m.MusicGroup==nova.MusicGroup) &&
+                !Catalog.LocalSearch("Pizzicato Five Bossa Nova 2002","音乐").Any(m=>m.MusicGroup==nova.MusicGroup) &&
+                !Catalog.LocalSearch("另一位乐手 Bossa Nova 2001","音乐").Any(m=>m.MusicGroup==nova.MusicGroup),
+                "明确的版本年份、错年份或错署名不能命中相邻发行组");
+            check(Catalog.LocalSearch("1975乐团 The 1975","音乐").FirstOrDefault()?.MusicGroup=="cbbe5df6-08b8-4181-8aae-461a6ae9790d" &&
+                Catalog.LocalSearch("Nico June 1, 1974","音乐").FirstOrDefault()?.MusicGroup=="999eb05a-f6c4-34f8-abba-56dfd24e8b3d",
+                "人名和题名可同时带数字，联合署名也能识别完整日期");
+            check(Catalog.LocalSearch("奥威尔 1984","书籍").Any(m=>m.Wikidata=="Q208460" || m.Ol=="OL1168083W") &&
+                Catalog.LocalSearch("Taylor Swift 1989","音乐").FirstOrDefault()?.Year=="2014" &&
+                Catalog.LocalSearch("泰坦尼克号（1997）","影视").FirstOrDefault()?.Year=="1997",
+                "数字别名和发行年份均能检索");
+            check(Catalog.LocalSearch("陈奕迅 ？","音乐").FirstOrDefault()?.MusicGroup=="f9a5860a-dd8d-4d9e-9f74-f8a29a2f250f" &&
+                Catalog.LocalSearch("诗格洛丝 ( )","音乐").FirstOrDefault()?.MusicGroup=="950a650b-1e8d-3097-92af-9f7686bba4f1" &&
+                Catalog.LocalSearch("滨崎步 &","音乐").FirstOrDefault()?.MusicGroup=="8e5b30ed-a82d-3a29-9b70-03583d422c0c" &&
+                Catalog.LocalSearch("艾德·希兰 -","音乐").FirstOrDefault()?.MusicGroup=="d5101629-37e2-4a85-b4d5-9df087767e88",
+                "空格分隔的全角问号、括号和标点作品可直达原发行组");
+            check(!Catalog.LocalSearch("陈奕迅 !","音乐").Any(m=>m.MusicGroup=="f9a5860a-dd8d-4d9e-9f74-f8a29a2f250f") &&
+                !Catalog.LocalSearch("虚构姓名戊寅乙 ？","音乐").Any(m=>m.MusicGroup=="f9a5860a-dd8d-4d9e-9f74-f8a29a2f250f"),
+                "标点和署名均需匹配");
+            check(Catalog.LocalSearch("陶渊明 读《山海经》","书籍").FirstOrDefault()?.Wikidata=="Q18901833" &&
+                Catalog.LocalSearch("市川昆 1976年版的《犬神家的一族》","影视").FirstOrDefault()?.Imdb=="tt0074691" &&
+                !Catalog.LocalSearch("杜甫 读《山海经》","书籍").Any(m=>m.Wikidata=="Q18901833"),
+                "作者加自带书名号的完整题名不会拆错署名");
+            check(Catalog.LocalSearch("披头士乐队 摘录自电影《艰难的夜晚》","音乐").FirstOrDefault()?.MusicGroup=="686638a8-29d9-3f07-9f70-6ae7686ade89" &&
+                Catalog.LocalSearch("披头士乐队 摘录自专辑《艰难的夜晚》","音乐").FirstOrDefault()?.MusicGroup=="7b07f9f1-677f-386a-a321-80b32b73f4b0",
+                "人名结合限定词仍区分电影与专辑的发行组");
             var collections=Catalog.LocalSearch("Greatest Hits","音乐");
             check(collections.Count>16 && collections.Count<=48 &&
                 collections.Skip(16).All(m=>Catalog.SearchRank("Greatest Hits",m)==8) &&

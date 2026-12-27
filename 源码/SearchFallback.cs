@@ -478,9 +478,30 @@ namespace Journal
         }
 
         // Keep literal titles such as "Blade Runner 2049" and title/artist queries such as "Taylor Swift 1989".
-        static bool LiteralYearTitle(IEnumerable<MatchItem> hits,string query,string year) =>
-            hits.Any(m=>QueryExact(m,query) || m.SearchAliases?.Contains(SearchKey(query))==true ||
-                Titles(m).Any(n=>SearchKey(n)==year) && SearchRank(query,m)>=6);
+        static bool LiteralYearTitle(IEnumerable<MatchItem> hits,string query,string year)
+        {
+            var key=SearchKey(query);
+            bool explicitYear=query.EndsWith(")",StringComparison.Ordinal) || query.EndsWith("）",StringComparison.Ordinal);
+            foreach(var m in hits)
+            {
+                if(QueryExact(m,query) || m.SearchAliases?.Contains(key)==true ||
+                    Titles(m).Any(n=>SearchKey(n)==year) && SearchRank(query,m)>=6)return true;
+                // "Pizzicato Five Bossa Nova 2001" includes the title's year.
+                // Require the entire name plus an attested title, never a
+                // partial match or a year supplied in parentheses.
+                if(explicitYear || !Data.Filled(m.Who))continue;
+                foreach(var title in Titles(m).Select(SearchKey).Concat(m.SearchAliases??Array.Empty<string>()))
+                {
+                    if(string.IsNullOrEmpty(title) || title.Length<year.Length || title.Length>=key.Length ||
+                        !title.EndsWith(year,StringComparison.Ordinal) || !key.EndsWith(title,StringComparison.Ordinal))continue;
+                    string by=key.Substring(0,key.Length-title.Length);
+                    var names=LookupNames(m.Who,m.Kind,true);
+                    if(names.Contains(by) || by.Length>=3 && by.EndsWith("的",StringComparison.Ordinal) &&
+                        names.Contains(by.Substring(0,by.Length-1)))return true;
+                }
+            }
+            return false;
+        }
 
         internal static List<MatchItem> LocalSearch(string q, string kind, string year = null, CancellationToken token=default)
         {

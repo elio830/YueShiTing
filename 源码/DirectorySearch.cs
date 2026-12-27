@@ -215,6 +215,7 @@ namespace Journal
             if(Array.IndexOf(titles,text.Key)>=0 && (!text.HasCredit || Titles(m).Any(text.LiteralTitle)))return 8;
             var creators=LookupNames(m.Who,m.Kind,true);
             if(m.Kind=="书籍")creators=creators.Concat(new[]{m.Publisher,m.Translator}.Where(Data.Filled).Select(SearchKey)).ToArray();
+            if(text.HasCredit && Titles(m).Any(name=>text.SpacedQuote(name,creators)))return 8;
             return text.WorkRank(titles,creators,SearchHints(m.SearchAliases,titles));
         }
         static async Task<List<MatchItem>> NeoPage(string q,string kind,string category,CancellationToken t,int seconds)
