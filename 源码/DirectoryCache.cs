@@ -20,6 +20,12 @@ namespace Journal
         static Dictionary<string,CreditPage> pages=new Dictionary<string,CreditPage>();
         static string creditLocation;
         static ILookup<string,CreditPage> cachedAliases;
+        static int creditRevision;
+        // A local search may run after the user imports or updates an alias.
+        internal static int CreditRevision
+        {
+            get { lock (creditLock) { OpenCreditCache(); return creditRevision; } }
+        }
         static string[] DirectoryCreatorKeys(string creator,string kind)
         {
             var primary=CreatorKeys(creator); if(!Data.Filled(creator))return primary;
@@ -47,12 +53,12 @@ namespace Journal
         {
             var aliases=p.Person.Names().Select(PersonKey).Where(Data.Filled).Distinct().ToArray();
             p.Titles=p.Works.Select(w=>Tuple.Create(w,SearchKey(w.Title),SearchKey(w.Local),aliases)).ToArray();
-            pages[PageKey(p.Person)]=p;cachedAliases=null;
+            pages[PageKey(p.Person)]=p;cachedAliases=null;creditRevision++;
         }
         static void OpenCreditCache()
         {
             var dir=Path.Combine(CacheDir,"署名目录"); if(dir==creditLocation)return;
-            creditLocation=dir; pages.Clear();cachedAliases=null; if(!Directory.Exists(dir))return;
+            creditLocation=dir; pages.Clear();cachedAliases=null; creditRevision++; if(!Directory.Exists(dir))return;
             try { foreach(var f in new DirectoryInfo(dir).EnumerateFiles("*.json").OrderByDescending(x=>x.LastWriteTimeUtc).Take(64)) try {
                 if(f.Length>1800000)continue;
                 using(var input=f.OpenRead()) {

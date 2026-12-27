@@ -9,19 +9,76 @@ namespace Journal
         internal readonly string Key, Reference;
         internal readonly SearchPart Part;
         readonly string[] words;
-        readonly bool numbered;
+        readonly bool numbered, symbolTitle;
+        readonly CreditPair[] creditPairs;
+        readonly SearchText quotedTitle;
+        readonly string quotedCredit;
+        readonly bool creditFirst;
+        internal bool HasCredit => quotedTitle!=null && quotedCredit.Length>0;
+
+        // A title such as 读《山海经》 contains lettering outside its own
+        // brackets. Require both the full spelling and the same bracketed
+        // section before treating the apparent credit as part of the title.
+        internal bool LiteralTitle(string value)
+        {
+            if(!HasCredit || string.IsNullOrEmpty(value))return false;
+            if(value.IndexOf('《')<0)return false;
+            var raw=value.Trim();
+            int open=raw.IndexOf('《'),close=raw.IndexOf('》',open+1);
+            if(close<=open+1 || (creditFirst ? open==0 || close!=raw.Length-1 : open!=0 || close==raw.Length-1))return false;
+            return TitleKey(raw.Substring(open+1,close-open-1))==quotedTitle.Key && TitleKey(raw)==Key;
+        }
+        internal int ListedRank(Pick p,string[] titles,string[] creators,string[] hints)
+        {
+            if(HasCredit && Array.IndexOf(titles,Key)>=0 && (LiteralTitle(p.Title) || LiteralTitle(p.Local)))return 8;
+            return WorkRank(titles,creators,hints);
+        }
+        readonly struct CreditPair
+        {
+            internal readonly string Left,Right;
+            internal CreditPair(string left,string right){Left=left;Right=right;}
+        }
         readonly System.Threading.CancellationToken token;
+        // ID and spelling normalization still ignores punctuation. In title
+        // searches a punctuation-only album name is meaningful in its own right.
+        internal static string TitleKey(string title) => TitleKey(title,Catalog.SearchKey(title));
+        internal static string TitleKey(string title,string key)
+        {
+            if(key.Length!=0 && key!="and" || string.IsNullOrWhiteSpace(title) || title.Length>64)return key;
+            var text=Data.NormalizeText(title,System.Text.NormalizationForm.FormKC).Trim();
+            if(text.StartsWith("《",StringComparison.Ordinal) && text.EndsWith("》",StringComparison.Ordinal))
+                text=text.Substring(1,text.Length-2);
+            return text.All(c=>char.IsWhiteSpace(c) || char.IsPunctuation(c) || char.IsSymbol(c)) ?
+                new string(text.Where(c=>!char.IsWhiteSpace(c)).ToArray()) : key;
+        }
+
         internal SearchText(string query,System.Threading.CancellationToken token=default)
         {
             this.token=token;
-            Key = Catalog.SearchKey(query);
+            Key = TitleKey(query);
+            symbolTitle=Key.Length>0 && Key.All(c=>char.IsPunctuation(c) || char.IsSymbol(c));
             numbered=Key.Any(char.IsDigit);
             if(numbered || query?.Contains("/")==true)Reference=Catalog.ReferenceKey(query);
             Part=SearchPart.Parse(query);
+            if(query!=null && query.Length<=200 && query.Contains("《"))
+            {
+                var quote=Regex.Match(query.Trim(),@"^([^《》]+)《([^《》]+)》$|^《([^《》]+)》([^《》]+)$");
+                if(quote.Success)
+                {
+                    var before=quote.Groups[1].Success; creditFirst=before;
+                    var names=quote.Groups[before?1:4].Value.Trim();
+                    if(before && names.Length>=3 && names.EndsWith("的",StringComparison.Ordinal))names=names.Substring(0,names.Length-1);
+                    quotedTitle=new SearchText(quote.Groups[before?2:3].Value,token);
+                    quotedCredit=Catalog.SearchKey(names);
+                    creditPairs=Regex.Matches(names,@"\s*(?:[、，；/／&＆]|(?i:\band\b)|和|与|與)\s*|\s+").Cast<Match>().Take(12)
+                        .Select(m=>new CreditPair(Catalog.SearchKey(names.Substring(0,m.Index)),Catalog.SearchKey(names.Substring(m.Index+m.Length))))
+                        .Where(p=>p.Left.Length>=2 && p.Right.Length>=2 && p.Left!=p.Right).ToArray();
+                }
+            }
             words = Regex.Matches(query ?? "", @"[\p{L}\p{M}\p{N}]+").Cast<Match>()
                 .Select(m => Catalog.SearchKey(m.Value)).Where(Data.Filled).Distinct().ToArray();
         }
-        internal bool Matches(params string[] fields) => Rank(fields.Select(Catalog.SearchKey).ToArray()) > 0;
+        internal bool Matches(params string[] fields) => Rank(fields.Select(TitleKey).ToArray()) > 0;
         // A title fragment may end in a number, but never in the middle of one.
         static int Position(string field,string word)
         {
@@ -41,6 +98,22 @@ namespace Journal
             foreach(var field in fields)if(field!=null && Position(field,word)>=0)return true;
             return false;
         }
+        static readonly char[] specialLatin="øłđðßœæı".ToCharArray();
+        // Input suggestions only. The canonical keys used for editions and authors stay unchanged.
+        internal static string LatinSpelling(string key)
+        {
+            if(string.IsNullOrEmpty(key) || key.IndexOfAny(specialLatin)<0)return key;
+            return key.Replace("ø","o").Replace("ł","l").Replace("đ","d").Replace("ð","d")
+                .Replace("ß","ss").Replace("œ","oe").Replace("æ","ae").Replace("ı","i");
+        }
+        static int ExactCredit(string credit,string[] creators)
+        {
+            if(string.IsNullOrEmpty(credit))return 0;
+            if(Array.IndexOf(creators,credit)>=0)return 8;
+            if(credit.Length>=4)
+                foreach(var name in creators)if(LatinSpelling(name)==credit)return 6;
+            return 0;
+        }
         int CreditRank(string title,string[] creators)
         {
             if(title.Length==0 || creators.Length==0 || Key.Length<=title.Length)return 0;
@@ -48,7 +121,8 @@ namespace Journal
             if(!before && !Key.StartsWith(title,StringComparison.Ordinal))return 0;
             string credit=before?Key.Substring(0,Key.Length-title.Length):Key.Substring(title.Length);
             if(before && credit.Length>=3 && credit.EndsWith("的",StringComparison.Ordinal))credit=credit.Substring(0,credit.Length-1);
-            if(Array.IndexOf(creators,credit)>=0)return 8;
+            int rank=ExactCredit(credit,creators);
+            if(rank>0)return rank;
             return title.Length>=2 && credit.Length>=2 && Contains(creators,credit)?6:0;
         }
 
@@ -71,6 +145,20 @@ namespace Journal
 
         internal int WorkRank(string[] titles,string[] creators,string[] hints=null)
         {
+            if(HasCredit)
+            {
+                // A credit explicitly outside the title brackets is a separate constraint.
+                // It cannot be satisfied by a substring of a different full name.
+                int title=quotedTitle.WorkRank(titles,Array.Empty<string>(),hints);
+                if(title==0)return 0;
+                int match=ExactCredit(quotedCredit,creators);
+                if(match==0)foreach(var pair in creditPairs)
+                {
+                    int left=ExactCredit(pair.Left,creators);
+                    if(left>0)match=Math.Max(match,Math.Min(7,Math.Min(left,ExactCredit(pair.Right,creators))));
+                }
+                return Math.Min(match,title);
+            }
             int rank=TitleRank(titles,creators);
             if(rank>=7 || hints==null || hints.Length==0)return rank;
             return Math.Max(rank,Math.Min(7,TitleRank(hints,creators)));
@@ -79,12 +167,13 @@ namespace Journal
         {
             token.ThrowIfCancellationRequested();
             if(Key.Length==0)return 0;
+            if(symbolTitle)return Array.IndexOf(titles,Key)>=0?8:0;
             int best=0;
             foreach(var raw in titles)
             {
                 if(string.IsNullOrEmpty(raw))continue;
                 if(raw==Key)return 8;
-                if(Part!=null && raw.Length>=2 && Key.Length>=raw.Length+2)
+                if(Part!=null && Key.Length>=raw.Length+2)
                     best=Math.Max(best,CreditRank(raw,creators));
                 var title=Part==null?raw:Part.Align(raw);
                 if(title==null)continue;
@@ -169,12 +258,16 @@ namespace Journal
         }
         internal int Suggest(params string[] fields)
         {
-            var keys=fields.Where(s=>s!=null).Select(Catalog.SearchKey).ToArray();
+            var keys=fields.Where(s=>s!=null).Select(TitleKey).ToArray();
             int rank=Rank(keys);return rank>0?rank*2:Near(keys);
         }
         internal int Rank(params string[] keys)
         {
             if(Key.Length==0)return 1;
+            // A creator followed by a symbol title otherwise looks like only
+            // the name. Let WorkRank check the title and the credit together.
+            if(quotedTitle!=null && quotedTitle.symbolTitle)return 0;
+            if(symbolTitle)return Array.IndexOf(keys,Key)>=0?4:0;
             int best=0;
             foreach(var key in keys)
             {

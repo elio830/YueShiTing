@@ -66,7 +66,7 @@ namespace Journal
             var a = Catalog.ChartSeed(incoming);
             var b = Catalog.ChartSeed(current);
             bool Edition(MatchItem m) => Data.Filled(m.Douban) || Data.Filled(m.Isbn) ||
-                Catalog.NeoKey(m.Key, "书籍") || m.Key.StartsWith("/ebook/");
+                Catalog.NeoKey(m.Key, "书籍") || m.Key.StartsWith("/ebook/") || m.Key.StartsWith("/edition/");
             return !Edition(a) || !Edition(b) || Catalog.ChartLink(a, b);
         }
 

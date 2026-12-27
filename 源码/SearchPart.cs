@@ -56,7 +56,7 @@ namespace Journal
         internal static SearchPart Parse(string raw)
         {
             if(string.IsNullOrEmpty(raw) || raw.Length>200)return null;
-            var value=raw.Normalize(NormalizationForm.FormKC).ToLowerInvariant();
+            var value=Data.NormalizeText(raw, NormalizationForm.FormKC).ToLowerInvariant();
             foreach(Match m in query.Matches(value))
             {
                 if(m.Index<2)continue;

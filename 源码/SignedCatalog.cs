@@ -47,6 +47,7 @@ namespace Journal
             var result=new List<Pick>();
             if(album?.Kind!="音乐" || (album.Form!="音乐专辑" && album.Form!="EP") ||
                 !Data.Filled(album.Who) || !Data.Filled(raw) || raw.Length>16000 ||
+                Signatures(album.Who).Skip(1).Any() ||
                 Is(album.Who,@"(?i)^(various( artists)?|群星|合辑|合輯|V\.?A\.?)$"))return result;
             var seen=new HashSet<string>();
             foreach(var line in raw.Split('\n')){

@@ -23,7 +23,7 @@ namespace Journal
                              Regex.Replace(b ?? "", "^the ", "", RegexOptions.IgnoreCase));
 
         internal static bool SameOriginalAlbum(MatchItem source, MatchItem match) =>
-            match != null && source.Kind=="音乐" && match.Kind=="音乐" &&
+            match != null && source?.Kind=="音乐" && match.Kind=="音乐" && !LinkConflict(source,match) &&
             WorkTypes.FromMatch(source) == "专辑" && WorkTypes.FromMatch(match) == "专辑" &&
             Is(source.Year, @"^\d{4}$") && source.Year == match.Year &&
             (LennonAlbum(source) && LennonAlbum(match) ||
@@ -102,6 +102,7 @@ namespace Journal
                         if(match!=null)return match;
                     }
                 }
+                catch(AccessRestrictedException){throw;}
                 catch { t.ThrowIfCancellationRequested(); }
             }
             if(!responded)throw new System.IO.IOException("专辑目录暂不可用");

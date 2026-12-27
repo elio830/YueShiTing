@@ -17,7 +17,7 @@ namespace Journal
         internal const string RymChartUrl = "https://github.com/okanitobe/RateYourMusic/blob/c861a2027b77faebe7e5a116301ac025733e1aca/Kaggle%20uploads/rym_clean1.csv";
         internal const string RymChartDate = "2022-03-14";
         internal static string RymArchiveLabel(Rating r) => r?.Via == RymStudyUrl ? "研究快照" : r?.Via == RymChartUrl ? "榜单快照" : null;
-        static string AlbumField(string s) => Regex.Replace(s.Trim().Normalize(NormalizationForm.FormKC).Replace('’', '\''), @"\s+", " ");
+        static string AlbumField(string s) => Regex.Replace(Data.NormalizeText(s.Trim(), NormalizationForm.FormKC).Replace('’', '\''), @"\s+", " ");
         static string ArchiveTokens(string s) => Regex.Replace(AlbumField(s), @"[\p{P}\s]+", " ").Trim();
         static string AlbumKey(string who, string title, string year, bool tokens = false) =>
             (tokens ? ArchiveTokens(who) : AlbumField(who)) + "\t" + (tokens ? ArchiveTokens(title) : AlbumField(title)) + "\t" + year;
@@ -81,20 +81,11 @@ namespace Journal
                     Date = day, Via = via, Votes = matches[0].Length == 5 ? Count(matches[0][4]) : null, Url = page ?? via });
         }
 
-        static long rymRestrictedUntil;
         internal static async Task ReadRymOriginal(Snapshot part, string page, CancellationToken t)
         {
-            if (DateTime.UtcNow.Ticks < Interlocked.Read(ref rymRestrictedUntil)) throw new AccessRestrictedException();
-            try
-            {
-                var raw = await Bytes(page, t, seconds:5, limit:2200000).ConfigureAwait(false);
-                ReadRymRating(part,page,Encoding.UTF8.GetString(raw));
-            }
-            catch (AccessRestrictedException)
-            {
-                Interlocked.Exchange(ref rymRestrictedUntil,DateTime.UtcNow.AddMinutes(5).Ticks);
-                throw;
-            }
+            // SourceTraffic owns the server's deadline and the reason shown in Settings.
+            var raw = await Bytes(page, t, seconds:5, limit:2200000).ConfigureAwait(false);
+            ReadRymRating(part,page,Encoding.UTF8.GetString(raw));
         }
 
         internal static void ReadRymRating(Snapshot part, string page, string html)

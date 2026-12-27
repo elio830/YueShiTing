@@ -49,7 +49,7 @@ namespace Journal {
             var type=S(row,"primary-type"); var name=S(row,"title");var artist=string.Join("、",Rows(row,"artist-credit").Select(a=>S(a,"name")));
             if(!Data.Filled(artist)||!Data.Filled(name)||!(new[]{"Album","Single","EP"}).Contains(type))continue;
             var found=LocalItem(new Pick{Kind="音乐",Form=type=="Album"?"专辑":type=="Single"?"单曲":"EP",Title=name,By=artist,Year=G(S(row,"first-release-date"),@"^(\d{4})")});
-            if(type=="Album" && Guid.TryParseExact(S(row,"id"),"D",out var id))found.MusicGroup=id.ToString("D");
+            if(Guid.TryParseExact(S(row,"id"),"D",out var id) && id!=Guid.Empty)found.MusicGroup=id.ToString("D");
             list.Add(found);
         }
         return list;

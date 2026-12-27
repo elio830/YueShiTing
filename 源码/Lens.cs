@@ -159,7 +159,7 @@ namespace Journal
                 if (chartRefresh != null && online)
                     RefreshChart();
                 else if (Picked != null)
-                    Select(Picked);
+                    SelectItem(Picked,Current?.ReferenceEdition==true);
                 else
                     Search(query, kind, creator);
             }));
@@ -181,7 +181,7 @@ namespace Journal
             kind = k;
             creator = who;
             previous = old;
-            SavedItem=old?.Item;
+            SavedItem=old?.ReferenceEdition==true ? null : old?.Item;
             if (old == null)
             {
                 Search(q, k, who);
@@ -200,7 +200,7 @@ namespace Journal
                 return;
             }
             if (online && (old.Pending || old.SourcesVersion < Catalog.PublicSourcesVersion || Catalog.OldAlbumCheck(old) || stale || Catalog.MissingBookCommunity(old)))
-                Select(old.Item);
+                SelectItem(old.Item,old.ReferenceEdition);
         }
 
         bool chartUpdating;
@@ -260,7 +260,7 @@ namespace Journal
             int shown=body.Children.OfType<RatingTiles>().SelectMany(g=>g.Children.OfType<Button>()).Count(b=>b.Tag is bool empty && !empty);
             string count=shown==0 ? "" : "  ·  "+shown+" 项评分";
             if (!Data.Filled(s.Status)) return count;
-            if (s.Status.Contains("访问受限")) return count+"  ·  部分来源需稍后核对";
+            if (s.Status.Contains("受限")) return count+"  ·  部分来源需稍后核对";
             return count+"  ·  部分资料待补";
         }
 
@@ -361,7 +361,8 @@ namespace Journal
                     list.All(m=>Catalog.SearchRank(title,m)==1) ? "找到几个近似名称，请核对作品和创作者后选择。" : "请选择你体验的作品，平台资料可能不完整。";
                 if(reference!=null)
                     status.Text=list.Count>0 ? "已按编号匹配。请核对作品和创作者后选择。" :
-                        (online ? "可用来源里没有核对到这个编号。" : "本地目录里没有这个编号。")+"试试作品名加创作者。";
+                        (Catalog.LocalLinkOnly(reference) ? "此链接只查本地目录和导入榜单，未找到对应条目。" :
+                            online ? "可用来源里没有核对到这个编号。" : "本地目录里没有这个编号。")+"试试作品名加创作者。";
                 if(Data.Filled(report.Note))status.Text+="\n"+report.Note;
                 if(seed!=null)status.Text="正在为「"+who+"」的作品选版本。请核对作者与版本；原作目录也保留在候选中。";
                 if(list.Any(Catalog.EditionCandidate) && (kind=="书籍" || list.First().Kind=="书籍"))
@@ -458,11 +459,14 @@ namespace Journal
         }
 
 
-        public async void Select(MatchItem m)
+        public void Select(MatchItem m)=>SelectItem(m,false);
+
+        // Refreshing a suggested edition never confirms it on the reader's behalf.
+        async void SelectItem(MatchItem m,bool reference)
         {
             if(!Accepts(m)){status.Text="这个条目的作品类型与当前记录不同，请选择对应版本。";return;}
             var t = Next();
-            if (m.Kind == "音乐" && previous?.Item.Key == m.Key && !Data.Filled(m.Rym))
+            if (m.Kind == "音乐" && Catalog.SameSnapshotIdentity(previous?.Item,m) && !Data.Filled(m.Rym))
             {
                 m = Data.Copy(m);
                 m.Rym = Catalog.SourcePage(previous, "Rate Your Music");
@@ -470,7 +474,7 @@ namespace Journal
             ChoosingBook=false;
             Picked = m;
             MatchChanged?.Invoke(m);
-            bool same=Catalog.SameSnapshotIdentity(previous?.Item,m);
+            bool same=previous?.ReferenceEdition==reference && Catalog.SameSnapshotIdentity(previous.Item,m);
             var initial = same ? Data.Copy(previous) : new Snapshot
             {
                 Item = m,
@@ -485,6 +489,7 @@ namespace Journal
             if(Catalog.CommunityScore(initial.Item) is Rating community && community.Votes>0)
                 Catalog.MergeScore(initial,community);
             if(thumb!=null) initial.Thumbnail=thumb;
+            initial.ReferenceEdition=reference;
             initial.Pending = Working = online;
             initial.Status = null;
             Catalog.AddChartScores(initial);
@@ -514,16 +519,31 @@ namespace Journal
                 if (!(SynchronizationContext.Current is System.Windows.Threading.DispatcherSynchronizationContext))
                     await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
                 t.ThrowIfCancellationRequested();
-                var update = RatingProgress(m,thumb,t);
-                var s = await Catalog.Collect(m, t, update);
+                Snapshot s;
+                using(var deadline=CancellationTokenSource.CreateLinkedTokenSource(t))
+                {
+                    // Bound the whole detail panel, including wait queues, reviews
+                    // and redirects. Keep what has already been drawn on timeout.
+                    deadline.CancelAfter(TimeSpan.FromSeconds(30));
+                    var update = RatingProgress(m,thumb,deadline.Token,reference);
+                    try
+                    {
+                        s=await SourceTraffic.WaitFor(Catalog.Collect(m,deadline.Token,update),deadline.Token);
+                    }
+                    catch(OperationCanceledException) when(!t.IsCancellationRequested && deadline.IsCancellationRequested)
+                    {
+                        s=Data.Copy(Current);
+                        s.Status=string.Join("；",new[]{s.Status,"部分来源超时，已保留查到的资料，可稍后刷新"}.Where(Data.Filled));
+                    }
+                }
                 if (t.IsCancellationRequested)
                     return;
                 Data.Check(Accepts(s.Item), "来源返回的作品类型与当前记录不同，未绑定该版本。请换个版本。");
                 Working = false;
                 if(s.Thumbnail==null && s.Item.Key==m.Key)s.Thumbnail=thumb;
+                s.ReferenceEdition=reference;
                 Current = Catalog.KeepPrevious(s, previous);
                 Current.Pending = false;
-                Current.ReferenceEdition = false;
                 Current.ChartChecked = chartRefresh != null || Current.ChartChecked;
                 Picked = Current.Item;
                 Draw(Current);
@@ -556,10 +576,11 @@ namespace Journal
             body.Children.Clear();
             heading.Text="平台口碑";
             var m = s.Item;
+            var scores=s.Scores.Where(r=>Catalog.RatingBelongsTo(m,r,r.Site)).ToList();
             var artwork = Pictures.Preview(owner, Pick.From(m), m, s.Thumbnail, online, 119, 144);
             var g = Columns("Auto", "*");
             At(g, Gap(artwork, 0, 0, 14, 0), 0);
-            string identity = s.Scores.Any(r => r.Site == "MusicBrainz") ? "MusicBrainz · 音乐资料" :
+            string identity = scores.Any(r => r.Site == "MusicBrainz") ? "MusicBrainz · 音乐资料" :
                 Catalog.DoubanBook(m) ? "豆瓣读书  /  已选版本" :
                 Catalog.EditionCandidate(m) ? "NeoDB  /  已选版本" :
                 Catalog.DirectoryOnly(m) ? "目录条目  /  未确认平台版本" : "MATCHED RECORD   /   已匹配";
@@ -571,7 +592,7 @@ namespace Journal
             var tiles = new RatingTiles();
             string site = m.Kind == "音乐" ? "Rate Your Music" : "豆瓣";
             string page = Catalog.SourcePage(s, site);
-            var primary = s.Scores.FirstOrDefault(r => r.Site == site);
+            var primary = scores.FirstOrDefault(r => r.Site == site);
             var recorded=primary==null ? SavedRating(site,m) : null;
             bool manual=recorded!=null;
             primary=primary??recorded;
@@ -585,6 +606,8 @@ namespace Journal
             }
 
             var state = s.Status ?? "";
+            if(s.CheckedSources?.TryGetValue(site,out string checkNote)==true && checkNote.Contains(" 未核实，"))
+                state+="；"+checkNote;
 
             string missing = PublicOptions.Offline ? "离线 · 无快照" : page==null ? "原站查看" : "手动选取";
             missing=MissingLabel(site,state,missing);
@@ -596,7 +619,7 @@ namespace Journal
             }, missing, action,manual));
             if (WorkTypes.FromMatch(m)=="专辑")AlbumTiles(tiles,s);
             else {
-            if (m.Kind == "音乐" && !s.Scores.Any(x => x.Site == "豆瓣") && (Catalog.SourcePage(s, "豆瓣") != null || state.Contains("豆瓣 ")))
+            if (m.Kind == "音乐" && !scores.Any(x => x.Site == "豆瓣") && (Catalog.SourcePage(s, "豆瓣") != null || state.Contains("豆瓣 ")))
             {
                 var url = Catalog.SourcePage(s, "豆瓣");
                 var destinationUrl = url ?? "https://search.douban.com/music/subject_search?search_text=" + Uri.EscapeDataString(m.Name+" "+m.Who);
@@ -604,7 +627,7 @@ namespace Journal
                 tiles.Children.Add(ScoreTile("豆瓣", earlier, earlier?.Url??destinationUrl, () => { if (url != null) OpenOriginal(s, "豆瓣", url); else Browse(owner,earlier?.Url??destinationUrl); },
                     MissingLabel("豆瓣",state,"暂无分数"), url == null ? "搜索作品 ↗" : "去原站核对 ↗", earlier!=null));
             }
-            foreach (var r in s.Scores.Where(x => x.Site != site).OrderBy(x => m.Kind=="书籍" && x.Site=="NeoDB" ? -1 : SourceOrder(x.Site)))
+            foreach (var r in scores.Where(x => x.Site != site).OrderBy(x => m.Kind=="书籍" && x.Site=="NeoDB" ? -1 : SourceOrder(x.Site)))
                 tiles.Children.Add(ScoreTile(r.Site, r, r.Url, () => Browse(owner, r.Url)));
             }
             tiles.PlaceAvailableFirst();
@@ -625,7 +648,7 @@ namespace Journal
                 var checks=V();
                 if (Data.Filled(s.Status))
                 {
-                    if (s.Status.Contains("访问受限"))
+                    if (s.Status.Contains("受限"))
                         foreach(var notice in SourceTraffic.ActiveNotices())
                             checks.Children.Add(Gap(T(notice,12,Rust),4,2));
                     checks.Children.Add(Gap(T(s.Status,11,Muted),4,3));
@@ -652,7 +675,7 @@ namespace Journal
                 refs.Children.Add(Gap(btn, 0, 2, 5, 3));
             }
 
-            foreach (var r in s.Scores.Where(x => Data.Filled(x.Via)))
+            foreach (var r in scores.Where(x => Data.Filled(x.Via)))
                 refs.Children.Add(Small(Catalog.ArchiveLabel(r) != null ? (r.Site == "Rate Your Music" ? "RYM" : r.Site) + " · " + Catalog.ArchiveLabel(r) + "出处 ↗" : r.Site + " 分数转引出处 ↗", () => Browse(owner, r.Via)));
             if (refs.Children.Count > 0)
                 body.Children.Add(refs);

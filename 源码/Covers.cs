@@ -58,7 +58,8 @@ namespace Journal
 
         internal static string EditionIsbn(string raw)
         {
-            var isbn = Regex.Replace(raw ?? "", @"[-\s]", "").ToUpperInvariant();
+            if (!Data.Filled(raw)) return null;
+            var isbn = Regex.Replace(raw, @"[-\s]", "").ToUpperInvariant();
             if (Is(isbn, @"^\d{9}[\dX]$") && isbn.Select((c,i) => (10-i) * (c=='X' ? 10 : c-'0')).Sum() % 11 == 0)
             {
                 var prefix = "978" + isbn.Substring(0,9);
@@ -260,7 +261,16 @@ namespace Journal
             NeoKey(m.Key,m.Kind) || m.Key.StartsWith("/apple/") || m.Key.StartsWith("/song/") ||
             m.Kind=="音乐" && WorkTypes.FromMatch(m)=="专辑" && Is(m.Year,@"^\d{4}$") && Data.Filled(m.Who);
 
-        internal static async Task<byte[]> FindCover(Pick p, MatchItem item, CancellationToken token, bool large = false, bool confirmedOnly = false)
+        // A detail panel already reads these pages. Share the verified, in-memory
+        // results for this collection only, including failures and empty images.
+        internal sealed class CoverLookups
+        {
+            internal Task<Dictionary<string,object>> Bangumi;
+            internal bool NeoChecked;
+            internal Task<MatchItem> LateDetail;
+        }
+
+        internal static async Task<byte[]> FindCover(Pick p, MatchItem item, CancellationToken token, bool large = false, bool confirmedOnly = false, CoverLookups lookups=null)
         {
             var attempted = new HashSet<string>();
             byte[] small = null;
@@ -312,19 +322,22 @@ namespace Journal
                     if (bytes != null) return bytes;
                 }
             }
-            var db = DbPage(item, First(item.Douban, p.Url));
-            if (db != null && p.Kind != "书籍")
-            {
-                bytes = await TryImage(async () => Meta(await Html(db, token).ConfigureAwait(false), "og:image")).ConfigureAwait(false);
-                if (bytes != null) return bytes;
-            }
             if (Is(item.Bgm, @"^[1-9]\d{0,9}$"))
             {
-                bytes = await TryImage(async () => S(Obj(await CheckedBgm(item.Bgm, item.Kind, token).ConfigureAwait(false),
+                bytes = await TryImage(async () => S(Obj(await SourceTraffic.WaitFor(
+                    lookups?.Bangumi ?? CheckedBgm(item.Bgm,item.Kind,token),token).ConfigureAwait(false),
                     "images"), large ? "large" : "common")).ConfigureAwait(false);
                 if (bytes != null) return bytes;
             }
-            if (NeoKey(item.Key,item.Kind))
+            if(lookups?.LateDetail!=null)
+            {
+                bytes=await TryImage(async ()=>{
+                    var detail=await SourceTraffic.WaitFor(lookups.LateDetail,token).ConfigureAwait(false);
+                    return SameSnapshotIdentity(item,detail) ? detail.Pic : null;
+                }).ConfigureAwait(false);
+                if(bytes!=null)return bytes;
+            }
+            else if (NeoKey(item.Key,item.Kind) && lookups?.NeoChecked!=true)
             {
                 bytes = await TryImage(async () => FromNeo(await Get(Neo+"/api"+item.Key,token).ConfigureAwait(false))?.Pic).ConfigureAwait(false);
                 if (bytes != null) return bytes;
@@ -340,7 +353,7 @@ namespace Journal
                 var id = item.Key.Split('/').Last();
                 bytes = await TryImage(async () =>
                 {
-                    var result = await Get("https://itunes.apple.com/lookup?country="+(item.Storefront=="tw" ? "tw" : "us")+"&id="+id,token).ConfigureAwait(false);
+                    var result = await Get("https://itunes.apple.com/lookup?country="+StoreRegion(item.Storefront)+"&id="+id,token).ConfigureAwait(false);
                     return S(Rows(result,"results").FirstOrDefault(r => S(r,item.Key.StartsWith("/apple/") ? "collectionId" : "trackId")==id),"artworkUrl100");
                 }).ConfigureAwait(false);
                 if (bytes != null) return bytes;

@@ -34,6 +34,7 @@ namespace Journal
         {
             var a = new List<CreatorHit>();
             if(TryCreatorReference(q,out _,out _) || CreatorLink(q))return await CreatorReference(q,kind,t).ConfigureAwait(false);
+            if(kind==null && CreatorQuestionName(q,out var media)!=null)kind=media;
             q = PersonQuery(q);
             Data.Check(q.Length > 0 && q.Length <= 160, "请输入创作者姓名（不超过 160 字）。");
             t.ThrowIfCancellationRequested();

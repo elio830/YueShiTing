@@ -10,7 +10,7 @@ using System.Text.RegularExpressions;
 namespace Journal
 {
     [DataContract]
-    public class Pick
+    public partial class Pick
     {
         [DataMember]
         public string Title, Kind, Form, By, Year, Local, Imdb, Url;
@@ -34,7 +34,7 @@ namespace Journal
             By = m.Who,
             Year = m.Year,
             Imdb = m.Imdb,
-            Url = m.Page,
+            Url = Catalog.RecordingUrl(m) ?? m.Page,
             Item = m
         };
         public static Pick From(Work w)
@@ -55,7 +55,7 @@ namespace Journal
             Item?.Validate(Kind);
         }
 
-        public static string Norm(string s) => Regex.Replace((s ?? "").Normalize(NormalizationForm.FormKD).ToLowerInvariant(), @"[\p{M}\p{P}\p{Z}\s]", "");
+        public static string Norm(string s) => Regex.Replace(Data.NormalizeText(s, NormalizationForm.FormKD).ToLowerInvariant(), @"[\p{M}\p{P}\p{Z}\s]", "");
         static string Creator(string s)
         {
             var k = Norm(s);
@@ -72,11 +72,26 @@ namespace Journal
         public bool Track => Form == "单曲";
         public bool Album => Form == "专辑" || Form == "音乐专辑";
 
+        internal string ReleaseGroup
+        {
+            get
+            {
+                if (Kind != "音乐") return null;
+                const string prefix = "https://musicbrainz.org/release-group/";
+                var value = Item?.MusicGroup;
+                if (value == null && (Album || Track || Form == "EP") && Url?.StartsWith(prefix, StringComparison.Ordinal) == true)
+                    value = Url.Substring(prefix.Length).TrimEnd('/');
+                return Guid.TryParseExact(value, "D", out var id) && id != Guid.Empty ? id.ToString("D") : null;
+            }
+        }
+
         internal IEnumerable<string> MatchKeys()
         {
-            if (Data.Filled(Imdb)) yield return "i:" + Imdb;
             if (Data.Filled(Item?.Key)) yield return "k:" + Item.Key;
-            if (Data.Filled(Url)) yield return "u:" + Url;
+            var subject = SubjectKey();
+            if (subject != null && subject != Item?.Key) yield return "k:" + subject;
+            foreach (var id in OtherIds())
+                if (Data.Filled(id) && id != subject && id != Item?.Key) yield return "k:" + id;
             foreach (var title in new[] { Title, Local }.Concat(Item?.Aliases ?? new string[0]).Where(Data.Filled))
                 yield return "t:" + Norm(title);
         }
@@ -85,12 +100,7 @@ namespace Journal
         {
             if (b == null || Kind != b.Kind || WorkTypes.ConflictingForms(Kind, Form, b.Form))
                 return false;
-            if (Data.Filled(Imdb) && Data.Filled(b.Imdb))
-                return Imdb == b.Imdb;
-            if (Item != null && b.Item != null && Item.Key == b.Item.Key)
-                return true;
-            if (Data.Filled(Url) && Url == b.Url)
-                return true;
+            if (ByIdentity(b) is bool same) return same;
             if (Kind == "影视" && Data.Filled(Year) && Data.Filled(b.Year) && Year != b.Year)
                 return false;
             var titles = new[]

@@ -201,7 +201,7 @@ namespace Journal
             return rows.Concat(cached).GroupBy(EditionId).Select(g=>g.First()).ToList();
         }
 
-        internal static string QueryIsbn(string q) => EditionIsbn(Regex.Replace((q??"").Normalize(NormalizationForm.FormKC),
+        internal static string QueryIsbn(string q) => EditionIsbn(Regex.Replace(Data.NormalizeText(q, NormalizationForm.FormKC),
             @"(?i)^\s*ISBN(?:-1[03])?[\s:：]*",""));
         static async Task<List<MatchItem>> ByIsbn(string isbn,CancellationToken t)
         {

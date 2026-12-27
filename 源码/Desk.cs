@@ -22,28 +22,35 @@ namespace Journal
     {
         public string Id { get; set; }
 
-        readonly Pick source;
-        bool mayTranslate;
+        // A pixel-scrolling list with mixed row heights may ask for all item
+        // identities. Resolve catalog titles and format dates only for bound rows.
+        readonly Work work;
+        readonly bool online;
+        Pick source;
+        string recordedDate, recordedTime, sub;
         string shown;
         public event System.ComponentModel.PropertyChangedEventHandler PropertyChanged;
         public string Title
         {
             get
             {
-                if (mayTranslate)
+                if (source == null)
                 {
-                    mayTranslate = false;
-                    _ = Localize();
+                    source = ChineseTitles.For(work);
+                    var known = ChineseTitles.Known(source);
+                    shown = known ?? (Data.Filled(source.Local) ? source.Local : source.Title);
+                    if (online && known == null && !stop.IsCancellationRequested) _ = Localize();
                 }
-
                 return shown;
             }
         }
 
         async System.Threading.Tasks.Task Localize()
         {
-            var z = await ChineseTitles.Get(source, CancellationToken.None);
-            if (z != null && z != shown)
+            string z;
+            try { z = await ChineseTitles.Get(source, stop); }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { return; }
+            if (!stop.IsCancellationRequested && z != null && z != shown)
             {
                 shown = z;
                 PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs("Title"));
@@ -53,15 +60,31 @@ namespace Journal
         public string Date { get; set; }
         public string ExperienceTime { get; set; }
         public bool HasExperienceTime => Data.Filled(ExperienceTime);
-        public string RecordedDate { get; set; }
+        public string RecordedDate
+        {
+            get => recordedDate ?? (recordedDate = Experience.RecordedDay(work.RecordedAt ?? work.RecordedOn));
+            set => recordedDate = value;
+        }
         public string RecordedLabel => HasRecordedDate ? "记录于 " + RecordedDate : "";
-        public string RecordedTime { get; set; }
+        public string RecordedTime
+        {
+            get
+            {
+                var at = work.RecordedAt ?? work.RecordedOn;
+                return recordedTime ?? (recordedTime = Data.Filled(at) ? "记录于 " + Experience.When(at) : "");
+            }
+            set => recordedTime = value;
+        }
         public bool HasRecordedDate => Data.Filled(RecordedDate);
         public bool HasTimes => HasRecordedDate || HasExperienceTime;
         public string Mark { get; set; }
         public string Tint { get; set; }
         public string Ink { get; set; }
-        public string Sub { get; set; }
+        public string Sub
+        {
+            get => sub ?? (sub = string.Join(" · ", new[] { WorkTypes.Of(work) ?? work.Kind, work.Creator }.Where(Data.Filled)));
+            set => sub = value;
+        }
         public string ShortReview { get; set; }
         public bool HasShortReview => Data.Filled(ShortReview);
         readonly decimal? score;
@@ -74,57 +97,63 @@ namespace Journal
             return Enumerable.Range(0, 5).Select(i => (double)Math.Max(0m, Math.Min(1m, score.Value / 2m - i)));
         }
 
-        readonly byte[] thumb;
-        Func<Task<byte[]>> loadCover;
+        byte[] thumb;
+        readonly HomePosters posters;
+        readonly CancellationToken stop;
+        Func<Work,Task<byte[]>> loadCover;
         ImageSource poster;
         public ImageSource Poster
         {
             get
             {
-                if (poster == null && thumb != null) poster = Pictures.Safe(thumb, 220);
-                if (poster == null && loadCover != null)
+                if (posters == null && poster == null && thumb != null) poster = Pictures.Safe(thumb, 220);
+                var image = posters == null ? poster : posters.Get(thumb);
+                if (image == null && loadCover != null && !stop.IsCancellationRequested)
                 {
                     var load = loadCover;
                     loadCover = null;
                     _ = ShowCover(load);
                 }
-                return poster;
+                return image;
             }
         }
 
-        async Task ShowCover(Func<Task<byte[]>> load)
+        async Task ShowCover(Func<Work,Task<byte[]>> load)
         {
-            var bytes = await load();
-            if (bytes == null) return;
-            poster = Pictures.Safe(bytes, 220);
-            if (poster != null)
-                PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Poster)));
+            var prior = thumb;
+            var bytes = await load(work);
+            if (ReferenceEquals(thumb, prior) && !stop.IsCancellationRequested) UpdateCover(bytes);
         }
 
         internal void UpdateCover(byte[] bytes)
         {
             if (bytes == null) return;
-            poster = Pictures.Safe(bytes, 220);
-            if (poster != null) PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Poster)));
+            var image = posters == null ? Pictures.Safe(bytes, 220) : posters.Get(bytes);
+            if (image == null) return;
+            thumb = bytes;
+            loadCover = null;
+            if (posters == null) poster = image;
+            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Poster)));
         }
 
         public Row(Work w, bool online = false, Func<Task<byte[]>> loadCover = null)
+            : this(w, online, loadCover == null ? null : _ => loadCover(), null, CancellationToken.None) { }
+
+        internal Row(Work w, bool online, Func<Work,Task<byte[]>> loadCover, HomePosters posters, CancellationToken stop)
         {
+            this.posters = posters;
+            this.stop = stop;
             Id = w.Id;
             thumb = w.External?.Thumbnail;
             this.loadCover = loadCover;
-            source = ChineseTitles.For(w);
-            shown = ChineseTitles.Caption(source);
-            mayTranslate = online && ChineseTitles.Known(source) == null;
+            work = w;
+            this.online = online;
             Date = Experience.TimeLabel(w.Date);
             ExperienceTime = Data.Filled(w.Date) ? "体验于 " + w.Date : "";
-            RecordedDate = Experience.RecordedDay(w.RecordedAt ?? w.RecordedOn);
-            RecordedTime = Data.Filled(w.RecordedAt ?? w.RecordedOn) ? "记录于 " + Experience.When(w.RecordedAt ?? w.RecordedOn) : "";
             Mark = UI.Mark(w.Kind);
             Tint = UI.ColorFor(UI.Tint(w.Kind));
             Ink = UI.ColorFor(UI.Accent(w.Kind));
             score = w.Score;
-            Sub = string.Join(" · ", new[] { WorkTypes.Of(w) ?? w.Kind, w.Creator }.Where(Data.Filled));
             ShortReview = w.Impression;
         }
     }
@@ -145,7 +174,7 @@ namespace Journal
         TextBox finder;
         ListBox list;
         bool gallery;
-        List<Row> shownRows;
+        HomeItems<Row> shownRows;
         TextBlock resultText;
         FrameworkElement blank;
         Lens details;
@@ -169,6 +198,7 @@ namespace Journal
                 FlushCovers();
                 coverSave.Stop();
                 noticeTimer.Stop();
+                footprints?.Stop();
                 details?.Stop();
                 StopNine();
                 StopDiscovery();
@@ -219,6 +249,7 @@ namespace Journal
                 else if (e.Key == Key.F)
                 {
                     e.Handled = true;
+                    if (footprints != null) { footprints.Search(); return; }
                     if (discovering && page.Content is FrameworkElement current && current.Tag is TextBox field)
                     {
                         field.Focus();
@@ -265,8 +296,16 @@ namespace Journal
             return g;
         }
 
-        void Sidebar()
+        void Sidebar() => DrawSidebar(false);
+
+        void DrawSidebar(bool viewingFootprints)
         {
+            if (!viewingFootprints)
+            {
+                footprints?.Stop();
+                footprints = null;
+                if (openId != trailDetailId) trailDetailId = null;
+            }
             var box = new DockPanel();
             rail.Content = new Border { Background = B(Rail), BorderBrush = B(Line),
                 BorderThickness = new Thickness(0, 0, 1, 0), Child = Scroll(box) };
@@ -290,7 +329,7 @@ namespace Journal
             {
                 var current = k;
                 var count = lib.Works.Count(w => k == null || w.Kind == k);
-                col.Children.Add(Gap(NavButton(k ?? "all", k ?? "全部作品", count.ToString(), !appearancePage && !discovering && ninePage == null && kind == k, () =>
+                col.Children.Add(Gap(NavButton(k ?? "all", k ?? "全部作品", count.ToString(), !viewingFootprints && !appearancePage && !discovering && ninePage == null && kind == k, () =>
                 {
                     kind = current;
                     typeFilter = WorkTypes.All;
@@ -301,6 +340,7 @@ namespace Journal
 
             col.Children.Add(Gap(new Border { Height = 1, Background = B(Line) }, 10, 11, 10, 14));
             col.Children.Add(NavButton("compass", "发现", "", discovering, Discovery));
+            col.Children.Add(Gap(NavButton("trail", "我的足迹", "", viewingFootprints, ShowFootprints), 0, 5));
             col.Children.Add(Gap(NavButton("nine", "构成我的九部", "", ninePage != null, ShowNine), 0, 5));
             col.Children.Add(Gap(NavButton("receive", "接收分享", "", false, ReceiveShareMenu), 0, 5));
         }
@@ -352,7 +392,7 @@ namespace Journal
 
         void Add()
         {
-            Capture.Open(this, ninePage == null ? kind : NineWorks.Kind(nineTheme), SaveWork, online);
+            Capture.Open(this, footprints != null ? trailState.Kind : ninePage == null ? kind : NineWorks.Kind(nineTheme), SaveWork, online);
         }
 
         FrameworkElement LibraryHeader(string stats)
@@ -493,19 +533,29 @@ namespace Journal
                 HorizontalContentAlignment = HorizontalAlignment.Stretch,
                 ItemTemplate = (DataTemplate)Application.Current.FindResource(gallery ? "ShelfRow" : "EntryRow")
             };
+            shownRows = new HomeItems<Row>(0, null);
             VirtualizingPanel.SetScrollUnit(list, ScrollUnit.Pixel);
+            VirtualizingPanel.SetVirtualizationMode(list, VirtualizationMode.Recycling);
+            VirtualizingPanel.SetCacheLengthUnit(list, VirtualizationCacheLengthUnit.Pixel);
+            VirtualizingPanel.SetCacheLength(list, new VirtualizationCacheLength(64));
+            var currentList = list;
+            p.Unloaded += (o,e) =>
+            {
+                if (currentList == list && page.Content != p) CancelHomeSearch();
+            };
             int ShelfColumns(double width) => Math.Max(2, (int)((width - 10) / 175));
             int FirstVisible()
             {
-                if (list.InputHitTest(new Point(22, 4)) is DependencyObject hit &&
-                    list.ContainerFromElement(hit) is ListBoxItem item)
-                    return list.ItemContainerGenerator.IndexFromContainer(item) * (gallery ? (list.Tag as int? ?? 1) : 1);
-                return 0;
+                var item = FirstCard(list);
+                if (item == null) return 0;
+                int columns = gallery ? list.Tag as int? ?? 1 : 1;
+                int top = Math.Max(0, list.ItemContainerGenerator.IndexFromContainer(item)) * columns;
+                return gallery && homeAnchor >= top && homeAnchor < top + columns ? homeAnchor : top;
             }
             list.SizeChanged += (o,e) =>
             {
                 int columns = ShelfColumns(e.NewSize.Width);
-                if (gallery && !Equals(list.Tag, columns)) BindShelf(columns, FirstVisible());
+                if (o == list && gallery && !Equals(list.Tag, columns)) BindShelf(columns, FirstVisible());
             };
             void SwitchView(bool covers)
             {
@@ -515,12 +565,14 @@ namespace Journal
                 ViewStyle(asList, "rows", !gallery);
                 ViewStyle(asCovers, "all", gallery);
                 list.ItemsSource = null;
+                // A different template needs fresh height estimates, especially after a deep scroll.
+                list.ItemsPanel = new ItemsPanelTemplate(new FrameworkElementFactory(typeof(VirtualizingStackPanel)));
                 list.ItemTemplate = (DataTemplate)Application.Current.FindResource(gallery ? "ShelfRow" : "EntryRow");
                 if (gallery) BindShelf(ShelfColumns(list.ActualWidth), first);
                 else
                 {
                     list.ItemsSource = shownRows;
-                    if (first > 0 && first < shownRows.Count) list.ScrollIntoView(shownRows[first]);
+                    PlaceCard(shownRows, first, false);
                 }
             }
             asList.Click += (o,e) => SwitchView(false);
@@ -534,7 +586,7 @@ namespace Journal
             list.AddHandler(Button.ClickEvent, new RoutedEventHandler((o, e) =>
             {
                 var b = e.OriginalSource as Button;
-                if (b != null && b.Tag is string)
+                if (!HomeSearching && o == list && b != null && b.Tag is string)
                     ShowDetail((string)b.Tag);
             }));
             body.Children.Add(list);
@@ -548,46 +600,34 @@ namespace Journal
             {
                 if(e.Key==Key.Escape && finder.Text.Length>0){e.Handled=true;finder.Clear();}
             };
-            bool pendingSearch = false;
             finder.TextChanged += (o, e) =>
             {
+                if (o != finder || page.Content != p) return;
                 term = finder.Text;
                 FitInput();
                 clear.Visibility = term.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
                 hint.Visibility = term.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-                if (lib.Works.Count<500) { RefreshRows(); return; }
-                if (pendingSearch) return;
-                pendingSearch = true;
-                Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(() =>
-                {
-                    pendingSearch = false;
-                    if (page.Content==p && o==finder) RefreshRows();
-                }));
+                RefreshRows();
             };
             sort.SelectionChanged += (o, e) =>
             {
+                if (page.Content != p) return;
                 order = sort.SelectedIndex;
                 RefreshRows();
             };
-            typeBox.SelectionChanged += (o,e) => { typeFilter=Val(typeBox); RefreshRows(); };
+            typeBox.SelectionChanged += (o,e) =>
+            {
+                if (page.Content != p) return;
+                typeFilter = Val(typeBox);
+                RefreshRows();
+            };
             RefreshRows();
         }
 
-        // Virtualize the shelf by line so only nearby covers are decoded or requested.
-        void BindShelf(int columns, int first = 0)
+        void ShowRows(Work[] result)
         {
-            list.Tag = columns;
-            var lines = new List<List<Row>>();
-            for (int i = 0; i < shownRows.Count; i += columns)
-                lines.Add(shownRows.GetRange(i, Math.Min(columns, shownRows.Count - i)));
-            list.ItemsSource = lines;
-            if (first > 0 && first < shownRows.Count) list.ScrollIntoView(lines[first / columns]);
-        }
-
-        void RefreshRows()
-        {
-            var rows = Data.Query(lib, kind, term, order,typeFilter).Select(w => new Row(w, online,
-                online && w.External?.Item != null ? () => LibraryCover(w) : (Func<Task<byte[]>>)null)).ToList();
+            homeUpdates.Clear();
+            var rows = new HomeItems<Row>(result.Length, i => HomeRow(result[i]));
             shownRows = rows;
             if (gallery) BindShelf(list.Tag as int? ?? 4);
             else list.ItemsSource = rows;
@@ -722,6 +762,7 @@ namespace Journal
             v = JournalMedia.Commit(path, v);
             var next = lib.Next();
             int i = next.Works.FindIndex(w => w.Id == v.Id);
+            int olderCount = i < 0 ? 0 : next.Works[i].Experiences?.Count ?? 0;
             if (i >= 0)
             {
                 var live = next.Works[i];
@@ -753,7 +794,12 @@ namespace Journal
             SaveLibrary(next);
             if (kind != null)
                 kind = v.Kind;
-            if (openDetail) ShowDetail(v.Id);
+            if (openDetail)
+            {
+                if (trailDetailId == v.Id && i >= 0 && (v.Experiences?.Count ?? 0) > olderCount)
+                    trailOrdinal = v.Experiences.Count;
+                ShowDetail(v.Id);
+            }
             if(v.ChartLookupQueued)StartChartQueue();
             Notify("《" + v.Title + "》" + (i < 0 ? "已加入作品库" : "的修改已保存"));
         }
@@ -803,12 +849,18 @@ namespace Journal
             Sidebar();
             var root = BasePage();
             page.Content = root;
+            bool fromTrail = trailDetailId == id && trailGeneration == libraryGeneration;
+            void BackToList()
+            {
+                if (fromTrail) OpenFootprints(true);
+                else ShowHome();
+            }
             root.PreviewKeyDown += (o,e) =>
             {
                 if (Keyboard.Modifiers==ModifierKeys.Alt && (e.Key==Key.System ? e.SystemKey : e.Key)==Key.Left)
-                { e.Handled=true; ShowHome(); }
+                { e.Handled=true; BackToList(); }
             };
-            var back = Small("‹  返回作品库", ShowHome);
+            var back = Small(fromTrail ? "‹  返回足迹明细" : "‹  返回作品库", BackToList);
             back.HorizontalAlignment = HorizontalAlignment.Left;
             DockTop(root, Gap(back, 0, 0, 0, 10));
             var v = V();
@@ -836,7 +888,7 @@ namespace Journal
                 Pictures.ShowCover(this, Pick.From(w), snap?.Item, snap?.Thumbnail, online);
             }), 0, 2, 7, 2));
             if (Data.Filled(w.Creator))
-                actions.Children.Add(Gap(Small("探索创作者", () => DiscoveryCreator(w.Kind, w.Creator.Split('、')[0])), 0, 2, 7, 2));
+                actions.Children.Add(Gap(CreatorButton(w.Creator,name=>DiscoveryCreator(w.Kind,name)),0,2,7,2));
             if (w.ChartOrigin != null)
                 actions.Children.Add(Gap(Small(w.ChartOrigin.Label + " ↗", () => Browse(this, w.ChartOrigin.Url)), 0, 2, 7, 2));
             var delete = Small("删除作品", () => Delete(w));
@@ -868,20 +920,8 @@ namespace Journal
             if (personal.Children.Count == 0)
                 personal.Children.Add(T("还没有写下感想。点「编辑作品」，记住此刻最想留下的一句。", 13, Muted));
             var noteCard = Card(V(Gap(Ends(personalTitle, Small("写下感想", () => Forms.LogExperience(this, Data.Copy(lib.Works.First(z => z.Id == id)), SaveWork))), 0, 0, 0, 13), personal), White, 22);
-            if(w.Experiences?.Count>0)
-            {
-                personal.Children.Add(Gap(T("以前的记录 · "+w.Experiences.Count+" 次",16,Ink,true),0,18));
-                for(int i=w.Experiences.Count-1;i>=0;i--)
-                {
-                    int entryIndex=i;var entry=w.Experiences[i];
-                    var body=V(T("体验时间："+Experience.TimeLabel(entry.Date)+" · 记录于 "+Experience.When(entry.RecordedAt ?? entry.RecordedOn),12,Muted),T("我的评分 · "+Data.ScoreText(entry.Score),13,Rust,true));
-                    if(Data.Filled(entry.Impression))body.Children.Add(T(entry.Impression,16,Ink,true));
-                    if(Data.Filled(entry.Notes))body.Children.Add(Gap(T(entry.Notes,14),0,7));
-                    body.Children.Add(JournalMedia.Display(this,path,entry.Attachments));
-                    body.Children.Add(Small("编辑这次记录",()=>Experience.Edit(this,lib.Works.First(z=>z.Id==id),entryIndex,SaveWork)));
-                    personal.Children.Add(Gap(Card(body,White,12),0,10));
-                }
-            }
+            if (w.Experiences?.Count > 0)
+                personal.Children.Add(Gap(ExperienceHistory(w, fromTrail ? trailOrdinal : -1), 0, 18));
             bool stage = WorkTypes.IsMusical(w);
             var generation=libraryGeneration;
             if (!stage) details = new Lens(this, online, snap =>

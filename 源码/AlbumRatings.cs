@@ -35,7 +35,7 @@ namespace Journal
         }
 
         internal static string ReviewSlug(string text) =>
-            Slug(Regex.Replace((text??"").Normalize(NormalizationForm.FormD),@"\p{Mn}",""));
+            Slug(Regex.Replace(Data.NormalizeText(text, NormalizationForm.FormD),@"\p{Mn}",""));
 
         internal static bool LikelyReview(string url,IEnumerable<string> names,string artist)
         {
@@ -89,7 +89,7 @@ namespace Journal
             foreach(var pair in links)
             {
                 var site=pair.Key;
-                var rating=s.Scores.FirstOrDefault(x=>x.Site==site);
+                var rating=s.Scores.FirstOrDefault(x=>x.Site==site && Catalog.RatingBelongsTo(m,x,site));
                 var saved=rating==null?SavedRating(site,m):null;
                 rating=rating??saved;
                 var page=site=="豆瓣" ? Catalog.SourcePage(s,site) :
@@ -102,7 +102,7 @@ namespace Journal
                     else Browse(owner,url);
                 },MissingLabel(site,s.Status??"",Catalog.AlbumMissing(s,site,Working)),rating!=null?null:page!=null?"打开原页 ↗":"原站搜索 ↗",saved!=null));
             }
-            foreach(var r in s.Scores.Where(r=>r.Site!="Rate Your Music" && !links.ContainsKey(r.Site)))
+            foreach(var r in s.Scores.Where(r=>r.Site!="Rate Your Music" && !links.ContainsKey(r.Site) && Catalog.RatingBelongsTo(m,r,r.Site)))
                 tiles.Children.Add(ScoreTile(r.Site,r,r.Url,()=>Browse(owner,r.Url)));
             foreach(Button b in tiles.Children) { b.Width=122;b.Padding=new System.Windows.Thickness(8,6,8,7); }
         }

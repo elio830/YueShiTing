@@ -34,6 +34,7 @@ namespace Journal
         [DataMember(EmitDefaultValue = false)]
         public string ChineseName;
         [DataMember(EmitDefaultValue=false)] public string MusicGroup;
+        [DataMember(EmitDefaultValue=false)] public string Recording;
         [DataMember(EmitDefaultValue=false)] public string NeoWork;
         [DataMember(EmitDefaultValue = false)]
         public string Wikidata, Discogs, Goodreads, Ol, Isbn, Rym;
@@ -61,10 +62,10 @@ namespace Journal
                 if (Key.StartsWith("/local/")) return null;
                 if (Key.StartsWith("/ol/")) return "https://openlibrary.org/works/"+Ol;
                 if (Key.StartsWith("/imdb/")) return "https://www.imdb.com/title/"+Imdb+"/";
-                if (Key.StartsWith("/song/")) return "https://music.apple.com/"+(Storefront == "tw" ? "tw" : "us")+"/song/"+Key.Substring(6);
-                if (Key.StartsWith("/ebook/")) return "https://books.apple.com/us/book/id"+Key.Substring(7);
+                if (Key.StartsWith("/song/")) return "https://music.apple.com/"+Catalog.StoreRegion(Storefront)+"/song/"+Key.Substring(6);
+                if (Key.StartsWith("/ebook/")) return "https://books.apple.com/"+Catalog.StoreRegion(Storefront)+"/book/id"+Key.Substring(7);
                 if (Key.StartsWith("/douban/")) return Catalog.DbPage(this, Douban);
-                if (Key.StartsWith("/apple/")) return "https://music.apple.com/"+(Storefront=="tw" ? "tw" : "us")+"/album/" + Key.Substring(7);
+                if (Key.StartsWith("/apple/")) return "https://music.apple.com/"+Catalog.StoreRegion(Storefront)+"/album/" + Key.Substring(7);
                 return Key.StartsWith("/bgm/") ? "https://bgm.tv/subject/" + Bgm : "https://neodb.social" + Key;
             }
         }
@@ -75,6 +76,7 @@ namespace Journal
             if (Key.StartsWith("/douban/"))
                 Data.Check(Page != null && new Uri(Page).Segments.Last().TrimEnd('/') == Key.Split('/').Last(), "豆瓣作品标识不一致。");
             if(Data.Filled(MusicGroup))Data.Check(Kind=="音乐" && Guid.TryParseExact(MusicGroup,"D",out _),"专辑目录编号无效。");
+            if (Data.Filled(Recording)) Data.Check(Catalog.RecordingUrl(this)!=null,"录音编号无效。");
             if (Key.StartsWith("/wd/")) Data.Check(Key=="/wd/"+Wikidata,"Wikidata 作品标识不一致。");
             if (Key.StartsWith("/ol/")) Data.Check(Key=="/ol/"+Ol,"Open Library 作品标识不一致。");
             if (Key.StartsWith("/imdb/")) Data.Check(Key=="/imdb/"+Imdb,"IMDb 作品标识不一致。");
@@ -163,9 +165,16 @@ namespace Journal
         {
             t.ThrowIfCancellationRequested();
             var uri=new Uri(u);
-            if(!PublicOptions.Enabled(uri.Host))throw new HttpRequestException("资料来源已关闭");
+            if(!PublicOptions.Enabled(uri.Host))throw new DisabledSourceException();
             if(post==null && SourceTraffic.Read(uri,limit) is byte[] cached)return cached;
             SourceTraffic.Check(uri.Host);
+            if(post==null && SourceTraffic.CanShare(uri))
+                return await SourceTraffic.Share(uri,seconds,limit,t,
+                    token=>ReadCatalogRequest(u,token,null,seconds,limit)).ConfigureAwait(false);
+            return await ReadCatalogRequest(u,t,post,seconds,limit).ConfigureAwait(false);
+        }
+        static async Task<byte[]> ReadCatalogRequest(string u,CancellationToken t,string post,int seconds,int limit)
+        {
             if(!WikiRequest(u))return await ReadWithRetry(u,t,post,seconds,limit).ConfigureAwait(false);
             await wikiSlots.WaitAsync(t).ConfigureAwait(false);
             try { return await ReadWithRetry(u,t,post,seconds,limit).ConfigureAwait(false); }
@@ -186,36 +195,55 @@ namespace Journal
             return await ReadResponse(u,t,post,seconds+4,limit).ConfigureAwait(false);
         }
 
+        internal sealed class DisabledSourceException : HttpRequestException
+        {
+            internal DisabledSourceException() : base("资料来源已关闭") { }
+        }
         sealed class TemporaryGatewayException : IOException { }
         internal sealed class AccessRestrictedException : IOException
         {
-            internal readonly string Reason;
-            internal AccessRestrictedException(string reason=null) : base(reason ?? "访问受限") { Reason=reason; }
+            internal readonly string Reason, Origin;
+            internal AccessRestrictedException(string reason=null,string origin=null) : base(reason ?? "访问受限")
+            { Reason=reason; Origin=origin; }
         }
-        sealed class MissingPageException : HttpRequestException { }
+        sealed class MissingPageException : HttpRequestException
+        {
+            internal readonly string Origin;
+            internal MissingPageException(string host){Origin=SourceTraffic.Origin(host);}
+        }
 
         static async Task<byte[]> ReadResponse(string u, CancellationToken t, string post, int seconds, int limit)
         {
             using (var limitTime = CancellationTokenSource.CreateLinkedTokenSource(t))
             {
                 limitTime.CancelAfter(TimeSpan.FromSeconds(seconds));
+                var token=limitTime.Token;
+                try {return await SourceTraffic.WaitFor(ReadBody(u,token,post,limit),token).ConfigureAwait(false);}
+                catch(Exception) when(token.IsCancellationRequested){throw new OperationCanceledException(token);}
+            }
+        }
+
+        static async Task<byte[]> ReadBody(string u,CancellationToken token,string post,int limit)
+        {
                 using (var req = new HttpRequestMessage(post == null ? HttpMethod.Get : HttpMethod.Post, u))
                 {
                     if(BookImage(u)!=null && new Uri(u).AbsolutePath.StartsWith("/view/subject/"))
                         req.Headers.Referrer=new Uri("https://book.douban.com/");
                     if (post != null)
                         req.Content = new StringContent(post, Encoding.UTF8, "application/json");
-                    using (var r = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, limitTime.Token).ConfigureAwait(false))
+                    using (var r = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false))
+                    using (token.Register(()=>r.Dispose()))
                     {
+                        token.ThrowIfCancellationRequested();
                         if ((int)r.StatusCode==503 && req.RequestUri.Host=="musicbrainz.org" && r.Headers.RetryAfter!=null)
                         {
                             var delay=r.Headers.RetryAfter.Delta ?? (r.Headers.RetryAfter.Date.Value-DateTimeOffset.UtcNow);
                             if(delay.TotalSeconds<=5) throw new MusicBusyException(delay);
                         }
-                        if ((int)r.StatusCode==404) throw new MissingPageException();
+                        if ((int)r.StatusCode==404) throw new MissingPageException(req.RequestUri.Host);
                         if(!r.IsSuccessStatusCode || (int)r.StatusCode==202)
                             SourceTraffic.Check(req.RequestUri.Host);
-                        if((int)r.StatusCode==429)throw new AccessRestrictedException("请求过快");
+                        if((int)r.StatusCode==429)throw new AccessRestrictedException("请求过快",SourceTraffic.Origin(req.RequestUri.Host));
                         if (r.Headers.RetryAfter==null && ((int)r.StatusCode==502 || (int)r.StatusCode==503 || (int)r.StatusCode==504))
                             throw new TemporaryGatewayException();
                         r.EnsureSuccessStatusCode();
@@ -225,19 +253,20 @@ namespace Journal
                         {
                             var buf = new byte[32768];
                             int n;
-                            while ((n = await s.ReadAsync(buf, 0, buf.Length, limitTime.Token).ConfigureAwait(false)) > 0)
+                            while ((n = await s.ReadAsync(buf, 0, buf.Length, token).ConfigureAwait(false)) > 0)
                             {
+                                token.ThrowIfCancellationRequested();
                                 Data.Check(m.Length + n <= limit, "来源响应过大");
                                 m.Write(buf, 0, n);
                             }
 
+                            token.ThrowIfCancellationRequested();
                             var data=m.ToArray();
                             if(post==null)SourceTraffic.Store(req.RequestUri,r,data);
                             return data;
                         }
                     }
                 }
-            }
         }
 
         static async Task<Json> Get(string url, CancellationToken t, string payload = null)
@@ -334,7 +363,9 @@ namespace Journal
 
         static string Person(Json d, string k)
         {
-            return string.Join("、", Arr(d, k).OfType<string>().Take(2));
+            int limit=k=="director" || k=="author" || k=="author_name" || k=="artist"?32:2;
+            return string.Join("、",Arr(d,k).OfType<string>().Where(Data.Filled).Select(n=>n.Trim())
+                .Where(n=>n.Length<=160).Distinct().Take(limit));
         }
 
         internal static MatchItem FromNeo(Json d)
@@ -377,6 +408,9 @@ namespace Journal
             m.CommunityVotes = Count(S(d, "rating_count"));
             m.Community = Num(S(d, "rating_count")) > 0 ? Num(S(d, "rating")) : null;
             var titles = new HashSet<string>();
+            var subjects=new HashSet<string>();
+            var releases=new HashSet<string>();
+            var bangumi=new HashSet<string>();
             foreach (var x in Rows(d, "external_resources"))
             {
                 var u = S(x, "url");
@@ -391,15 +425,16 @@ namespace Journal
                     m.Goodreads = G(u, @"^https://(?:www\.)?goodreads\.com/book/show/(\d+)(?:[-.][^/?#]+)?/?$");
                 if (!Data.Filled(m.Ol))
                     m.Ol = G(u, @"^https://openlibrary\.org/(?:books|works)/(OL\d+[MW])(?:/[^?#]*)?$");
-                if (!Data.Filled(m.Douban))
-                    m.Douban = DbPage(m, u);
-                if (kind == "音乐" && !Data.Filled(m.Rym))
-                    m.Rym = RymPage(u);
-                if (!Data.Filled(m.Bgm))
-                    m.Bgm = G(u, @"^https://(?:bgm\.tv|bangumi\.tv)/subject/([1-9]\d{0,9})/?$");
+                if(DbPage(m,u) is string subject)subjects.Add(subject);
+                if(kind=="音乐" && RymPage(u) is string release)releases.Add(release);
+                var bgm=G(u, @"^https://(?:bgm\.tv|bangumi\.tv)/subject/([1-9]\d{0,9})/?$");
+                if(Data.Filled(bgm))bangumi.Add(bgm);
                 var id = G(u, @"^https://(?:www\.)?imdb\.com/title/(tt\d{6,12})/?$");
                 if (Data.Filled(id)) titles.Add(id);
             }
+            if(subjects.Count==1)m.Douban=subjects.First();
+            if(releases.Count==1)m.Rym=releases.First();
+            if(bangumi.Count==1)m.Bgm=bangumi.First();
             if (titles.Count == 1) m.Imdb = titles.First();
             else if (titles.Count > 1 && kind=="影视") m.ImdbChoices=titles.ToArray();
 
@@ -408,7 +443,7 @@ namespace Journal
 
         static string Norm(string s)
         {
-            return Regex.Replace((s ?? "").Normalize(NormalizationForm.FormKC).ToLowerInvariant(), @"[\s\p{P}]", "");
+            return Regex.Replace(Data.NormalizeText(s, NormalizationForm.FormKC).ToLowerInvariant(), @"[\s\p{P}]", "");
         }
 
         internal static bool Exact(MatchItem m, string q)
@@ -491,11 +526,15 @@ namespace Journal
         internal static bool SameResult(MatchItem a,MatchItem b)
         {
             if (a==null || b==null || a.Kind!=b.Kind || !Data.Filled(a.Key) || !Data.Filled(b.Key)) return false;
-            if (a.Kind=="音乐" && Data.Filled(a.MusicGroup) && Data.Filled(b.MusicGroup))return a.MusicGroup==b.MusicGroup;
             if (a.Kind=="书籍" && (a.Key?.StartsWith("/wd/")==true || a.Key?.StartsWith("/ol/")==true) !=
                 (b.Key?.StartsWith("/wd/")==true || b.Key?.StartsWith("/ol/")==true))return false;
             var forms=new[]{WorkTypes.FromMatch(a),WorkTypes.FromMatch(b)};
             if (WorkTypes.ConflictingForms(a.Kind,forms[0],forms[1])) return false;
+            if (a.Kind=="音乐" && Data.Filled(a.Recording) && Data.Filled(b.Recording))
+                return string.Equals(a.Recording,b.Recording,StringComparison.OrdinalIgnoreCase);
+            if (a.Kind=="音乐" && Data.Filled(a.MusicGroup) && Data.Filled(b.MusicGroup))
+                return string.Equals(a.MusicGroup,b.MusicGroup,StringComparison.OrdinalIgnoreCase);
+            if (LinkConflict(a, b) || ConflictingKeys(a.Key, b.Key, a.Kind)) return false;
             // Local reading lists may link the same page for the original work and a later publication.
             if(a.Kind=="书籍" && a.Key.StartsWith("/local/") && b.Key.StartsWith("/local/") &&
                Data.Filled(a.Year) && Data.Filled(b.Year) && a.Year!=b.Year)return false;
@@ -517,6 +556,9 @@ namespace Journal
             }
             if(ids.Any(pair=>pair.All(Data.Filled) && pair[0]!=pair[1])) return false;
             if(sameIdentifier) return true;
+            // A dated store listing cannot establish the identity of an unlinked release group.
+            if(a.Kind=="音乐" && (Data.Filled(a.MusicGroup) || Data.Filled(b.MusicGroup)) &&
+               (!a.Key.StartsWith("/local/") || !b.Key.StartsWith("/local/")))return false;
             if(!(a.Key?.StartsWith("/local/")==true || b.Key?.StartsWith("/local/")==true) || !Data.Filled(a.Year) || a.Year!=b.Year ||
                 !CreatorKeys(a.Who).Where(Data.Filled).Intersect(CreatorKeys(b.Who)).Any()) return false;
             return Titles(a).Select(SearchKey).Intersect(Titles(b).Select(SearchKey)).Any();
@@ -634,6 +676,8 @@ namespace Journal
                 prior.Ol=First(prior.Ol,m.Ol); prior.Wikidata=First(prior.Wikidata,m.Wikidata);
                 prior.Rym=First(prior.Rym,m.Rym); prior.Discogs=First(prior.Discogs,m.Discogs);
                 prior.MusicGroup=First(prior.MusicGroup,m.MusicGroup);
+                if(!Data.Filled(prior.Recording) && Data.Filled(m.Recording) && WorkTypes.FromMatch(prior)=="单曲")
+                    prior.Recording=m.Recording;
                 var aliases=Titles(prior).Concat(Titles(m)).Where(Data.Filled).Distinct().Take(100).ToArray();
                 prior.Aliases=aliases; prior.ChineseName=First(prior.ChineseName,m.ChineseName);
                 if(book || prior.Kind=="书籍" && prior.Key==m.Key) MergeBook(prior,m);
@@ -675,7 +719,7 @@ namespace Journal
 
         static void Rate(Snapshot s, string site, string url, decimal? value, string day = null, int? votes = null, int scale = 10)
         {
-            if (value.HasValue && value >= 0 && value <= scale)
+            if (value.HasValue && value >= 0 && value <= scale && (day==null || ObservationDay(day)))
                 s.Scores.Add(new Rating { Site = site, Url = url, Value = value.Value, Scale = scale, Votes = votes, Date = day ?? Data.Today });
         }
 
@@ -798,7 +842,8 @@ namespace Journal
             }
             if (WorkTypes.FromMatch(v)=="专辑" && WorkTypes.FromMatch(m)=="专辑")
             {
-                PreserveAlbumNames(v,m);v.MusicGroup=m.MusicGroup;
+                PreserveAlbumNames(v,m);
+                v.MusicGroup=First(v.MusicGroup,m.MusicGroup);
                 // Older snapshots sometimes only kept the translated credit.
                 if (NeedsAlbumCredit(v))
                 {
@@ -824,13 +869,18 @@ namespace Journal
             if (Is(G(h, @"<title[^>]*>(.*?)</title>"), "登录跳转|访问验证|安全验证|访问受限|异常请求|安全检查"))
             {
                 SourceTraffic.Verification("douban.com");
-                throw new AccessRestrictedException("需原站验证");
+                throw new AccessRestrictedException("需原站验证","douban.com");
             }
-            CheckDbIdentity(s, h);
+            var verified=CheckDbIdentity(s,h);
             var score = Num(G(h, @"property=[""']v:average[""'][^>]*>\s*([\d.]+)"));
             var votes = Count(G(h, @"property=[""']v:votes[""'][^>]*>\s*(\d+)"));
-            foreach (var ld in Structured(h).Where(x => new[] { "Book", "Movie", "TVSeries", "TVSeason", "MusicAlbum" }.Contains(S(x, "@type"))))
+            bool MatchesType(string type)=>m.Kind=="书籍" ? type=="Book" :
+                m.Kind=="音乐" ? type=="MusicAlbum" || type=="MusicRecording" :
+                type=="Movie" || type=="TVSeries" || type=="TVSeason";
+            foreach (var ld in Structured(h).Where(x=>MatchesType(S(x,"@type"))))
             {
+                var subject=S(ld,"url");
+                if(Data.Filled(subject) && DbPage(m,subject)!=DbPage(m,m.Douban))continue;
                 var r = Obj(ld, "aggregateRating");
                 if (r == null || Data.Filled(S(r, "bestRating")) && Num(S(r, "bestRating")) != 10)
                     continue;
@@ -838,8 +888,8 @@ namespace Journal
                 votes = votes ?? Count(First(S(r, "ratingCount"), S(r, "reviewCount")));
             }
 
-            if (score > 0)
-                Rate(s, "豆瓣", m.Douban, score, null, votes);
+            if (verified && score > 0)
+                Rate(s, "豆瓣", DbPage(m,m.Douban), score, null, votes);
             var blocks = Regex.Split(h, @"<(?:li|div)\s+class=[""']comment-item[""']", RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(550));
             foreach (var b in blocks.Skip(1).Take(6))
             {
@@ -891,20 +941,41 @@ namespace Journal
                 catch { t.ThrowIfCancellationRequested(); issues.Add("发行目录暂不可用"); }
             }
             bool neo = NeoKey(picked.Key, picked.Kind);
+            Task<MatchItem> lateDetail=null;
             if (neo)
             {
+                if(progress!=null && CommunityScore(picked) is Rating known)
+                {
+                    var preview=Data.Copy(result);
+                    preview.Scores.Add(known);
+                    progress(preview);
+                }
                 try
                 {
-                    if(PublicOptions.Enabled("neodb.social"))m = await Detail(picked, t).ConfigureAwait(false);
+                    if(PublicOptions.Enabled("neodb.social"))
+                    {
+                        var detail=TimedDetail(picked,t);
+                        if(IndependentLinks(picked) && !detail.IsCompleted &&
+                            await Task.WhenAny(detail,Task.Delay(800,t)).ConfigureAwait(false)!=detail)
+                            lateDetail=detail;
+                        else m=await detail.ConfigureAwait(false);
+                    }
+                    t.ThrowIfCancellationRequested();
                     result.Item = m;
                 }
-                catch
+                catch(Exception ex)
                 {
                     t.ThrowIfCancellationRequested();
-                    issues.Add("NeoDB 条目未刷新");
+                    issues.Add(SourceFailure("NeoDB 条目",ex));
                 }
 
                 if (CommunityScore(m) is Rating observed) MergeScore(result,observed);
+                else if(SameSnapshotIdentity(picked,m) && CommunityScore(picked) is Rating earlier)
+                {
+                    MergeScore(result,earlier);
+                    result.CheckedSources=new SortedDictionary<string,string>{
+                        ["NeoDB 条目"]="详情未提供评分，沿用 "+earlier.Date+" 的评分"};
+                }
             }
 
             if (!neo && DoubanBook(m) && CommunityScore(m) is Rating cachedCommunity)
@@ -924,6 +995,7 @@ namespace Journal
             }
             progress?.Invoke(Data.Copy(result));
             var jobs = new List<Task<Snapshot>>();
+            var coverLookups=new CoverLookups { NeoChecked=neo, LateDetail=lateDetail };
             async Task<Snapshot> Load(string label, Func<Snapshot, Task> read)
             {
                 var part = new Snapshot
@@ -935,15 +1007,10 @@ namespace Journal
                 {
                     await read(part).ConfigureAwait(false);
                 }
-                catch (AccessRestrictedException ex)
+                catch(Exception ex)
                 {
                     t.ThrowIfCancellationRequested();
-                    part.Status = label + " 访问受限" + (ex.Reason==null ? "" : "（"+ex.Reason+"）");
-                }
-                catch
-                {
-                    t.ThrowIfCancellationRequested();
-                    part.Status = label + " 暂不可用";
+                    part.Status=SourceFailure(label,ex);
                 }
 
                 if(label=="乐评目录" && part.Scores.Any(r=>r.Site=="MusicBrainz") && Data.Filled(part.Status))
@@ -951,6 +1018,14 @@ namespace Journal
                 part.CheckedSources = new SortedDictionary<string,string> { [label] = SourceOutcome(part, label) };
                 return part;
             }
+            if(lateDetail!=null)jobs.Add(Load("NeoDB 条目",async p=>{
+                var linked=await lateDetail.ConfigureAwait(false);
+                Data.Check(SameSnapshotIdentity(p.Item,linked),"关联条目不符");
+                p.Item=linked;
+                if(CommunityScore(linked) is Rating score)MergeScore(p,score);
+                else if(CommunityScore(picked) is Rating earlier)
+                    p.Status="NeoDB 详情未提供评分，沿用 "+earlier.Date+" 的评分";
+            }));
 
             // Only approved public endpoints are queried. Other sites remain explicit reference links.
             var verifiedEdition=Task.FromResult(m);
@@ -970,7 +1045,8 @@ namespace Journal
                 }));
             }
             if(PublicOptions.Enabled("api.bgm.tv") && Is(m.Bgm,@"^[1-9]\d{0,9}$"))jobs.Add(Load("Bangumi 评分",async p=>{
-                var data=await CheckedBgm(m.Bgm,m.Kind,t).ConfigureAwait(false);
+                coverLookups.Bangumi=CheckedBgm(m.Bgm,m.Kind,t);
+                var data=await coverLookups.Bangumi.ConfigureAwait(false);
                 var rating=Obj(data,"rating");var page="https://bgm.tv/subject/"+m.Bgm;
                 LinkRef(p,"Bangumi","条目与评论",page);
                 if(Num(S(rating,"total"))>0)Rate(p,"Bangumi",page,Num(S(rating,"score")),Data.Today,Count(S(rating,"total")));
@@ -1000,7 +1076,7 @@ namespace Journal
                             if (cover.Url != null && cover.Url.StartsWith("https://covers.openlibrary.org/b/isbn/",StringComparison.Ordinal))
                                 LinkRef(p, "Open Library 封面", "同一出版版本 · ISBN " + cover.Isbn, "https://openlibrary.org/isbn/" + cover.Isbn);
                         }
-                        else p.Thumbnail = await FindCover(Pick.From(m), m, artwork.Token, confirmedOnly:true).ConfigureAwait(false);
+                        else p.Thumbnail = await FindCover(Pick.From(m), m, artwork.Token, confirmedOnly:true,lookups:coverLookups).ConfigureAwait(false);
                     }
                     if (p.Thumbnail == null) p.Status = "封面 暂不可用";
                 }));
@@ -1009,6 +1085,20 @@ namespace Journal
                 var done = await Task.WhenAny(jobs).ConfigureAwait(false);
                 jobs.Remove(done);
                 var part = await done.ConfigureAwait(false);
+                if(part.CheckedSources?.ContainsKey("NeoDB 条目")==true && part.Item!=m &&
+                    SameSnapshotIdentity(result.Item,part.Item))
+                {
+                    result.Item=Data.Copy(result.Item);
+                    result.Item.Pic=First(result.Item.Pic,part.Item.Pic);
+                    if(part.Scores.Any(x=>x.Site=="NeoDB"))
+                    {
+                        result.Item.SourceDay=part.Item.SourceDay;
+                        result.Item.Community=part.Item.Community;
+                        result.Item.CommunityVotes=part.Item.CommunityVotes;
+                        result.Scores.RemoveAll(r=>r.Site=="NeoDB" && !r.Selected &&
+                            string.CompareOrdinal(r.Date,part.Item.SourceDay)<=0);
+                    }
+                }
                 foreach (var r in part.References ?? Enumerable.Empty<Reference>())
                     LinkRef(result, r.Site, r.Label, r.Url);
                 foreach (var r in part.Scores)
@@ -1027,7 +1117,12 @@ namespace Journal
                     result.Thumbnail = part.Thumbnail;
                 if (part.Item != m && part.Item.Key == m.Key && part.CheckedSources?.ContainsKey("封面") == true)
                     result.Item = part.Item;
-                if(Data.Filled(part.Item.MusicGroup))result.Item.MusicGroup=part.Item.MusicGroup;
+                if(part.Item!=m && part.CheckedSources?.ContainsKey("MusicBrainz 评分")==true &&
+                    Data.Filled(part.Item.MusicGroup) && !Data.Filled(result.Item.MusicGroup))
+                {
+                    result.Item=Data.Copy(result.Item);
+                    result.Item.MusicGroup=part.Item.MusicGroup;
+                }
                 if(communityBook?.Status==TaskStatus.RanToCompletion && communityBook.Result!=null && DoubanBook(result.Item) &&
                     (part.CheckedSources?.ContainsKey(BookCommunitySource)==true || part.CheckedSources?.ContainsKey("封面")==true))
                 {
@@ -1040,7 +1135,12 @@ namespace Journal
                     foreach (var entry in part.CheckedSources) result.CheckedSources[entry.Key] = entry.Value;
                 }
                 if (Data.Filled(part.Status))
-                    issues.Add(part.Status);
+                {
+                    const string dependency=" 未核实，";
+                    int split=part.Status.IndexOf(dependency,StringComparison.Ordinal);
+                    string issue=split<0 ? part.Status : part.Status.Substring(split+dependency.Length);
+                    if(!issues.Contains(issue))issues.Add(issue);
+                }
                 ReconcileAlbumChecks(result,issues);
                 result.Status = string.Join("；", issues);
                 progress?.Invoke(Data.Copy(result));
@@ -1060,7 +1160,8 @@ namespace Journal
 
         internal static Snapshot KeepPrevious(Snapshot current, Snapshot old)
         {
-            if (old == null || Object.ReferenceEquals(old,current) || !SameSnapshotIdentity(old.Item,current.Item))
+            if (old == null || Object.ReferenceEquals(old,current) || old.ReferenceEdition!=current.ReferenceEdition ||
+                !SameSnapshotIdentity(old.Item,current.Item))
                 return current;
             bool correctedSingle = old.Item.Form!="单曲" && current.Item.Form=="单曲";
             bool sameEntry(string site) => !correctedSingle || site=="NeoDB" || site=="豆瓣" && Data.Filled(current.Item.Douban) && current.Item.Douban==old.Item.Douban;
@@ -1069,7 +1170,8 @@ namespace Journal
             if (current.Thumbnail == null)
                 current.Thumbnail = old.Thumbnail;
             foreach (var r in old.Scores.Where(r=>r.Selected || sameEntry(r.Site)))
-                if (r.Site != "Pitchfork" || r.Selected || !current.Scores.Any(n=>n.Site=="Pitchfork"))
+                if (RatingBelongsTo(current.Item,r,r.Site,SourcePage(current,r.Site)) &&
+                    (r.Site != "Pitchfork" || r.Selected || !current.Scores.Any(n=>n.Site=="Pitchfork")))
                     MergeScore(current, r);
             if (current.CheckedSources!=null)
                 foreach (var retained in current.Scores.Where(r=>old.Scores.Contains(r) && Data.Day(r.Date)))

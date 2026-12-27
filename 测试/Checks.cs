@@ -7,6 +7,25 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 namespace Journal {
+    static partial class Catalog
+    {
+        internal static void CheckCreditLoading(Action<bool,string> check)
+        {
+            var people=DirectoryPeople().ToArray();
+            var before=people.Select(h=>h.Info).ToArray();
+            check(people.Length>0 && people.All(h=>Data.Filled(h.Info)) &&
+                creatorAliases.Value.Count>0 && !international.IsValueCreated,
+                "作品库检索能读取创作者别名和代表作，无需先展开全部内置作品");
+            var all=international.Value;
+            check(people.SequenceEqual(all.Keys) && before.SequenceEqual(people.Select(h=>h.Info)) &&
+                all.Any(pair=>pair.Value.Count>1 && pair.Key.Info.Contains("离线署名 ")) &&
+                all.Where(pair=>pair.Key.Info.Contains("离线署名 ")).All(pair=>
+                    pair.Key.Info.EndsWith("离线署名 "+pair.Value.Count+" 条 · "+
+                    string.Join("、",pair.Value.Take(2).Select(p=>"《"+First(p.Local,p.Title)+"》")),StringComparison.Ordinal)),
+                "按需展开作品后人物身份、离线署名数和代表作保持一致");
+        }
+    }
+
     static class Checks {
         static void Require(bool ok, string label) {
             if (!ok) throw new InvalidOperationException(label);
@@ -17,6 +36,441 @@ namespace Journal {
             for (int i=0; i<VisualTreeHelper.GetChildrenCount(root); ++i)
                 foreach (var child in Elements<T>(VisualTreeHelper.GetChild(root,i))) yield return child;
         }
+        static void CheckLibraryView(Action<bool,string> check)
+        {
+            var a=new Work{Kind="书籍",Form="随笔",Title="离线海岸",Creator="测试署名",Date="某个暑假",Score=8m,
+                Experiences=new List<Experience>{new Experience{Notes="旧时木桥",Attachments=new List<JournalAttachment>{
+                    new JournalAttachment{Name="票根.jpg",Caption="窗台黄昏",GroupCaption="旅行图集"}}}}};
+            var b=new Work{Kind="影视",Form="动画",Title="回声",Date="",Score=8m};
+            var c=new Work{Kind="音乐",Form="音乐专辑",Title="回声",Date=""};
+            var lib=new Library{Works=new List<Work>{a,b,c}};
+            var view=new LibraryView(lib);
+            check(view.Find(null,"",0,WorkTypes.All).SequenceEqual(new[]{c,b,a}) &&
+                view.Find(null,"",1,WorkTypes.All).SequenceEqual(new[]{b,a,c}) &&
+                view.Find(null,"",2,WorkTypes.All).Where(w=>w.Title=="回声").SequenceEqual(new[]{c,b}),
+                "按时间、评分、名称排序时，旧记录和同名作品的次序稳定");
+            check(view.Find("书籍","海岸 木橋 黄昏",0,"散文 / 随笔").Single()==a &&
+                view.Find(null,"旅行图集",1,WorkTypes.All).Single()==a &&
+                view.Find(null,"回声",0,"动漫").Single()==b && !view.Find("音乐","海岸",2,WorkTypes.All).Any(),
+                "历史体验、附件说明、繁简转换与旧细分类可组合搜索");
+            bool cancelled=false;
+            try {view.Find(null,"替换",0,WorkTypes.All,new System.Threading.CancellationToken(true));}
+            catch(OperationCanceledException){cancelled=true;}
+            var next=lib.Next();
+            next.Works[0]=new Work{Id=a.Id,Title="新标题",Kind=a.Kind,Date=""};
+            check(cancelled && !new LibraryView(next).Find(null,"旅行图集",0,WorkTypes.All).Any() &&
+                view.Find(null,"旧时木桥",0,WorkTypes.All).Single()==a,"取消搜索或替换同ID作品不串用旧结果");
+            var item=new MatchItem{Aliases=new[]{"原别名"},SearchAliases=new[]{"临时检索词"},
+                ImdbChoices=new[]{"临时候选"},Publisher="示例出版",Translator="测试译者"};
+            var copy=Catalog.LibraryItemCopy(item);
+            item.Aliases[0]="变更";
+            check(copy.Aliases.Single()=="原别名" && copy.Translator==item.Translator && copy.Publisher==item.Publisher &&
+                copy.SearchAliases==null && copy.ImdbChoices==null,"发现目录独立复制元数据并排除临时识别字段");
+            int made=0;
+            var rows=new HomeItems<Row>(5000,i=>{made++;return new Row(a);});
+            var last=rows[4999];
+            check(made==1 && rows[4999]==last && rows.IndexOf(last)==4999 && made==1,
+                "虚拟列表访问尾部不会实例化中间作品，已显示的行可复用");
+        }
+
+        internal static void WaitForLibrary(FrameworkElement root, Func<bool> ready)
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            while (!ready())
+            {
+                if (watch.Elapsed.TotalSeconds > 12)
+                    throw new TimeoutException("等待本地检索显示结果超时");
+                var frame = new System.Windows.Threading.DispatcherFrame();
+                var tick = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.ApplicationIdle)
+                    {Interval = TimeSpan.FromMilliseconds(10)};
+                tick.Tick += (s,e) => {tick.Stop(); frame.Continue = false;};
+                tick.Start();
+                System.Windows.Threading.Dispatcher.PushFrame(frame);
+                root.UpdateLayout();
+            }
+        }
+
+        static void CheckTrails()
+        {
+            int Parsed(string s) => TrailDate.Experienced(s).SortKey;
+            Require(Parsed("2024年")==20240000 && Parsed("2024")==20240000 && Parsed("2024 年 ３ 月")==20240300 &&
+                Parsed(" ２０２４ ／ ２ ／ ２９ ")==20240229 && Parsed("2024.02.29")==20240229 &&
+                Parsed("2024年2月29日")==20240229 && Parsed("2000-02-29")==20000229, "足迹保留日期原有精度和闰日");
+            Require(new[]{"",null,"不记得","大三上","2023-2-29","1900/2/29","2024/0","2024/12/0","2025年12月32日",
+                "2023-2024","20241","2024年1月2日至3日","2024.2/9","2 024","2019年冬","0000","9999年13月"}
+                .All(t=>Parsed(t)==0), "无效日期与人生阶段不猜测年份");
+            var stamp = new DateTimeOffset(2024,1,1,0,5,0,TimeSpan.FromHours(14));
+            Require(TrailDate.Recorded(stamp.ToString("o"),"2010-01-01").CalendarDay==stamp.LocalDateTime.Date &&
+                TrailDate.Recorded(null,"2020-02-29").SortKey==20200229 && !TrailDate.Recorded(null,null).Exact,
+                "足迹记录时间使用本地日历日，兼容旧日期");
+            var a = new Work { Title="海岸", Kind="书籍", Form="小说", Score=10, Creator="甲、乙、甲",
+                RecordedOn="2025-01-01", Date="大三上", Notes="不出现在海报里",
+                Experiences=new List<Experience>{
+                    new Experience{Date="2024",RecordedOn="2024-12-31",Score=0},
+                    new Experience{Date="2024年2月",RecordedOn="2025-01-01",Score=6.5m} } };
+            var b = new Work { Title="海岸", Kind="影视", Form="电影", Score=8, Creator="甲",
+                RecordedOn="2025-01-02", Date="2024-02-29" };
+            var c = new Work { Title="雨", Kind="音乐", Creator="AC/DC", Date="2023/2/29" };
+            var d = new Work { Title="树", Kind="书籍", Creator="乙", Date="2024-03-01", Score=null, RecordedOn="2025-01-03" };
+            var works = new[]{ a,b,c,d };
+            var entries = TrailEntry.Read(works);
+            var all = new TrailSummary(entries,false,0,null);
+            Require(all.WorkCount==4 && all.Entries.Length==6 && all.Rated==4 && all.AgainCount==2 &&
+                all.Average==6.125m && all.WithText==1 && all.Bands.SequenceEqual(new[]{1,0,0,1,2}),
+                "同名不同作品分开，历史和当前每次计入，零分与未评分分开");
+            Require(all.Days.Count==4 && all.LongestStreak==4 && all.ExactCount==5 &&
+                all.Days[new DateTime(2025,1,1)]==2 && all.Unplaced==1,"同日多次、跨年连续天数与未定年份");
+            var y = new TrailSummary(entries,false,2025,null);
+            Require(y.WorkCount==3 && y.KindCounts.SequenceEqual(new[]{2,1,0}) && y.Entries.Length==4 &&
+                y.PreviousCount==1 && y.LongestStreak==3 && y.AgainCount==2 && y.Days.Count==3, "年度记录与去年计数互相独立");
+            var x = new TrailSummary(entries,true,2024,null);
+            Require(x.Entries.Length==4 && x.MonthCount==3 && x.ExactCount==2 && x.Days.Count==2 &&
+                x.LongestStreak==2 && x.Highlights.Length==2 && x.Highlights[0].Work==b && x.Highlights[1].Score==6.5m,
+                "按体验筛选时没有日期回填，年、月、日逐级计数，高分取筛选内最近一次评分");
+            var u = new TrailSummary(entries,true,-1,null);
+            Require(u.Entries.Length==2 && u.Days.Count==0 && u.Stages.Any(g=>g.Name=="大三上") &&
+                u.Creators.Any(g=>g.Name=="AC/DC"),"文字体验时间单独列出，保留组合名称");
+            var books = new TrailSummary(entries,false,0,"书籍");
+            Require(books.WorkCount==2 && books.Average==5.5m && books.Creators.Single(g=>g.Name=="乙").Works==2 &&
+                books.Creators.Single(g=>g.Name=="甲").Rows.Length==3 && all.Creators.Count(g=>g.Name=="甲")==2,
+                "按类别统计，合著者每部一次，同名不同媒介分开");
+            var empty = new TrailSummary(TrailEntry.Read(new Work[0]),true,0,null);
+            Require(empty.WorkCount==0 && empty.Average==null && empty.Bands.Sum()==0 && empty.LongestStreak==0 &&
+                empty.Years.SequenceEqual(new[]{0}),"空库无假均分或虚构年份");
+            string imdb="https://www.imdb.com/title/tt1234567/";
+            Rating Score(string site,string url,decimal n,decimal scale,string day) =>
+                new Rating { Site=site, Url=url, Value=n, Scale=scale, Date=day };
+            var film = new MatchItem{Kind="影视",Form="电影",Imdb="tt1234567",Key="/imdb/tt1234567",Name="海岸"};
+            b.External=new Snapshot{Item=film,Date="2024-01-01",Scores=new List<Rating>{
+                Score("IMDb",imdb,7.5m,10,"2024-01-01"),Score("IMDb",imdb,9,10,"2023-01-01"),
+                Score("IMDb",imdb,4,5,"2025-02-01"),Score("IMDb",imdb,4,10,"2099-01-01"),
+                Score("IMDb",imdb+"other",5,10,"2025-01-02"), Score("好评率",imdb,90,100,"2025-01-01") }};
+            var diff=TrailComparison.From(entries.Where(e=>e.Work==b),"2025-12-31");
+            Require(diff.Length==1 && diff[0].MeanDifference==0.5m,"口碑对照只用同页有效评分，忽略好评率、错误分制、未来日期");
+            b.External.Scores.Add(Score("IMDb",imdb,6,10,"2024-01-01"));
+            Require(!TrailComparison.From(entries.Where(e=>e.Work==b),"2025-12-31").Any(),
+                "同一平台同日分数冲突时不比较");
+            b.External.ReferenceEdition=true;
+            b.External.Scores.RemoveAt(b.External.Scores.Count-1);
+            Require(!TrailComparison.From(entries.Where(e=>e.Work==b),"2025-12-31").Any(),
+                "参考版次不纳入评分差距");
+            Require(all.Median==7.25m && all.Points[0]==1 && all.Points[8]==1 && all.Points[10]==1 &&
+                all.Points.Sum()==all.Rated && y.Median==8 && y.PreviousAverage==0 && y.PreviousWorks==1 &&
+                empty.Median==null && empty.PreviousAverage==null, "偶数和奇数中位数、分数细分、上一年零分");
+            Require(Catalog.CreditNames("甲/乙、丙、乙").SequenceEqual(new[]{"甲","乙","丙"}) &&
+                Catalog.CreditNames("AC/DC；Simon & Garfunkel ; Kubrick, Stanley").Length==3 &&
+                u.Favorites("音乐",false).Count()==0 && u.Favorites("音乐",true).Count()==1,
+                "创作者拆分与作品库一致，未评分不标为偏爱");
+            b.External.ReferenceEdition=false;
+            b.Ratings.Add(Score("imdb","https://imdb.com/title/tt1234567",9,10,"2024-12-16"));
+            b.Ratings.Add(Score("IMDb","https://www.imdb.com/title/tt7654321/",1,10,"2024-12-17"));
+            b.Ratings.Add(Score("豆瓣","https://movie.douban.com/subject/12345/",7,10,"2024-12-18"));
+            var other = new Work { Title="灯塔", Kind="影视", Form="电影", Score=7, Creator="乙", Date="2024" };
+            other.External=new Snapshot { Item=new MatchItem { Kind="影视",Form="电影",Imdb="tt2345678",Key="/imdb/tt2345678",Name="灯塔" },
+                Scores=new List<Rating> { Score("IMDb","https://www.imdb.com/title/tt2345678/",6,10,"2024-10-02") } };
+            var paired=TrailComparison.From(TrailEntry.Read(new[]{b,other}),"2025-12-31").Single();
+            Require(paired.Site=="IMDb" && paired.Rows.Count==2 && paired.Higher==1 && paired.Lower==1 && paired.Tied==0 &&
+                paired.MeanDifference==0 && paired.MeanDistance==1 && paired.Manual.SetEquals(new[]{b.Id}),
+                "同页手填和抓取评分取最新一条，其他页面、无绑定的平台不混用，正负抵消后仍显示绝对差距");
+            var album=new Work{ Title="雨季",Kind="音乐",Form="专辑",Score=9 };
+            var mbid="13980000-0000-0000-0000-000000000000";
+            album.External=new Snapshot{Item=new MatchItem{Kind="音乐",Form="专辑",Key="/album/1234567890123456",MusicGroup=mbid,Name="雨季"},
+                Scores=new List<Rating>{Score("MusicBrainz","https://musicbrainz.org/release-group/"+mbid,4.2m,5,"2025-01-01")}};
+            Require(TrailComparison.From(TrailEntry.Read(new[]{album}),"2025-12-31").Single().MeanDifference==.6m,
+                "MusicBrainz发行组一致时将五分制折算至十分");
+            album.External.Pending=true;
+            Require(!TrailComparison.From(TrailEntry.Read(new[]{album}),"2025-12-31").Any(),
+                "待核对资料不进入统计");
+            Pick Release(string code)
+            {
+                var entry = new Pick { Kind="音乐",Form="专辑",Title="越过海峡",By="候鸟乐队",Year="2001",
+                    Url="https://musicbrainz.org/release-group/"+code };
+                return Pick.From(Catalog.LocalItem(entry));
+            }
+            var firstAlbum=Release("11111111-bbbb-cccc-dddd-123456789123");
+            var secondAlbum=Release("22222222-bbbb-cccc-dddd-123456789123");
+            Require(!Desk.SameChartRecord(firstAlbum,secondAlbum,false) && !firstAlbum.Same(secondAlbum),
+                "同名、同年、同署名且不同发行组的两张专辑独立记录");
+            var translatedAlbum=Data.Copy(firstAlbum);
+            translatedAlbum.Item.Key="/album/1234567890123456";
+            translatedAlbum.Title=translatedAlbum.Local="Cross the Strait";
+            Require(Desk.SameChartRecord(firstAlbum,translatedAlbum,false) &&
+                firstAlbum.MatchKeys().Intersect(translatedAlbum.MatchKeys()).Any(),"同一发行组不同语言标题可以回查");
+            Pick BookId(string id) => Pick.From(new MatchItem { Key="/wd/"+id, Wikidata=id, Kind="书籍",Form="书籍", Name="南方来风",Who="小羽" });
+            Require(!Desk.SameChartRecord(BookId("Q998811"),BookId("Q998812"),false),
+                "两个独立的原作目录编号不能只按书名合并");
+            var signatureRows = TrailEntry.Read(new[]{
+                new Work{Kind="书籍",Title="晨航",Creator="[秘鲁]马里奥·巴尔加斯·略萨",Score=9},
+                new Work{Kind="书籍",Title="飞鸟",Creator="Mario Vargas Llosa",Score=8},
+                new Work{Kind="书籍",Title="岛",Creator="马里奥·巴尔加斯·略萨、Mario Vargas Llosa",Score=7},
+                new Work{Kind="书籍",Title="缩写",Creator="略萨",Score=10}
+            });
+            var joined=new TrailSummary(signatureRows,false,0,null);
+            var split=new TrailSummary(signatureRows,false,0,null,joinCredits:false);
+            var authorGroup=joined.Creators.First();
+            Require(authorGroup.Works==3 && authorGroup.High==2 && authorGroup.Rows.Length==3 &&
+                authorGroup.Spellings.Length==3 && joined.Creators.Length==2 && split.Creators.Length==4 &&
+                joined.WorkCount==split.WorkCount && signatureRows[1].Work.Creator=="Mario Vargas Llosa",
+                "同一原名与本名可合并，双语同署只计一次，短称分开，可恢复原始署名");
+            var workRatings = new Work{Kind="书籍",Form="小说",Title="露台",Score=9};
+            var ol = Score("Open Library","https://openlibrary.org/works/OL887755W",4.12m,5,"2024-06-01");
+            var gr = Score("Goodreads","https://www.goodreads.com/book/show/504811.title",4.5m,5,"2024-06-01");
+            ol.Edition = gr.Edition = "作品综合分";
+            var copy = new MatchItem{Kind="书籍",Form="书籍",Name="露台",Key="/ol/OL887755W",Ol="OL887755W",Goodreads="504811"};
+            workRatings.External=new Snapshot{Item=copy,Scores=new List<Rating>{ol,gr}};
+            var bookData=TrailEntry.Read(new[]{workRatings});
+            var bookScore=TrailComparison.From(bookData,"2025-12-31");
+            Require(bookScore.Length==2 && bookScore.All(g=>g.WorkWide && g.Label.Contains("全书")) &&
+                bookScore.First(g=>g.Site=="Open Library").MeanDifference==.76m && bookScore.First(g=>g.Site=="Goodreads").Tied==1,
+                "书籍综合评分须明确标注汇总各版，按平台分别对照");
+            copy.Key="/ol/OL887754W";
+            copy.Goodreads="50481";
+            Require(TrailComparison.From(bookData,"2025-12-31").Length==0,
+                "不关联另一个原作的分数，页面编号须完整匹配");
+            copy.Key="/ol/OL887755W"; copy.Goodreads=null;
+            ol.Edition="相似版本";ol.Votes=0;
+            Require(TrailComparison.From(bookData,"2025-12-31").Length==0,
+                "零人、相似版本或无对应编号的全书评分不采信");
+            var scale = new TrailSummary(TrailEntry.Read(Enumerable.Range(0,102).Select(i=>new Work{
+                Kind=Data.Kinds[i%3],Title="分数校准"+i,Date="2012-01-01",Score=i>100?(decimal?)null:i/10m
+            })),true,2012,null);
+            Require(scale.Points.SequenceEqual(new[]{10,10,10,10,10,10,10,10,10,10,1}) &&
+                scale.Bands.SequenceEqual(new[]{20,20,20,20,21}) && scale.Average==5 && scale.Median==5 &&
+                scale.Entries.Length==102 && scale.RatedWorks==101, "0至10分的101个刻度与未评分各自归入正确区间");
+            var localFilter=new CandidateIndex<Pick>();
+            var localTitle=new Pick{Kind="书籍",Form="小说",Title="小河入海",Local="小河入海",By="江帆",
+                Item=new MatchItem{Key="/local/fiction",Kind="书籍",Form="小说",Name="小河入海",Translator="微雨",Isbn="9787111111111",Publisher="海边示例社"}};
+            localFilter.Prepare(1,250);
+            Require(localFilter.Matches(new SearchText("微雨"),localTitle) &&
+                localFilter.Matches(new SearchText("江帆 小河"),localTitle) && localFilter.Matches(new SearchText("示例社"),localTitle) &&
+                localFilter.Matches(new SearchText("9787111111111"),localTitle) && !localFilter.Matches(new SearchText("不存在的人名"),localTitle),
+                "大型目录支持署名带题名、译者、出版方、编号联合检索");
+            localTitle.Item.Publisher="纸船出版社";
+            localFilter.Prepare(2,250);
+            Require(localFilter.Matches(new SearchText("纸船"),localTitle) && !localFilter.Matches(new SearchText("示例社"),localTitle),
+                "目录信息更新后筛选索引同步失效");
+            var cartoon=new Work{Kind="影视",Form="动漫",Title="茶屋",Score=8,Date="2024",
+                External=new Snapshot{Item=new MatchItem{Kind="影视",Form="动漫",Name="茶屋",Key="/bgm/901003",Bgm="901003"}}};
+            string bgm="https://bgm.tv/subject/901003";
+            var bgSaved=Score("Bangumi 番组计划",bgm,9,10,"2025-04-02");
+            cartoon.External.Scores.Add(Score("Bangumi",bgm,7,10,"2025-04-01"));
+            cartoon.Ratings.Add(bgSaved);
+            var animeData=TrailEntry.Read(new[]{cartoon});
+            var bgPair=TrailComparison.From(animeData,"2025-12-31").Single();
+            Require(bgPair.Site=="Bangumi" && bgPair.Lower==1 && bgPair.Manual.Contains(cartoon.Id),
+                "表单里的Bangumi长站名与原站同页，较新的手填评分有效");
+            bgSaved.Date="2025-04-01";
+            Require(!TrailComparison.From(animeData,"2025-12-31").Any(),"同一平台长短站名冲突时不计算分差");
+            bgSaved.Date="2025-04-03"; bgSaved.Value=7.999m;
+            var bgStory=YearReview.Chapters(new TrailSummary(animeData,true,2024,null),false).Single(ch=>ch.Key=="我与大众评分");
+            Require(bgStory.Value.Contains("不足0.01")&&!bgStory.Value.Contains("持平"),
+                "微小非零分差保留方向，避免四舍五入造成矛盾");
+            var single=new Work{Kind="音乐",Form="单曲",Score=8,Title="旧唱片",
+                External=new Snapshot{Item=new MatchItem{Kind="音乐",Name="旧唱片",Key="/song/901002"}}};
+            bool CompareRelease(string type)
+            {
+                var page="https://rateyourmusic.com/release/"+type+"/sample/title/";
+                single.External.Item.Rym=page;
+                single.External.Scores=new List<Rating>{Score("RYM",page,3.2m,5,"2025-01-01")};
+                return TrailComparison.From(TrailEntry.Read(new[]{single}),"2025-12-31").Any();
+            }
+            Require(!CompareRelease("album")&&!CompareRelease("comp")&&CompareRelease("single"),
+                "旧资料卡缺少细分类时，单曲也不会混入专辑和合集的评分");
+            var bad = new Work{Kind="书籍",Creator="舟\ud800者\uffff",Title="旧书",Date="2003年",Score=8};
+            var legacyData=new TrailSummary(TrailEntry.Read(new[]{bad}),true,2003,null);
+            Require(legacyData.WorkCount==1 && legacyData.Creators.Length==1 && Catalog.LookupCredit(bad.Creator)==null &&
+                Catalog.SearchKey(bad.Creator).Length>0 && bad.Creator=="舟\ud800者\uffff" && Data.DisplayText("𠮷野")== "𠮷野",
+                "一条旧署名含孤立代理项时，其余记录和合法增补字符仍可用，原文不改写");
+            var songA=Pick.From(new MatchItem{Kind="音乐",Form="单曲",Name="两棵树",Who="顾怀",Year="1995",Key="/song/91177001"});
+            var songB=Data.Copy(songA);
+            songB.Item.Key="/song/91177002";songB.Url=songB.Item.Page;
+            Require(!songA.Same(songB)&&!Desk.SameChartRecord(songA,songB,false)&&songA.PreviewKey()!=songB.PreviewKey(),
+                "同名同年同署名单曲的不同编号保留独立记录和预览");
+            songB.Item.Key=songA.Item.Key; songB.Item.Storefront="tw";songB.Url=songB.Item.Page;
+            songB.Title=songB.Local="Two Trees";
+            Require(Desk.SameChartRecord(songA,songB,false),"同一首单曲在不同商店和语言下仍可回查");
+            var shared=new Pick{Kind="书籍",Title="小楼",By="青花",Url="https://example.org/list/demo"};
+            var another=Data.Copy(shared);another.Title="窗口";another.By="波纹";
+            Require(!shared.Same(another)&&shared.PreviewKey()!=another.PreviewKey(),"两本书共用榜单链接不能认作同一作品");
+            var localA=Catalog.LocalItem(new Pick{Kind="影视",Form="电影",Title="黑屏",By="陶源",Year="2001",Imdb="tt9833301"});
+            var localB=Data.Copy(localA);localB.Imdb="tt9833302";
+            Require(!Catalog.SameResult(localA,localB)&&Catalog.CandidateKey(localA)!=Catalog.CandidateKey(localB),
+                "本地标题、年份和署名相同也不得合并两个已知不同的IMDb条目");
+            var early=new MatchItem{Kind="书籍",Form="书籍",Key="/ol/OL887754W",Name="露台",Ol="OL887754W",Goodreads="504812"};
+            copy.Goodreads="504811";ol.Edition="作品综合分";ol.Votes=50;
+            workRatings.Discovered=Pick.From(early);
+            Require(!TrailComparison.From(bookData,"2025-12-31").Any(),"原始发现记录与资料卡的图书编号冲突时不引用相应评分");
+            Pick Link(string kind,string form,string page) => new Pick {Title="深夜航线",By="墨青",Year="2012",
+                Kind=kind, Form=form, Url=page};
+            var directMovie=Link("影视","电影","https://m.imdb.com/title/tt8812345/?ref=demo");
+            var neoMovie=Pick.From(new MatchItem{Key="/movie/1234567890987654",Name="深夜航线",Who="墨青",
+                Year="2012",Form="电影",Kind="影视",Imdb="tt8812346"});
+            Require(!Desk.SameChartRecord(directMovie,neoMovie,false) && !Desk.SameChartRecord(neoMovie,directMovie,false),
+                "仅有链接的榜单与另一平台保存的同名电影按实际编号分开");
+            neoMovie.Title=neoMovie.Local="Night routes";
+            neoMovie.Imdb=neoMovie.Item.Imdb="tt8812345";
+            Require(directMovie.Same(neoMovie) && neoMovie.Same(directMovie) &&
+                directMovie.MatchKeys().Intersect(neoMovie.MatchKeys()).Any(),"译名不同仍可凭已知IMDb号和榜单链接互查");
+            directMovie.Url="https://www.imdb.com/title/tt8812346/";
+            Require(!directMovie.Same(neoMovie),"修改作品原页后不继续使用上次认定的编号");
+            var linkedBook=Catalog.ChartSeed(Link("书籍","书籍","https://openlibrary.org/books/OL919182M/edition"));
+            var linkedSong=Catalog.ChartSeed(Link("音乐","单曲","https://music.apple.com/jp/album/title/9918034?i=9918042"));
+            linkedBook.Validate("书籍");linkedSong.Validate("音乐");
+            Require(linkedBook.Key=="/edition/OL919182M" && linkedSong.Key=="/song/9918042" &&
+                linkedSong.Page=="https://music.apple.com/jp/song/9918042","按作品链接保留书籍版次、歌曲与收录专辑的区别及商店地区");
+            var directRec=Link("音乐","单曲","https://musicbrainz.org/recording/"+mbid);
+            var recCopy=Data.Copy(Catalog.ChartSeed(directRec));
+            recCopy.Validate("音乐");
+            var altRec=Data.Copy(recCopy);
+            altRec.Recording="23980000-0000-0000-0000-000000000000";
+            var recScore=Score("MusicBrainz",directRec.Url,3.6m,5,"2024-11-08");
+            var recJournal=new Work{Title="深夜航线",Kind="音乐",Form="单曲",Score=8.5m,Date="2024",
+                External=new Snapshot{Item=recCopy,Scores=new List<Rating>{recScore}}};
+            Require(recCopy.Recording==mbid && !Data.Filled(recCopy.MusicGroup) &&
+                Catalog.LibraryItemCopy(recCopy).Recording==mbid &&
+                Pick.From(recCopy).Url==directRec.Url && !Catalog.SameResult(recCopy,altRec) &&
+                !Pick.From(recCopy).Same(Pick.From(altRec)), "MusicBrainz录音和发行组分开，复制后保留录音编号");
+            Require(Catalog.RatingBelongsTo(recCopy,recScore,"MusicBrainz") &&
+                !Catalog.RatingBelongsTo(altRec,recScore,"MusicBrainz") &&
+                TrailComparison.From(TrailEntry.Read(new[]{recJournal}),"2025-12-31").Single().MeanDifference==1.3m,
+                "只用同一录音的有效社区分与个人评分比较");
+            Require(Catalog.ReferenceKey("https://music.apple.com/us/album/test/123?i=4&i=5")=="" &&
+                Catalog.ReferenceKey("https://music.apple.com.example.org/us/album/123")=="" &&
+                Catalog.ReferenceKey("https://musicbrainz.org/recording/00000000-0000-0000-0000-000000000000")=="",
+                "拒绝多重单曲编号、仿冒域名和无效录音号");
+            var memoir=new Work{Kind="书籍",Title="虚构读本",Date="2024年2月29日",RecordedOn="2025-05-06",
+                Impression="初夏再读",Notes="海边的花",Attachments=new List<JournalAttachment>{
+                    new JournalAttachment{Name="book.jpg",Caption="花园",GroupCaption="封面组"},
+                    new JournalAttachment{Name="back.jpg",Caption="河流"}}};
+            memoir.Experiences=new List<Experience>{new Experience{Date="大三上",RecordedOn="2024-02-29",
+                Impression="初冬初读",Notes="海岸短笺"}};
+            var datedEntries=TrailEntry.Read(new[]{memoir}).ToArray();
+            int CountArea(TrailArea area,string value)=>datedEntries.Count(new TrailQuery(area,value).Matches);
+            Require(CountArea(TrailArea.ExperienceTime,"大三")==1 && CountArea(TrailArea.ExperienceTime,"２０２４／２／２９")==1 &&
+                CountArea(TrailArea.ExperienceTime,"2024")==1 && CountArea(TrailArea.ExperienceTime,"2024-02-28")==0 &&
+                new TrailQuery(TrailArea.RecordTime,"2024年2月").Matches(datedEntries[0]) &&
+                !new TrailQuery(TrailArea.ExperienceTime,"2024年2月").Matches(datedEntries[0]),"体验时间、阶段和记录时间分开检索，支持按年月或完整日期定位");
+            Require(CountArea(TrailArea.Writing,"初冬 短笺")==1 && CountArea(TrailArea.Writing,"初冬 海边")==0 &&
+                CountArea(TrailArea.Media,"BOOK.jpg 封面组 花园")==1 && CountArea(TrailArea.Media,"封面组 河流")==0 &&
+                CountArea(TrailArea.Writing,"封面组")==0,"只匹配同次体验的短评与感想、同一附件的名称与说明，不跨次拼接");
+            var privateReport=new TrailSummary(datedEntries,false,2025,null);
+            var publicText=ReportDocument.Html(privateReport,true);
+            Require(!new[]{"book.jpg","初夏再读","海边的花","花园","封面组","河流","back.jpg"}.Any(publicText.Contains),
+                "检索到的附件文字和手记不进入具名年报");
+            Require(a.Notes=="不出现在海报里" && a.Experiences.Count==2 && a.Date=="大三上" && a.Score==10 &&
+                c.RecordedOn==null, "统计过程不改写作品或手记");
+        }
+
+        static void CheckReadingCopy()
+        {
+            var w=new Work{Title="年报标本<img src=x>",Kind="书籍",Creator="样例署名",Date="2024-02-29",
+                RecordedOn="2025-01-01",Score=9,Notes="不应出现在报告",Impression="避免导出私人短评"};
+            var x=new TrailSummary(TrailEntry.Read(new[]{w}),true,2024,null);
+            var plain=ReportDocument.Html(x,false);
+            var named=ReportDocument.Html(x,true);
+            Require(!plain.Contains(w.Creator)&&!plain.Contains("年报标本")&&named.Contains(w.Creator)&&
+                named.Contains("年报标本&lt;img")&&!named.Contains("<img")&&!named.Contains(w.Notes)&&!named.Contains(w.Impression)&&
+                !plain.Contains("<script")&&!named.Contains("https://"),"仅统计和具名年报均不携带原始手记，名称按纯文本转义");
+            foreach(bool vinyl in new[]{ false,true })
+            {
+                var pic=YearPoster.Picture(x,false,false,vinyl);
+                Require(pic.PixelWidth==1680 && pic.PixelHeight==2240 && pic.IsFrozen,
+                    "离线生成年度海报 "+(vinyl?"唱片":"晨光"));
+            }
+            var cal=new FootprintCalendar(x.Timeline.Single(),_=>{},_=>{});
+            cal.Measure(new Size(770,140)); cal.Arrange(new Rect(0,0,770,140));
+            Require(cal.IndexAt(new Point(21,17))==0&&cal.IndexAt(new Point(21,5))==-1&&
+                cal.IndexAt(new Point(1,17))==-1, "日历格与表头、星期标签的命中范围互斥");
+            // Cover all combinations of weekday and leap day, including the
+            // 54th Monday-first column of 2012. Padding must never select a day.
+            bool correct=true;
+            foreach (int yr in Enumerable.Range(2000,28))
+            {
+                var day=new DateTime(yr,1,1);
+                var year=new TrailYear(yr,Array.Empty<TrailEntry>(),true);
+                var view=new FootprintCalendar(year,_=>{},_=>{});
+                int first=((int)day.DayOfWeek+6)%7;
+                int days=DateTime.IsLeapYear(yr)?366:365, weeks=(first+days+6)/7;
+                foreach (int width in new[]{425,960})
+                {
+                    view.Measure(new Size(width,150));view.Arrange(new Rect(0,0,width,150));
+                    for (int j=0;j<weeks*7;j++)
+                    {
+                        int k=j-first;
+                        correct &= view.IndexAt(new Point(20+(j/7+.5)*(width-20)/weeks,16+(j%7+.5)*(150-16)/7))==
+                            (k<0 || k>=days ? -1 : k);
+                    }
+                }
+            }
+            Require(correct,"28年间每个日期和空白格在宽窄两种布局均可准确定位");
+            var timeline = new TrailSummary(TrailEntry.Read(new[]{
+                new Work{Kind="书籍",Title="首日",Date="2012-01-01"},
+                new Work{Kind="影视",Title="闰日",Date="2012-02-29"},
+                new Work{Kind="音乐",Title="除夕",Date="2012-12-31"}
+            }),true,2012,null);
+            var keyboard = new FootprintCalendar(timeline.Timeline.Single(),_=>{},_=>{});
+            var peer=System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(keyboard);
+            Require(peer.GetName()=="2012年足迹日历" && keyboard.Move(0,System.Windows.Input.Key.PageDown)==59 &&
+                keyboard.Move(59,System.Windows.Input.Key.PageDown)==365 && keyboard.Move(365,System.Windows.Input.Key.PageUp)==59 &&
+                keyboard.Move(59,System.Windows.Input.Key.Home)==0 && keyboard.Move(0,System.Windows.Input.Key.End)==365 &&
+                keyboard.Move(365,System.Windows.Input.Key.Right)==365,"日历对辅助功能可见，键盘可跨空日期定位闰日及年末");
+            var ranked=new TrailSummary(TrailEntry.Read(new[]{
+                new Work{Kind="书籍",Title="海棠",Date="2001",Creator="岚如",Score=9.6m},
+                new Work{Kind="书籍",Title="月色",Date="2001",Creator="岚如",Score=9.5m},
+                new Work{Kind="影视",Title="河谷",Date="2001",Creator="米兰",Score=8.4m},
+                new Work{Kind="音乐",Title="时针",Date="2001",Creator="渡舟",Score=8.1m}
+            }),true,2001,null);
+            var choices=YearPoster.Choices(ranked);
+            Require(!YearPoster.Choices(timeline).Any() && choices.Length==3 &&
+                choices.First(g=>g.Creators).Rows.Select(v=>v.Name).SequenceEqual(new[]{"岚如","米兰","渡舟"}) &&
+                choices.First(g=>g.Heading=="个人评分榜").Rows.Select(v=>v.Name).SequenceEqual(new[]{"海棠","月色","河谷"}) &&
+                choices.First(g=>g.Heading=="各类最高分").Rows.Select(v=>v.Name).SequenceEqual(new[]{"海棠","河谷","时针"}),
+                "年度个人榜、分类最高分和创作者榜彼此独立，无评分时只显示统计");
+            Work RatedMovie(string id, decimal score, decimal community) => new Work{
+                Title="不公开的试映"+id, Creator="虚构影人", Date="2002", Kind="影视", Form="电影", Score=score,
+                External=new Snapshot{Item=new MatchItem{Key="/imdb/"+id,Imdb=id,Kind="影视",Name="短片",Form="电影"},
+                    Scores=new List<Rating>{new Rating{Site="IMDb",Value=community,Scale=10,Votes=33,
+                        Date="2002-12-01",Url="https://www.imdb.com/title/"+id+"/"}}}};
+            var compared=new TrailSummary(TrailEntry.Read(new[]{
+                RatedMovie("tt9999801",8,6),RatedMovie("tt9999802",8,8),RatedMovie("tt9999803",7,8)}),true,2002,null);
+            var comparison=YearPoster.Choices(compared).Single(q=>q.Compares);
+            string safeCopy=ReportDocument.Html(compared,false);
+            Require(comparison.Rows.Length==1 && comparison.Rows[0].Name=="IMDb" &&
+                comparison.Counts[0]==(1,1,1) && comparison.Rows[0].Caption=="+0.33" && comparison.Rows[0].Rank=="3 部" &&
+                !safeCopy.Contains("不公开的试映") && !safeCopy.Contains("虚构影人") && !safeCopy.Contains("tt99998") &&
+                safeCopy.Contains("平均相差 1.00分") && safeCopy.Contains("我更高 1") && safeCopy.Contains("+0.33"),
+                "评分对照海报和匿名年报只显示平台、计数与分差，区分有向差和绝对差");
+            Require(YearReview.Delta(-.0005m)=="低不足0.01" && YearReview.Delta(0m)=="持平" &&
+                YearReview.Delta(.0005m)=="高不足0.01" && YearReview.Delta(-1.235m)=="−1.24",
+                "分享海报和HTML对极小分差与四舍五入的说明一致");
+            var worker=new CandidateFilter();
+            var candidates=Enumerable.Range(1,180).Select(i=>new Pick{Kind="书籍",Form="书籍",Title="岛屿"+i+"号",By="云山"}).ToList();
+            int draws=0, errors=0;
+            var oldContext=System.Threading.SynchronizationContext.Current;
+            System.Threading.SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
+            try
+            {
+                bool Search(string text) => worker.Ready(candidates,text,default,()=>draws++,()=>errors++);
+                var old=candidates[0];
+                Search("山谷");
+                Search("岛屿1号");
+                candidates[0]=new Pick{Kind="书籍",Form="书籍",Title="山谷",By="陶然"};
+                Search("岛屿1号");
+                WaitForLibrary(cal,()=>draws+errors>0);
+                Require(draws==1 && errors==0 && Search("岛屿1号") && !worker.Contains(old) &&
+                    !worker.Contains(candidates[0]) && Search("") && worker.Contains(candidates[0]),
+                    "连续输入时隔离等长的新旧目录，清空可见最新条目");
+                Search("合入的新译名");
+                WaitForLibrary(cal,()=>draws+errors>=2);
+                bool beforeAlias=worker.Contains(candidates[0]);
+                candidates[0].DirectoryAliases=new[]{"合入的新译名"};
+                bool pending=!Search("合入的新译名");
+                if (pending) WaitForLibrary(cal,()=>draws+errors>=3);
+                Require(!beforeAlias && errors==0 && worker.Contains(candidates[0]),"目录保留同一对象时，新补的译名也能立即搜到");
+            }
+            finally { System.Threading.SynchronizationContext.SetSynchronizationContext(oldContext); }
+        }
+
         static void CheckNineModel()
         {
             Work Entry(string kind, string form, string title) => new Work { Kind=kind, Form=form, Title=title, Creator="示例创作者" };
@@ -70,6 +524,70 @@ namespace Journal {
             lib.NineCovers[doc.Id]=new byte[]{0};
             Require((NineWorks.Cover(lib,doc) as BitmapSource)?.PixelWidth==2 && NineWorks.Cover(lib,old)==null,
                 "无效封面回退缩略图，无图时保留空位");
+        }
+
+        static void CheckShortTitles(Action<bool,string> check)
+        {
+            var entries=new List<Work>();
+            foreach(string title in new[]{"?", "??", "-", "( )", "&", "and", "同一年"})
+                entries.Add(new Work{Title=title,Kind="音乐",Form="专辑",Creator="海岸乐团"});
+            entries.Add(new Work{Title="?",Kind="音乐",Form="专辑",Creator="北山乐团"});
+            var lib=new Library{Works=entries};
+            var view=new LibraryView(lib);
+            var all=new CandidateIndex<Work>();
+            bool Exact(string q,params int[] indexes)
+            {
+                var expected=new HashSet<Work>(indexes.Select(i=>entries[i]));
+                var query=new SearchText(q);
+                return expected.SetEquals(view.Find(null,q,0,WorkTypes.All)) &&
+                    expected.SetEquals(entries.Where(w=>all.Matches(query,w)));
+            }
+            check(Exact("？",0,7) && Exact("??",1) && Exact("《－》",2) && Exact("（）",3) && Exact("&",4),
+                "作品库和足迹精确区分纯标点题名、全角符号和相近拼写");
+            check(Exact("海岸乐团《？》",0) && Exact("《-》北山乐团") && Exact("北山乐团《?》",7),
+                "查找纯符号作品时仍核对创作者，不能只命中姓名");
+            check(Catalog.LocalSearch("陈奕迅《?》","音乐").Any(m=>m.MusicGroup=="f9a5860a-dd8d-4d9e-9f74-f8a29a2f250f") &&
+                Catalog.LocalSearch("诗格洛丝《( )》","音乐").Any(m=>m.MusicGroup=="950a650b-1e8d-3097-92af-9f7686bba4f1") &&
+                Catalog.LocalSearch("艾德·希兰《－》","音乐").Any(m=>m.MusicGroup=="d5101629-37e2-4a85-b4d5-9df087767e88"),
+                "独立发行组可以通过音乐人与符号题名共同发现");
+            check(Catalog.LocalSearch("罗素兄弟《Pieces》","影视").Any(m=>m.Imdb=="tt0163151") &&
+                Catalog.PickSearchRank(new SearchText("罗素兄弟《虚构电影》"),
+                    new Pick{Kind="影视",By="Anthony Russo",Title="虚构电影",Form="电影"})==0,
+                "组合本身可按中外文全名查询，单独成员不会自动继承组合署名");
+            check(Catalog.LocalSearch("艾米莉·狄金森《Because I could not stop for Death》","书籍")
+                .Any(m=>m.Wikidata=="Q4878480" && m.Name!="？" && Data.Filled(m.Name)),
+                "译名栏只有问号的书目仍能展示可辨认的原题");
+            var music=new CreatorHit{Kind="音乐",Name="甲"};
+            var songs=Catalog.OrderCredits(music,Array.Empty<Pick>(),new List<Pick>{
+                new Pick{Kind="音乐",Form="单曲",Title="明天",By="甲"},
+                new Pick{Kind="音乐",Form="单曲",Title="明天",Year="1999",By="甲"},
+                new Pick{Kind="音乐",Form="单曲",Title="明天",Year="2001",By="甲"}});
+            check(songs.Count==2 && songs.Any(p=>p.Year=="1999") && songs.Any(p=>p.Year=="2001"),
+                "目录里的无年份单曲可补回年份，并保留另一年的同名发行");
+            check(Catalog.LocalSearch("《何典》题记","书籍").Any(m=>m.Wikidata=="Q18824002") &&
+                Catalog.LocalSearch("读《山海经》","书籍").Any(m=>m.Wikidata=="Q18901833") &&
+                Catalog.LocalSearch("1976年版的《犬神家的一族》","影视").Any(m=>m.Imdb=="tt0074691"),
+                "书名号前后的文字可以是题名本身，完整题名按原有标点命中");
+            var credited=new Pick{Title="北山来信",Kind="书籍",Form="小说",By="南川"};
+            var named=new SearchText("北山《来信》");
+            check(Catalog.PickSearchRank(named,credited)==0 &&
+                Catalog.PickSearchRank(named,new Pick{Title="北山《来信》",Kind="书籍",By="南川"})==8 &&
+                Catalog.PickSearchRank(named,new Pick{Title="来信",Kind="书籍",By="北山"})==8,
+                "精确识别带书名号的题名，同时保持外部署名约束");
+            var collections=Catalog.LocalSearch("Greatest Hits","音乐");
+            check(collections.Count>16 && collections.Count<=48 &&
+                collections.Skip(16).All(m=>Catalog.SearchRank("Greatest Hits",m)==8) &&
+                Catalog.LocalSearch("reatest Hi","音乐").Count<=16,
+                "多位音乐人的同名作品可以继续翻页，宽泛片段保持原来的候选上限");
+            check(Catalog.LocalSearch("摘录自电影《艰难的夜晚》","音乐").Any(m=>m.MusicGroup=="686638a8-29d9-3f07-9f70-6ae7686ade89") &&
+                Catalog.LocalSearch("摘录自专辑《艰难的夜晚》","音乐").Any(m=>m.MusicGroup=="7b07f9f1-677f-386a-a321-80b32b73f4b0"),
+                "相近的作品题名保留书名号前的限定词");
+            var director=new CreatorHit{Kind="影视",Name="甲"};
+            var films=Catalog.OrderCredits(director,Array.Empty<Pick>(),new List<Pick>{
+                new Pick{Kind="影视",Form="电影",Title="第一部",Local="虚构系列",Imdb="tt1234567",Year="2005"},
+                new Pick{Kind="影视",Form="影视",Title="虚构系列",Url="https://www.wikidata.org/wiki/Q12"},
+                new Pick{Kind="影视",Form="影视",Title="虚构系列",Url="https://www.wikidata.org/wiki/Q13"}});
+            check(films.Count==3,"同名且无年份的独立编号不会被单部电影覆盖");
         }
 
         static void CheckSearchAndCredits()
@@ -160,6 +678,27 @@ namespace Journal {
                 "a multilingual title resolves to the correct film");
             Require(Catalog.LocalSearch("黄泥街","书籍").Any(x=>x.Ol=="OL44527387W" && !Data.Filled(x.Wikidata)),
                 "Open Library work without a Wikidata number has a stable work ID");
+            {
+                var co17=Catalog.LocalSearch("艾萨克·阿西莫夫 罗伯特·西尔柏格 《正子人》","书籍").FirstOrDefault();
+                Require(co17?.Ol=="OL46375W" && co17.Who.Contains("阿西莫夫") && co17.Who.Contains("西尔柏格")
+                    && !Catalog.LocalSearch("虚构姓名戊寅乙 罗伯特·西尔柏格 《正子人》","书籍").Any(m=>m.Ol=="OL46375W"),"按合著双方查作品，排除错误合作者");
+                Require(Catalog.LocalCreators("諾蘭執導過哪些電影？","影视").FirstOrDefault()?.Id=="Q25191" &&
+                    Catalog.LocalSearch("罗素兄弟《Avengers: Infinity War》","影视").Any(m=>m.Imdb=="tt4154756"),"问句与共同署名别名");
+                var by17=Catalog.LocalSearch("奥尔加·托卡尔丘克《Czuly narrator》","书籍").FirstOrDefault();
+                Require(by17?.Ol=="OL24165129W" && !Catalog.QueryExact(by17,"Czuly narrator"),"拉丁转写仅参与检索");
+                var other17=new MatchItem{Kind="音乐",Form="音乐专辑",Name="Winter Pears",Who="Bryan Adams",Key="/album/abcdefgh12345678"};
+                Require(Catalog.SearchRank("Ryan Adams《Winter Pears》",other17)==0,"显式姓名不能由另一人姓名的子串代替");
+                const string ep17="e9b89622-1f6b-3919-8353-de8dfe5230fa";
+                Require(Catalog.LocalSearch("https://musicbrainz.org/release-group/"+ep17,"音乐").Any(m=>m.Form=="EP" && m.MusicGroup==ep17) &&
+                    Catalog.LocalSearch("Tricot 3","音乐").Any(m=>m.MusicGroup=="751a69b5-7a44-49d3-a1c2-fc620e6d4df9"),"独立EP发行组与数字专辑名");
+                other17.Who="甲乙、丙丁";
+                Require(!Catalog.AlbumTracks(other17,"1. 一束未眠的光").Any(),"不推断合署专辑中单曲的独唱归属");
+                var author17=new CreatorHit{Kind="书籍",Name="示例作者",Id="Q98776545"};
+                Pick Edition17(string id)=>Pick.From(new MatchItem{Kind="书籍",Form="书籍",Name="同名书",Who=author17.Name,
+                    Key="/edition/"+id,Ol="OL98765W",Year="2003"});
+                Require(Catalog.OrderCredits(author17,new[]{Edition17("OL98701M")},new List<Pick>{Edition17("OL98702M")}).Count==2,
+                    "同名同年同原作的不同版本保留独立目录项");
+            }
         }
         static void CheckSourceContinuity()
         {
@@ -217,10 +756,42 @@ namespace Journal {
                 try{SourceTraffic.Check("example.org");} catch(Catalog.AccessRestrictedException){paused=true;}
                 Require(paused && SourceTraffic.Notice("neodb.social")==null,"Retry-After pauses the affected host only");
             }
+            var changedPage=Data.Copy(item);
+            changedPage.Bgm="110111";
+            var alternatePage=Data.Copy(changedPage);
+            alternatePage.Bgm="110112";
+            Require(!Catalog.SameSnapshotIdentity(changedPage,alternatePage),"Bangumi subject changed despite the same catalog key");
+            var future=Data.Copy(item);
+            future.SourceDay=DateTime.Today.AddDays(1).ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);
+            Require(Catalog.CommunityScore(future)==null,"future observations cannot supply current ratings");
+            var mismatch=Data.Copy(old);
+            mismatch.Scores[0].Scale=5;mismatch.Scores[0].Value=4.2m;
+            Require(!Catalog.KeepPrevious(new Snapshot{Item=item},mismatch).Scores.Any(),"wrong Douban scale not used as fallback");
+            var edition=new MatchItem{Kind="书籍",Form="书籍",Name="参考版样书",Key="/douban/book/3579",Douban="https://book.douban.com/subject/3579/"};
+            var reference=new Snapshot{Item=edition,Date=old.Date,ReferenceEdition=true};
+            reference.Scores.Add(new Rating{Site="豆瓣",Value=6.4m,Scale=10,Url=edition.Douban,Date=old.Date});
+            Require(!Catalog.KeepPrevious(new Snapshot{Item=edition},reference).Scores.Any() &&
+                Catalog.KeepPrevious(new Snapshot{Item=edition,ReferenceEdition=true},reference).Scores.Single().Date==old.Date,
+                "reference ratings remain within the suggested edition");
+            var ambiguous=Catalog.FromNeo(Catalog.Parse(@"{'type':'Movie','url':'/movie/aaaaaaaaaaaaaaaa','title':'雨夜空站','external_resources':[
+                {'url':'https://movie.douban.com/subject/135790/'},{'url':'https://movie.douban.com/subject/135791/'}]}".Replace((char)39,(char)34)));
+            Require(!Data.Filled(ambiguous.Douban),"do not choose a Douban subject by link order");
+            using(var partialResponse=new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK))
+            {
+                SourceTraffic.Store(uri,partialResponse,new byte[]{123,91});
+                Require(SourceTraffic.Read(uri,8)==null,"truncated search response cannot poison the next query");
+            }
+            var partialPage = new Snapshot { Status = "豆瓣 访问受限" };
+            partialPage.Reviews.Add(new Clip { Kind = "长评", Site = "豆瓣", Text = "摘录示例" });
+            var statusLine = Catalog.SourceOutcome(partialPage, "豆瓣");
+            Require(Catalog.SourcePage(partialPage, "豆瓣")==null && statusLine.Contains("长评摘录 1") &&
+                statusLine.Contains("访问受限"), "资料卡未就绪时保留先返回的评论和来源状态");
         }
         static void CheckLibraryViews() {
             var app = new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
             UI.Resources(app);
+            System.Threading.SynchronizationContext.SetSynchronizationContext(
+                new System.Windows.Threading.DispatcherSynchronizationContext(app.Dispatcher));
             var data = new Library();
             for (int i=0; i<61; ++i)
                 data.Works.Add(new Work { Kind=Data.Kinds[i%3], Title="海岸手记"+i, Date="" });
@@ -258,6 +829,8 @@ namespace Journal {
             Layout(765);
             Require(list.Items.Count>lines.Count, "cover grid reflows in a narrow window");
             Elements<TextBox>(root).First().Text=data.Works[37].Title;
+            WaitForLibrary(root,()=>list.Items.Count==1 && list.Items[0] is List<Row> line &&
+                line.Count==1 && line[0].Id==data.Works[37].Id);
             Layout(765);
             void CheckStars(string view) {
                 var stars=Elements<System.Windows.Shapes.Path>(root).Select(x=>x.Fill).OfType<LinearGradientBrush>()
@@ -299,12 +872,29 @@ namespace Journal {
             Layout(1200);
             Require(Shows(4,books[3]) && Data.Read(path).NineBoards["书籍"].SequenceEqual(data.NineBoards["书籍"]),
                 "撤销后恢复原有九格并保存");
+            Click("我的足迹");
+            Layout(765);
+            WaitForLibrary(root,()=>
+            {
+                Layout(765);
+                return Elements<Button>(root).Any(b=>AutomationProperties.GetName(b)=="查看明细" && b.IsEnabled);
+            });
+            Click("查看明细");
+            Layout(765);
+            Require(Elements<Button>(root).Any(b=>AutomationProperties.GetName(b).StartsWith("查看足迹 · ")), "可从足迹进入明细");
+            Click("‹  返回足迹");
+            Layout(765);
+            Click("全部作品");
+            Layout(765);
+            Require(Elements<ListBox>(root).Any(),"从足迹回到作品库");
+            CheckReadingCopy();
             desk.Close();
             UI.Resources(app,true);
             Require(UI.NightArt.Value.IsFrozen && UI.NightArt.Value.ImageSource.Width>0, "offline night illustration");
             app.Shutdown();
         }
         [STAThread] static void Main(string[] args) {
+            if (!args.Contains("--nine-model")) Catalog.CheckCreditLoading(Require);
             CheckNineModel();
             if (args.Contains("--nine-model")) return;
             MatchItem Edition(string id,string parent,string year) => new MatchItem {
@@ -341,7 +931,10 @@ namespace Journal {
             Require(Desk.BuildNumber("v1.29.0-preview.10") > Desk.BuildNumber("v1.29.0-preview.9"), "numeric preview ordering");
             Require(!PublicCatalogHandler.Allowed(new Uri("https://example.org/private")), "unknown data host blocked");
             Require(Sharing.BlueskyText("示例", new[]{"https://neodb.social/book/6HEM4B7Qn0zt5Qb1eZpzag?private=1"}) == "示例", "no private query in share text");
+            CheckTrails();
+            CheckLibraryView(Require);
             CheckSearchAndCredits();
+            CheckShortTitles(Require);
             CheckSourceContinuity();
             CheckLibraryViews();
         }

@@ -45,13 +45,42 @@ namespace Journal
             return Regex.Replace(text,@"^(?:[\[［【〔(（][^\]］】〕)）]{1,20}[\]］】〕)）]\s*)+","");
         }
         internal static string PersonKey(string name) => SearchKey(UnlabelledName(name));
+        // Require an explicit question or a named catalog ("films by ...").
+        // These hints only select a search category, never a person's identity.
+        static readonly Regex CreatorQuestion=new Regex(
+            @"^(?<who>.{1,140}?)\s*(?<all>都\s*)?(?:拍攝?|拍摄|执导|執導|导演|導演|写|寫|创作|創作|唱|演唱|发行|發行|出版|出|(?<![没沒])有)(?:过|過|了|的)?\s*" +
+            @"(?:哪些|什么|什麼|哪几(?:部|本|首|张)|哪幾(?:部|本|首|張))\s*(?:代表)?(?:(?<film>电影|電影|影片|电视剧|電視劇|动画|動畫)|" +
+            @"(?<book>书|書|书籍|書籍|小说|小說)|(?<music>歌|歌曲|专辑|專輯|唱片|音乐|音樂)|作品|代表作)(?:呢|啊)?$");
+        static readonly Regex CreatorBy=new Regex(
+            @"^(?:(?<film>films?|movies?)\s+(?:directed\s+)?|(?<book>books?|novels?)\s+(?:written\s+)?|(?<music>albums?|songs?|records?)\s+)by\s+(?<who>.{1,140})$",
+            RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+        internal static string CreatorQuestionName(string raw,out string kind)
+        {
+            kind=null;
+            if(string.IsNullOrWhiteSpace(raw) || raw.Length>200 || raw.Contains("《"))return null;
+            var text=raw.Trim().TrimEnd('?','？').TrimEnd();
+            var m=CreatorQuestion.Match(text);
+            if(!m.Success)m=CreatorBy.Match(text);
+            if(!m.Success)return null;
+            var who=m.Groups["who"].Value.Trim();
+            if(who.Length==0 || who.EndsWith("没",StringComparison.Ordinal) || who.EndsWith("沒",StringComparison.Ordinal))return null;
+            kind=m.Groups["film"].Success?"影视":m.Groups["book"].Success?"书籍":m.Groups["music"].Success?"音乐":null;
+            // Keep an indexed full name when its last character could be read as an adverb.
+            if(m.Groups["all"].Success && KnownCreator(who+"都",kind)!=null)who+="都";
+            // A single glyph is a query only when it resolves to one indexed identity.
+            if(who.Length==1 && KnownCreator(who,kind)==null){kind=null;return null;}
+            return who;
+        }
         // Intent words help retrieval only. They are never stripped from identity keys.
         internal static string PersonQuery(string name)
         {
-            var q=UnlabelledName(name).TrimEnd('?','？');
+            var q=UnlabelledName(name).TrimEnd('?','？').TrimEnd();
             q=Regex.Replace(q,@"^(?:查找|搜一下|帮我找|幫我找)\s*(?=.{2})","");
             q=Regex.Replace(q,@"(?i)^(?:director|author|writer|artist|musician|singer|band)\s*[:：]\s*(?=.{2})","");
             q=Regex.Replace(q,@"^(?:导演|導演|作家|作者|歌手|音乐人|音樂人|乐队|樂隊)[\s:：]*(?=.{2})","");
+            var asked=CreatorQuestionName(q,out _);
+            if(asked!=null)return asked;
+            if(Regex.IsMatch(q,@"(?:没|沒)有(?:什么|什麼|哪些)"))return q;
             return Regex.Replace(q,@"(?<=.{2})\s*(?:(?:导演|導演|执导|執導|写|寫|创作|創作|演唱|唱)?的\s*(?:(?:所有|全部|代表|其他|其它)\s*)?(?:作品|电影|電影|影片|片子|书|書|书籍|書籍|小说|小說|歌|歌曲|专辑|專輯|音乐|音樂|唱片)|(?:全部|所有)?(?:作品集|作品|代表作|电影|電影|专辑|專輯))(?:有哪些)?$","").Trim();
         }
         static Pick AuthorPick(CreatorHit creator,string wikidata,string ol,string title,string cn,string year)

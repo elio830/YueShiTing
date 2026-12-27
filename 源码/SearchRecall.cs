@@ -108,7 +108,7 @@ namespace Journal
         {
             // Only catalog metadata enters the search index. Personal notes, scores and attachments stay out.
             var entries=works.Where(w=>!WorkTypes.IsMusical(w)).Select(w=>w.External?.Item ?? w.Discovered?.Item)
-                .Where(m=>m!=null).GroupBy(m=>m.Kind+"|"+m.Key).Select(g=>Data.Copy(g.First())).ToArray();
+                .Where(m=>m!=null).GroupBy(CandidateKey).Select(g=>LibraryItemCopy(g.First())).ToArray();
             lock(searchIndexLock)librarySearch=entries;
         }
 
@@ -141,7 +141,7 @@ namespace Journal
                     } catch(IOException){} catch(UnauthorizedAccessException){}
                     searchFiles=loaded;
                     searchIndexLocation=dir;
-                    searchIndex=entries.GroupBy(m=>m.Kind+"|"+m.Key).Select(g=>g.First()).ToArray();
+                    searchIndex=entries.GroupBy(CandidateKey).Select(g=>g.First()).ToArray();
                 }
                 return publicOnly?searchIndex:librarySearch.Concat(searchIndex).ToArray();
             }
@@ -150,7 +150,7 @@ namespace Journal
 
         static string SearchTitle(string q,out string year)
         {
-            var normalized=(q??"").Trim().Normalize(NormalizationForm.FormKC);
+            var normalized=Data.NormalizeText((q??"").Trim(), NormalizationForm.FormKC);
             if(normalized.EndsWith(")",StringComparison.Ordinal))
                 normalized=Regex.Replace(normalized,@"\(\s*((?:18|19|20)[0-9]{2})\s*\)$","($1)");
             var title=QueryTitle(normalized,out year);
@@ -163,16 +163,24 @@ namespace Journal
             var title=SearchTitle(query,out var year);
             return year==m.Year?Math.Max(rank,QueryRank(new SearchText(title),m)):rank;
         }
-        internal static int PickSearchRank(SearchText query,Pick p)
+        internal static (string[] Titles,string[] Creators,string[] Hints) PickSearchKeys(Pick p,Func<string,string,string[]> lookup=null,Func<string,string> normalize=null)
+        {
+            var names=new[]{p.Title,p.Local}.Concat(p.Item==null?Array.Empty<string>():Titles(p.Item)).Where(Data.Filled);
+            var by=p.By??p.Item?.Who;
+            var creators=lookup==null?LookupNames(by,p.Kind,true):lookup(by,p.Kind);
+            var keys=names.Select(n=>SearchText.TitleKey(n,normalize==null?SearchKey(n):normalize(n))).Distinct().ToArray();
+            return (keys,creators,p.Item?.SearchAliases ?? HintKeys(p,keys));
+        }
+
+        internal static int PickSearchRank(SearchText query,Pick p) =>
+            PickSearchRank(query,p,query.Key.Length==0 || query.Reference!=null?default:PickSearchKeys(p));
+        internal static int PickSearchRank(SearchText query,Pick p,(string[] Titles,string[] Creators,string[] Hints) keys)
         {
             if(query.Key.Length==0)return 0;
             if(query.Reference!=null)return ReferenceMatch(query.Reference,p.Item) ||
                 Data.Filled(p.Imdb) && query.Reference=="/imdb/"+p.Imdb ||
                 Data.Filled(p.Url) && query.Reference!="" && p.Url==ReferencePage(query.Reference) ? 12:0;
-            var names=new[]{p.Title,p.Local}.Concat(p.Item==null?Array.Empty<string>():Titles(p.Item)).Where(Data.Filled).ToArray();
-            var creators=LookupNames(p.By ?? p.Item?.Who,p.Kind,true);
-            var keys=names.Select(SearchKey).ToArray();
-            return query.WorkRank(keys,creators,p.Item?.SearchAliases ?? HintKeys(p));
+            return query.ListedRank(p,keys.Titles,keys.Creators,keys.Hints);
         }
 
         static string ChineseQuery(string query,bool traditional)
@@ -317,7 +325,7 @@ namespace Journal
             if(known!=null && SamePerson(known,copy))copy.Name=known.Name;
             copy.Original=First(known?.Original,preferred.Original,a.Original,b.Original);
             copy.DirectCredits=(a.DirectCredits??new List<Pick>()).Concat(b.DirectCredits??new List<Pick>())
-                .Where(p=>p!=null).GroupBy(p=>p.Item?.Key??p.Title).Select(g=>g.First()).ToList();
+                .Where(p=>p!=null).GroupBy(p=>p.PreviewKey()).Select(g=>g.First()).ToList();
             copy.OpenLibraryIds=(a.OpenLibraryIds??Array.Empty<string>()).Concat(b.OpenLibraryIds??Array.Empty<string>()).Distinct().ToArray();
             return copy;
         }
@@ -325,6 +333,7 @@ namespace Journal
         {
             if(TryCreatorReference(query,out _,out _) || CreatorLink(query))return LocalCreatorReference(query,kind);
             var q=PersonQuery(query);var text=new SearchText(q);
+            if(kind==null && CreatorQuestionName(query,out var category)!=null)kind=category;
             if(text.Key.Length==0)return new List<CreatorHit>();
             var ranked=AllKnownCreators().Concat(PriorCreators(q,kind)).Concat(SignatureIndexes(kind).SelectMany(index=>index.People.Values))
                 .Where(h=>kind==null || h.Kind==kind).Select(h=>new{Hit=h,Rank=PersonRank(text,h)}).Where(x=>x.Rank>0)

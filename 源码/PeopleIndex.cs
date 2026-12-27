@@ -7,16 +7,27 @@ using System.Threading.Tasks;
 using Json=System.Collections.Generic.Dictionary<string,object>;
 namespace Journal {
  static partial class Catalog {
-    static readonly Lazy<Dictionary<CreatorHit,List<Pick>>> international=new Lazy<Dictionary<CreatorHit,List<Pick>>>(()=>{
-        var map=new Dictionary<CreatorHit,List<Pick>>();
+    // A question mark in the translation column alone should not hide
+    // a readable original book title. Keep the supplied spelling searchable.
+    static bool MissingBookLabel(CreatorHit h,string[] a) => h.Kind=="书籍" &&
+        (a[5]=="？" || a[5]=="?") && Data.Filled(a[4]) && a[4].Length>1;
+
+    // A library search only needs names. Read the embedded headers and two
+    // display examples without creating tens of thousands of Pick/MatchItem
+    // objects. Keep one slot per header (including invalid ones) so the full
+    // catalogue can replay this immutable resource with the same identities.
+    static readonly Lazy<CreatorHit[]> creditHeaders=new Lazy<CreatorHit[]>(()=>{
+        var headers=new List<CreatorHit>();
+        var summaries=new Dictionary<CreatorHit,(int Count,string Examples)>();
         // Reuse the same object for a verified anchor. An ID may have independent work
         // lists in the regional directory, the book index and the international index.
         var anchors=knownCreators.Concat(bookAuthors.Value.Keys).ToDictionary(p=>p.Kind+"|"+p.Id);
         using(var r=new StreamReader(typeof(Catalog).Assembly.GetManifestResourceStream("PersonCredits"))){
-            CreatorHit h=null;string line,by=null;
+            CreatorHit h=null;string line;
             while((line=r.ReadLine())!=null){
                 var a=line.Split('\t');
                 if(a[0]=="@"){
+                    headers.Add(null);
                     h=null;if(a.Length<5 || !Data.Filled(a[3]) || !Data.Kinds.Contains(a[2]))continue;
                     var id=a[1];var kind=a[2];var key=kind+"|"+id;
                     var mb=kind=="音乐" && Is(id,@"^MB[a-f0-9]{32}$")?id:null;
@@ -31,6 +42,37 @@ namespace Journal {
                     h.Aliases=(h.Aliases??Array.Empty<string>()).Concat(new[]{a[3],a[4]}).Concat((a.ElementAtOrDefault(5)??"").Split('|'))
                         .Where(n=>Data.Filled(n) && n!=h.Name && n!=h.Original).Distinct().ToArray();
                     h.OpenLibraryIds=(h.OpenLibraryIds??Array.Empty<string>()).Concat((a.ElementAtOrDefault(6)??"").Split('|')).Where(AuthorId).Distinct().ToArray();
+                    headers[headers.Count-1]=h;
+                    if(!summaries.ContainsKey(h))summaries.Add(h,(0,""));
+                    continue;
+                }
+                if(h==null || a[0]!="+" || a.Length<6 || Data.Filled(h.Info))continue;
+                var title=MissingBookLabel(h,a)?a[4]:First(a[5],a[4]);
+                if(!Data.Filled(title))continue;
+                var sample=summaries[h];
+                if(sample.Count<2)sample.Examples+=(sample.Count==0?"":"、")+"《"+title+"》";
+                sample.Count++;
+                summaries[h]=sample;
+            }
+        }
+        foreach(var pair in summaries){
+            var sample=pair.Value;
+            if(!Data.Filled(pair.Key.Info))pair.Key.Info=(pair.Key.Kind=="书籍"?"作者":pair.Key.Kind=="音乐"?"音乐人":"导演")+" · "+
+                (sample.Count>0?"离线署名 "+sample.Count+" 条 · "+sample.Examples:"在线目录");
+        }
+        return headers.ToArray();
+    });
+    static readonly Lazy<Dictionary<CreatorHit,List<Pick>>> international=new Lazy<Dictionary<CreatorHit,List<Pick>>>(()=>{
+        var headers=creditHeaders.Value;
+        var map=new Dictionary<CreatorHit,List<Pick>>();
+        using(var r=new StreamReader(typeof(Catalog).Assembly.GetManifestResourceStream("PersonCredits"))){
+            int index=0;
+            CreatorHit h=null;string line,by=null;
+            while((line=r.ReadLine())!=null){
+                var a=line.Split('\t');
+                if(a[0]=="@"){
+                    h=headers[index++];
+                    if(h==null)continue;
                     by=First(h.Original,h.Name);
                     if(!map.ContainsKey(h))map[h]=new List<Pick>();
                     continue;
@@ -44,17 +86,43 @@ namespace Journal {
                 }else if(h.Kind=="音乐"){
                     var group=Guid.TryParse(a[1],out var groupId)? "https://musicbrainz.org/release-group/"+groupId.ToString("D"):null;
                     map[h].Add(new Pick{Kind=h.Kind,Form=a[2]=="单曲" || a[2]=="EP"?a[2]:"专辑",Title=title,Local=a[5],PublishedLocalTitle=ChineseTitles.Chinese(a[5]),By=by,Year=a[3],Url=group});
-                }else map[h].Add(AuthorPick(h,a[1],a[2],title,a[5],a[3]));
+                }else map[h].Add(AuthorPick(h,a[1],a[2],title,MissingBookLabel(h,a)?"":a[5],a[3]));
                 if(a.Length>=7 && Data.Filled(a[6]))
                     map[h][map[h].Count-1].DirectoryAliases=a[6].Split('|').Where(Data.Filled).Distinct().ToArray();
+                if(MissingBookLabel(h,a)){
+                    var book=map[h][map[h].Count-1];
+                    book.DirectoryAliases=WorkAliases(book).Concat(new[]{a[5]}).Distinct().ToArray();
+                }
             }
         }
-        foreach(var pair in map){
-            var list=pair.Value;
-            if(!Data.Filled(pair.Key.Info))pair.Key.Info=(pair.Key.Kind=="书籍"?"作者":pair.Key.Kind=="音乐"?"音乐人":"导演")+" · "+(list.Count>0?"离线署名 "+list.Count+" 条 · "+string.Join("、",list.Take(2).Select(x=>"《"+First(x.Local,x.Title)+"》")):"在线目录");
-        }
+        CombineSignatures(map.Values);
         return map;
     });
+    // Only the embedded, documented credits participate. No title matching and no new
+    // identity links: two independent author IDs remain two independent directories.
+    static void CombineSignatures(IEnumerable<List<Pick>> lists)
+    {
+        var first=new Dictionary<string,Pick>(StringComparer.Ordinal);
+        var shared=new Dictionary<string,List<Pick>>(StringComparer.Ordinal);
+        foreach(var list in lists)foreach(var p in list)
+        {
+            if(!Data.Filled(p.Url) || !Data.Filled(p.By))continue;
+            if(!first.TryGetValue(p.Url,out var start)){first[p.Url]=p;continue;}
+            if(!shared.TryGetValue(p.Url,out var rows))shared[p.Url]=rows=new List<Pick>{start};
+            rows.Add(p);
+        }
+        foreach(var rows in shared.Values)
+        {
+            var a=rows[0];
+            if(rows.Select(p=>p.Year).Where(Data.Filled).Distinct().Skip(1).Any() ||
+                rows.Any(p=>p.Kind!=a.Kind || p.Form!=a.Form ||
+                p.Imdb!=a.Imdb || p.Item?.Ol!=a.Item?.Ol || p.Title!=a.Title))continue;
+            var names=rows.Select(p=>p.By).Distinct().Take(33).ToArray();
+            if(names.Length<2 || names.Length>32)continue;
+            var by=string.Join("、",names);
+            foreach(var p in rows){p.By=by;if(p.Item!=null)p.Item.Who=by;}
+        }
+    }
     internal static string[] WorkAliases(Pick p)=>p?.DirectoryAliases??Array.Empty<string>();
     static void KeepAliases(Pick saved,Pick other)
     {
@@ -66,7 +134,7 @@ namespace Journal {
             .Where(n=>Data.Filled(n) && n!=saved.Title && n!=saved.Local).Distinct().ToArray();
         if(names.Length>0)saved.DirectoryAliases=names;
     }
-    internal static IEnumerable<CreatorHit> DirectoryPeople()=>international.Value.Keys;
+    internal static IEnumerable<CreatorHit> DirectoryPeople()=>creditHeaders.Value.Where(h=>h!=null).Distinct();
     static IEnumerable<Pick> OfflineWorks(CreatorHit h)=>international.Value.TryGetValue(h,out var rows)?rows:Enumerable.Empty<Pick>();
     // Pick a language for the submitted script only. Never generate a translated identity.
     static string PersonLanguage(string text)

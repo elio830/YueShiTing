@@ -12,10 +12,44 @@ namespace Journal
     static partial class Catalog
     {
         internal const int PublicSourcesVersion = 13;
+        // A failed prerequisite is not a refusal by every downstream platform.
+        // Use a fixed vocabulary, never an exception message or a query URL.
+        static string SourceFailure(string label,Exception error)
+        {
+            string name(string host)=>host=="www.wikidata.org" || host=="query.wikidata.org" ? "Wikidata" :
+                host=="neodb.social" ? "NeoDB" : host=="openlibrary.org" ? "Open Library" :
+                host=="douban.com" ? "豆瓣" : null;
+            if(error is DisabledSourceException)return label+" 自动查询已关闭";
+            if(error is AccessRestrictedException denied)
+            {
+                var site=name(denied.Origin);
+                string reason=denied.Reason==null ? "" : "（"+denied.Reason+"）";
+                if(site!=null && !label.StartsWith(site,StringComparison.Ordinal))
+                    return label+" 未核实，"+site+" 关联查询受限"+reason;
+                return label+" 访问受限"+reason;
+            }
+            if(error is OperationCanceledException)return label+" 等待超时";
+            if(error is MissingPageException absent)
+            {
+                var site=name(absent.Origin);
+                if(site!=null && !label.StartsWith(site,StringComparison.Ordinal))
+                    return label+" 未核实，"+site+" 未找到关联条目";
+                return label+" 条目未找到";
+            }
+            if(error is MusicBusyException || error is TemporaryGatewayException)return label+" 来源繁忙";
+            if(error is System.IO.InvalidDataException)return label+" 资料未通过核对";
+            return label+" 暂不可用";
+        }
         internal static string SourceOutcome(Snapshot part, string label)
         {
             if (Data.Filled(part.Status) && part.Scores.Count == 0 && part.Reviews.Count == 0) return part.Status;
             var findings = new List<string>();
+            if(label=="豆瓣" && part.Scores.Count==0 && SourcePage(part,"豆瓣")!=null && !Data.Filled(part.Status))
+                findings.Add("已核对原页，未显示公开评分");
+            if((label=="Bangumi 评分" || label=="NeoDB 条目") && part.Scores.Count==0)
+                findings.Add("已核对条目，未显示公开评分");
+            if(label=="Wikidata 评分转引" && part.Scores.Count==0)
+                findings.Add("未找到可核实作品、日期和分制的转引评分");
             if (part.Scores.Count > 0)
                 findings.Add(string.Join("、", part.Scores.Select(r => r.Site + (ArchiveLabel(r) != null ? "「" + ArchiveLabel(r) + "」" : Data.Filled(r.Via) ? "（转引）" : "（源数据）")).Distinct()));
             foreach (var group in part.Reviews.GroupBy(c => c.LinkOnly ? "仅原文入口" : c.Kind + "摘录")) findings.Add(group.Key + " " + group.Count());
@@ -29,6 +63,7 @@ namespace Journal
 
         internal static string DbPage(MatchItem m, string url)
         {
+            if (m == null || !Data.Filled(url)) return null;
             var id = G(url, @"^https?://" + SiteHost(m.Kind) + @"\.douban\.com/subject/([1-9]\d{0,11})(?:/)?(?:[?#][^\s]*)?$");
             if (id == "")
                 id = G(url, @"^https?://m\.douban\.com/" + SiteHost(m.Kind) + @"/subject/([1-9]\d{0,11})/?(?:[?#][^\s]*)?$");
@@ -37,6 +72,7 @@ namespace Journal
 
         internal static string RymPage(string url)
         {
+            if (!Data.Filled(url)) return null;
             var path = G(url, @"^https?://(?:www\.)?rateyourmusic\.com(/release/(?:album|ep|single|comp|mixtape|unauth|video|classical)/[a-z0-9_%.-]+/[a-z0-9_%().-]+(?:/[a-z0-9_%.-]+)?)/?$");
             return path != "" ? "https://rateyourmusic.com" + path + "/" : null;
         }
@@ -70,21 +106,36 @@ namespace Journal
             }
         }
 
-        internal static void CheckDbIdentity(Snapshot p, string h)
+        internal static bool CheckDbIdentity(Snapshot p, string h)
         {
             var canon = Meta(h, "og:url");
             var m = p.Item;
+            var expected=DbPage(m,m.Douban);
+            var edition=m.Kind=="书籍" ? EditionIsbn(m.Isbn) : null;
+            bool matched=false;
             if (Data.Filled(canon))
-                Data.Check(DbPage(m, canon) == DbPage(m, m.Douban), "豆瓣返回的条目与当前作品不匹配");
+            {
+                Data.Check(expected!=null && DbPage(m,canon)==expected, "豆瓣返回的条目与当前作品不匹配");
+                matched=true;
+            }
+            void VerifyIsbn(string raw)
+            {
+                if(edition==null || !Data.Filled(raw))return;
+                Data.Check(EditionIsbn(raw)==edition,"图书版本不符");
+                matched=true;
+            }
+            if(edition!=null)VerifyIsbn(Meta(h,"book:isbn"));
             foreach (var ld in Structured(h))
             {
                 var subject = S(ld, "url");
                 if (Data.Filled(DbPage(m, subject)))
-                    Data.Check(DbPage(m, subject) == DbPage(m, m.Douban), "豆瓣作品标识不符");
-                var isbn = S(ld, "isbn").Replace("-", "");
-                if (m.Kind == "书籍" && Data.Filled(m.Isbn) && isbn.Length == m.Isbn.Length && isbn.Length >= 10)
-                    Data.Check(isbn == m.Isbn, "图书版本不符");
+                {
+                    Data.Check(DbPage(m, subject)==expected, "豆瓣作品标识不符");
+                    matched=true;
+                }
+                if(S(ld,"@type")=="Book")VerifyIsbn(S(ld,"isbn"));
             }
+            return expected!=null && matched;
         }
 
         internal static async Task ReadDouban(Snapshot p, CancellationToken t, bool more, Task<string> subjectPage = null)
@@ -94,7 +145,17 @@ namespace Journal
                 return;
             var h = await (subjectPage ?? Html(url, t)).ConfigureAwait(false);
             DoubanPage(p, h);
-            if (more && !p.Reviews.Any(c => c.Site == "豆瓣" && c.Kind == "长评"))
+            if(more && NeedsDoubanReviews(p,h))await DoubanReviews(p,url,t).ConfigureAwait(false);
+        }
+
+        static bool NeedsDoubanReviews(Snapshot page,string html) =>
+            !page.Reviews.Any(c=>c.Site=="豆瓣" && c.Kind=="长评" && !c.LinkOnly) &&
+            (page.Scores.Any(r=>r.Site=="豆瓣") || page.Reviews.Any(c=>c.Site=="豆瓣") ||
+                Is(html,@"href=[""'][^""']*/(?:reviews|review/\d+)/?[""']"));
+
+        static async Task DoubanReviews(Snapshot p,string url,CancellationToken t)
+        {
+            if (!p.Reviews.Any(c => c.Site == "豆瓣" && c.Kind == "长评"))
             {
                 // The work page can omit the reviews link while the public reviews listing remains available.
                 var listing = url + "reviews";
@@ -103,19 +164,19 @@ namespace Journal
                     var lh = await Html(listing, t).ConfigureAwait(false);
                     DoubanLong(p, lh);
                 }
-                catch (AccessRestrictedException)
+                catch (AccessRestrictedException ex)
                 {
                     t.ThrowIfCancellationRequested();
-                    p.Status = "豆瓣长评 访问受限";
+                    p.Status = SourceFailure("豆瓣长评",ex);
                     return;
                 }
-                catch
+                catch(Exception ex)
                 {
                     t.ThrowIfCancellationRequested();
-                    p.Status = "豆瓣长评列表 暂不可用";
+                    p.Status = SourceFailure("豆瓣长评列表",ex);
                 }
             }
-            if (!more || p.Reviews.Any(c=>c.Site=="豆瓣" && c.Kind=="长评" && !c.LinkOnly)) return;
+            if (p.Reviews.Any(c=>c.Site=="豆瓣" && c.Kind=="长评" && !c.LinkOnly)) return;
             foreach (var clip in p.Reviews.Where(c=>c.Site=="豆瓣" && c.LinkOnly).Take(3).ToList())
             {
                 try
@@ -123,8 +184,8 @@ namespace Journal
                     var article=await Html(clip.Url,t).ConfigureAwait(false);
                     if (!ReadDoubanArticle(p, clip, article) && !Data.Filled(p.Status)) p.Status = "豆瓣长评 仅有原文索引";
                 }
-                catch (AccessRestrictedException) { t.ThrowIfCancellationRequested(); p.Status = "豆瓣长评 访问受限"; break; }
-                catch { t.ThrowIfCancellationRequested(); if (!Data.Filled(p.Status)) p.Status = "豆瓣长评原文 暂不可用"; }
+                catch (AccessRestrictedException ex) { t.ThrowIfCancellationRequested(); p.Status = SourceFailure("豆瓣长评",ex); break; }
+                catch (Exception ex){ t.ThrowIfCancellationRequested(); if (!Data.Filled(p.Status)) p.Status = SourceFailure("豆瓣长评原文",ex); }
                 if (p.Reviews.Count(c => c.Site == "豆瓣" && c.Kind == "长评" && !c.LinkOnly) >= 2) break;
             }
         }
@@ -159,12 +220,18 @@ namespace Journal
             return values.Count == 1 ? values[0] : "";
         }
 
-        static string QualId(Json claim, string k) => S(Obj(Obj(Rows(Obj(claim, "qualifiers"), k).FirstOrDefault(), "datavalue"), "value"), "id");
+        static string QualId(Json claim, string k)
+        {
+            var ids=Rows(Obj(claim,"qualifiers"),k).Select(row=>S(Obj(Obj(row,"datavalue"),"value"),"id"))
+                .Where(Data.Filled).Distinct().Take(2).ToList();
+            return ids.Count==1 ? ids[0] : "";
+        }
         internal static void PressScores(Snapshot p, Json wd)
         {
             var q = S(wd, "id");
             if (!Is(q, @"^Q\d+$"))
                 return;
+            var observations=new List<Rating>();
             foreach (var c in Rows(Obj(wd, "claims"), "P444").Where(c => S(c, "rank") != "deprecated"))
             {
                 string provider = QualId(c, "P447"), method = QualId(c, "P459");
@@ -202,7 +269,8 @@ namespace Journal
                         !Claims(wd, "P212").Any(n => Data.Filled(p.Item.Isbn) && n.Replace("-", "") == p.Item.Isbn)))
                         continue;
                     url = DbPage(p.Item, p.Item.Douban) ?? exact;
-                    if (url == null || (exact != null && url != exact))
+                    if(url==null || exact!=null && url!=exact || exact==null && (book ||
+                        Claims(wd,"P4529").Any() || !Data.Filled(p.Item.Imdb) || !FilmEvidence(p.Item,wd)))
                         continue;
                     site = "豆瓣";
                     pattern = @"^(\d+(?:\.\d+)?)\s*/\s*10$";
@@ -220,17 +288,22 @@ namespace Journal
                 }
                 else
                     continue;
-                var date = Obj(Obj(Rows(Obj(c, "qualifiers"), "P585").FirstOrDefault(), "datavalue"), "value");
+                var dates=Rows(Obj(c,"qualifiers"),"P585").Take(2).ToList();
+                if(dates.Count!=1)continue;
+                var date=Obj(Obj(dates[0],"datavalue"),"value");
                 var day = G(S(date, "time"), @"^\+(\d{4}-\d{2}-\d{2})T");
                 var score = Num(G(val, pattern));
-                if (!Data.Day(day) || !score.HasValue || score < 0 || score > scale)
+                if (Num(S(date,"precision"))<11 || !ObservationDay(day) || !score.HasValue || score < 0 || score > scale)
                     continue;
-                var old = p.Scores.FirstOrDefault(r => r.Site == site);
-                if (old != null && (!Data.Filled(old.Via) || string.CompareOrdinal(old.Date, day) >= 0))
-                    continue;
-                if (old != null)
-                    p.Scores.Remove(old);
-                p.Scores.Add(new Rating { Site = site, Value = score.Value, Scale = scale, Date = day, Url = url, Via = "https://www.wikidata.org/wiki/" + q + "#P444" });
+                observations.Add(new Rating { Site=site, Value=score.Value, Scale=scale, Date=day, Url=url, Via="https://www.wikidata.org/wiki/"+q+"#P444" });
+            }
+            foreach(var group in observations.GroupBy(r=>r.Site))
+            {
+                var newest=group.OrderByDescending(r=>r.Date,StringComparer.Ordinal).First();
+                if(group.Any(r=>r.Date==newest.Date && r.Value!=newest.Value))continue;
+                var old=p.Scores.FirstOrDefault(r=>r.Site==newest.Site);
+                if(old!=null && (!Data.Filled(old.Via) || string.CompareOrdinal(old.Date,newest.Date)>=0))continue;
+                MergeScore(p,newest);
             }
         }
 
@@ -451,20 +524,22 @@ namespace Journal
 
         internal static string SourcePage(Snapshot s, string site)
         {
+            // A review can arrive before the source card is available.
+            if (s?.Item == null) return null;
+            if(site!="豆瓣" && site!="Goodreads" && site!="Rate Your Music")return null;
             var refs = (s.References ?? new List<Reference>()).Where(r => r.Site == site).Select(r => r.Url);
-            var verified = refs.Concat(s.Scores.Where(r => r.Site == site).Select(r => r.Url));
+            var verified = refs.Concat(s.Scores.Where(r => r.Site==site && RatingBelongsTo(s.Item,r,site)).Select(r => r.Url));
+            string Unique(Func<string,string> normalize)
+            {
+                var links=verified.Select(normalize).Where(Data.Filled).Distinct().Take(2).ToList();
+                return links.Count==1 ? links[0] : null;
+            }
             if (site == "豆瓣")
-                return new[]
-                {
-                    s.Item.Douban
-                }.Concat(verified).Select(u => DbPage(s.Item, u)).FirstOrDefault(Data.Filled);
+                return DbPage(s.Item,s.Item.Douban) ?? Unique(u=>DbPage(s.Item,u));
             if(site=="Goodreads" && s.Item.Kind=="书籍")
-                return verified.Select(GoodreadsPage).FirstOrDefault(Data.Filled);
+                return Unique(GoodreadsPage);
             if (site == "Rate Your Music" && s.Item.Kind == "音乐")
-                return new[]
-                {
-                    s.Item.Rym
-                }.Concat(verified).Select(RymPage).FirstOrDefault(Data.Filled);
+                return RymPage(s.Item.Rym) ?? Unique(RymPage);
             return null;
         }
 

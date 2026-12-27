@@ -17,8 +17,7 @@ namespace Journal
             {
                 foreach(var k in keys)
                 {
-                    var latin=k.Replace("ø","o").Replace("ł","l").Replace("đ","d").Replace("ð","d")
-                        .Replace("ß","ss").Replace("œ","oe").Replace("æ","ae").Replace("ı","i");
+                    var latin=SearchText.LatinSpelling(k);
                     if(latin!=k)yield return latin;
                 }
                 if(ChineseTitles.Chinese(h.Name) && Data.Filled(h.Original) && !ChineseTitles.Chinese(h.Original))
@@ -67,12 +66,23 @@ namespace Journal
             return h==null?new[]{key}:CreatorNames(h).Keys.Where(k=>UniqueCreator(creatorAliases.Value[k])==h).ToArray();
         }
 
+        // Use the same credit boundaries for discovery and statistics. Keep surname-first
+        // spellings, AC/DC and bands joined with an ampersand intact.
+        static readonly char[] creditSeparators="、;；,，/／｜|\r\n".ToCharArray();
+        static readonly Regex creditBreak=new Regex(@"[、;；\r\n]|(?<=\s)[/／|｜](?=\s)|(?<=[\u3400-\u9fff])[,，/／](?=\s*[\u3400-\u9fff])");
+        internal static string[] CreditNames(string raw)
+        {
+            if(!Data.Filled(raw))return Array.Empty<string>();
+            if(raw.IndexOfAny(creditSeparators)<0)return new[]{raw.Trim()};
+            return creditBreak.Split(raw).Select(p=>p.Trim()).Where(Data.Filled).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        }
+
         // A chart credit is evidence of a spelling, not an external identifier. Split explicit
         // co-credits only. Keep band names such as AC/DC and Simon & Garfunkel intact.
         internal static IEnumerable<string[]> Signatures(string raw)
         {
             if(!Data.Filled(raw))yield break;
-            foreach(var part in Regex.Split(raw,@"[、，;；／]|\s+/\s+|(?<=[\u3400-\u9fff])[,/](?=\s*[\u3400-\u9fff])"))
+            foreach(var part in CreditNames(raw))
             {
                 var name=UnlabelledName(part).Trim();
                 if(name.Length==0 || name.Length>160)continue;

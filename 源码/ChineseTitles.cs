@@ -16,7 +16,10 @@ namespace Journal
     static class ChineseTitles
     {
         public static bool Chinese(string s) => !string.IsNullOrEmpty(s) && Regex.IsMatch(s, @"[\u3400-\u9fff]") && !Regex.IsMatch(s, @"[\u3040-\u30ff\uac00-\ud7af]");
-        static readonly Lazy<List<Pick>> built = new Lazy<List<Pick>>(() => Shelves.All.SelectMany(a => a.Rows).Select(r => r.Value).Where(p => p.Kind != "音乐" && Chinese(p.Local)).ToList());
+        static readonly object shelfLock = new object();
+        static volatile ShelfNames shelfNames;
+        static int revision;
+        internal static int Revision => Volatile.Read(ref revision);
         static readonly ConcurrentDictionary<string, string> originals = new ConcurrentDictionary<string, string>();
         static readonly ConcurrentDictionary<string, string> cached = new ConcurrentDictionary<string, string>();
         static readonly ConcurrentDictionary<string, DateTime> retry = new ConcurrentDictionary<string, DateTime>();
@@ -29,10 +32,50 @@ namespace Journal
         }
 
         static string Reference(string s) => s + "（参考译名）";
+        // A match must share an ID, URL or normalized title. The index is a shortlist,
+        // never evidence by itself. Same still decides, in the original shelf order.
+        sealed class ShelfNames
+        {
+            internal readonly IEnumerable<Selection> Imported;
+            readonly ILookup<string,(int Order, Pick Work)> candidates;
+            internal ShelfNames(IEnumerable<Selection> imported)
+            {
+                Imported = imported;
+                candidates = Shelves.Builtin.Concat(imported).SelectMany(a => a.Rows).Select(r => r.Value)
+                    .Where(p => p.Kind != "音乐" && Chinese(p.Local))
+                    .Select((p,i) => (Order:i, Work:p))
+                    .SelectMany(row => row.Work.MatchKeys().Distinct(), (row,key) => (row,key))
+                    .ToLookup(pair => pair.key, pair => pair.row);
+            }
+            internal string Find(Pick p)
+            {
+                int first = int.MaxValue;
+                Pick match = null;
+                foreach (var key in p.MatchKeys())
+                    foreach (var candidate in candidates[key])
+                    {
+                        if (candidate.Order >= first) break;
+                        if (!candidate.Work.Same(p)) continue;
+                        match = candidate.Work;
+                        first = candidate.Order;
+                        break;
+                    }
+                return match == null ? null : match.ReferenceTitle ? Reference(match.Local) : match.Local;
+            }
+        }
+
         static string BuiltName(Pick p)
         {
-            var match = built.Value.FirstOrDefault(x => x.Same(p));
-            return match == null ? "" : match.ReferenceTitle ? Reference(match.Local) : match.Local;
+            var index = shelfNames;
+            if (index == null || index.Imported != Shelves.Imported)
+                lock (shelfLock)
+                {
+                    index = shelfNames;
+                    var current = Shelves.Imported;
+                    if (index == null || index.Imported != current)
+                        shelfNames = index = new ShelfNames(current);
+                }
+            return index.Find(p);
         }
 
         public static Pick For(Work w)
@@ -69,7 +112,10 @@ namespace Journal
             var real = Chinese(m.ChineseName) ? m.ChineseName : Chinese(m.Name) ? m.Name : null;
             if (real == null)
                 return;
-            originals[Identity(p)] = real;
+            var key = Identity(p);
+            if (originals.TryGetValue(key, out var prior) && prior == real) return;
+            originals[key] = real;
+            Interlocked.Increment(ref revision);
         }
 
         public static string Known(Pick p)
@@ -83,9 +129,9 @@ namespace Journal
             if (Chinese(p.Title))
                 return p.Title;
             string k = Identity(p);
-            string exact = originals.GetOrAdd(k, _ => BuiltName(p));
-            if (exact != "")
-                return exact;
+            if (originals.TryGetValue(k, out var known)) return known;
+            var exact = BuiltName(p);
+            if (exact != null) return exact;
             string tr = cached.GetOrAdd(k, _ =>
             {
                 try
@@ -145,6 +191,7 @@ namespace Journal
                 {
                     z = confirmed != null ? z : Reference(z);
                     cached[k] = z;
+                    Interlocked.Increment(ref revision);
                     try
                     {
                         string file = FileName(k);

@@ -19,7 +19,6 @@ namespace Journal
         internal static bool SameSnapshotIdentity(MatchItem a,MatchItem b)
         {
             if(a==null || b==null || a.Kind!=b.Kind || LinkConflict(a,b))return false;
-            if(a.Kind=="音乐" && Data.Filled(a.MusicGroup) && Data.Filled(b.MusicGroup) && a.MusicGroup!=b.MusicGroup)return false;
             if(DoubanBook(a) && DoubanBook(b))return SameBookEdition(a,b);
             return Data.Filled(a.Key) && a.Key==b.Key;
         }
@@ -44,8 +43,8 @@ namespace Journal
             if(!NeoKey(key,"书籍"))return;
             if(target.NeoBook!=key && Data.Filled(target.NeoBook))return;
             target.NeoBook=key;
-            if(source.CommunityVotes>0 && source.Community>=0 && source.Community<=10 && Data.Day(source.SourceDay)
-                && (!Data.Day(target.SourceDay) || string.CompareOrdinal(target.SourceDay,source.SourceDay)<=0))
+            if(source.CommunityVotes>0 && source.Community>=0 && source.Community<=10 && ObservationDay(source.SourceDay)
+                && (!ObservationDay(target.SourceDay) || string.CompareOrdinal(target.SourceDay,source.SourceDay)<=0))
             {
                 target.Community=source.Community;
                 target.CommunityVotes=source.CommunityVotes;
@@ -59,7 +58,7 @@ namespace Journal
         internal static Rating CommunityScore(MatchItem m)
         {
             var url=CommunityPage(m);
-            if(url==null || !(m.Community>=0 && m.Community<=10) || !Data.Day(m.SourceDay))return null;
+            if(url==null || !(m.Community>=0 && m.Community<=10) || m.CommunityVotes<=0 || !ObservationDay(m.SourceDay))return null;
             return new Rating{Site="NeoDB",Url=url,Value=m.Community.Value,Scale=10,Votes=m.CommunityVotes,Date=m.SourceDay};
         }
 

@@ -54,7 +54,7 @@ namespace Journal
         static async Task<MatchItem> SongWithCollection(MatchItem song,CancellationToken t)
         {
             if (Is(song.CollectionId,@"^[1-9]\d{0,12}$") && Data.Filled(song.CollectionName)) return song;
-            var store=song.Storefront=="tw" || !song.Key.StartsWith("/song/") && ChineseTitles.Chinese(song.Name) ? "tw" : "us";
+            var store=!song.Key.StartsWith("/song/") && ChineseTitles.Chinese(song.Name) ? "tw" : StoreRegion(song.Storefront);
             if (song.Key.StartsWith("/song/"))
             {
                 var id=song.Key.Substring(6);
@@ -94,7 +94,7 @@ namespace Journal
             var album=new MatchItem { Kind="音乐", Form="音乐专辑", Name=song.CollectionName, Who=song.CollectionArtist,
                 Key="/apple/"+song.CollectionId };
             var edition=new Snapshot { Item=album };
-            var albumUrl="https://music.apple.com/"+(song.Storefront=="tw"?"tw":"us")+"/album/"+song.CollectionId;
+            var albumUrl="https://music.apple.com/"+StoreRegion(song.Storefront)+"/album/"+song.CollectionId;
             LinkRef(p,"Apple Music","所属专辑《"+album.Name+"》",albumUrl);
             try
             {

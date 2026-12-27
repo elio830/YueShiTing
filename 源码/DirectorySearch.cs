@@ -191,7 +191,7 @@ namespace Journal
         }
         internal static bool DirectoryOnly(MatchItem m) => m!=null && m.Key!=null && (m.Key.StartsWith("/local/") || m.Key.StartsWith("/wd/")) &&
             !new[]{m.Douban,m.Imdb,m.Ol,m.Isbn,m.Rym,m.Bgm,m.MusicGroup}.Any(Data.Filled);
-        internal static string SourceLabel(MatchItem m) => Data.Filled(m?.MusicGroup)?"MusicBrainz 专辑目录": m?.Key?.StartsWith("/edition/")==true?"Open Library 出版版本": m?.Key?.StartsWith("/local/")==true && Data.Filled(m.Wikidata) ? "Wikidata 作品目录" : DirectoryOnly(m)?(m.Key.StartsWith("/wd/")?"Wikidata 原作书目":"本地目录")+" · 未确认平台版本":
+        internal static string SourceLabel(MatchItem m) => Data.Filled(m?.MusicGroup)?"MusicBrainz 发行组目录": m?.Key?.StartsWith("/edition/")==true?"Open Library 出版版本": m?.Key?.StartsWith("/local/")==true && Data.Filled(m.Wikidata) ? "Wikidata 作品目录" : DirectoryOnly(m)?(m.Key.StartsWith("/wd/")?"Wikidata 原作书目":"本地目录")+" · 未确认平台版本":
             string.Join(" · ",new[]{NeoKey(m.Key,m.Kind)?"NeoDB":null,Data.Filled(m.Douban)?"豆瓣条目":null,
                 Data.Filled(m.Imdb)?"IMDb":null,Data.Filled(m.Ol)?"Open Library 原作":null,Data.Filled(m.Bgm)?"Bangumi":null,
                 Data.Filled(m.Anilist)?"AniList":null, Data.Filled(m.Rym)?"RYM 条目":null, m.Key.StartsWith("/ebook/")?"Apple Books":m.Key.StartsWith("/song/")||m.Key.StartsWith("/apple/")?"Apple Music":null,
@@ -211,11 +211,11 @@ namespace Journal
         {
             if(text.Key.Length==0)return 0;
             if(text.Reference!=null)return ReferenceMatch(text.Reference,m)?12:0;
-            var titles=Titles(m).Select(SearchKey).ToArray();
-            if(Array.IndexOf(titles,text.Key)>=0)return 8;
+            var titles=Titles(m).Select(SearchText.TitleKey).ToArray();
+            if(Array.IndexOf(titles,text.Key)>=0 && (!text.HasCredit || Titles(m).Any(text.LiteralTitle)))return 8;
             var creators=LookupNames(m.Who,m.Kind,true);
             if(m.Kind=="书籍")creators=creators.Concat(new[]{m.Publisher,m.Translator}.Where(Data.Filled).Select(SearchKey)).ToArray();
-            return text.WorkRank(titles,creators,m.SearchAliases);
+            return text.WorkRank(titles,creators,SearchHints(m.SearchAliases,titles));
         }
         static async Task<List<MatchItem>> NeoPage(string q,string kind,string category,CancellationToken t,int seconds)
         {

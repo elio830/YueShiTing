@@ -72,6 +72,7 @@ namespace Journal
         {
             var result=new List<Pick>();var mb=MusicArtistId(h);
             var track=Data.Filled(title);var key=track?"recording":"release-group";
+            var requested=track?new SearchText(title):null;
             string ArtistId(Json row)=>Guid.TryParseExact(S(Obj(row,"artist"),"id"),"D",out var id)?"MB"+id.ToString("N"):null;
             string Credit(Json row)=>First(S(row,"name"),S(Obj(row,"artist"),"name"));
             var rows=Rows(response,key+"s").Select(r=>new{Row=r,Credits=Rows(r,"artist-credit").ToArray()}).ToList();
@@ -90,7 +91,7 @@ namespace Journal
                 var r=x.Row;var type=S(r,"primary-type");var name=S(r,"title");
                 if(!Data.Filled(name) || !Guid.TryParseExact(S(r,"id"),"D",out var id) ||
                     (!track && type!="Album" && type!="EP" && type!="Single") ||
-                    (track && !SearchKey(name).Contains(SearchKey(title))) || !ids.Add(id))continue;
+                    (track && requested.WorkRank(new[]{SearchKey(name)},Array.Empty<string>())<4) || !ids.Add(id))continue;
                 var by=string.Join("、",x.Credits.Select(Credit).Where(Data.Filled));
                 result.Add(new Pick{Title=name,By=First(by,h.Original,h.Name),Kind="音乐",Form=track||type=="Single"?"单曲":type=="Album"?"专辑":"EP",
                     Year=G(S(r,"first-release-date"),@"^(\d{4})"),Url="https://musicbrainz.org/"+key+"/"+id.ToString("D")});
@@ -161,29 +162,38 @@ namespace Journal
             var ids=new Dictionary<string,Pick>();
             var rows=new List<Pick>();
             var names=new Dictionary<string,List<Pick>>();
+            void KeepDetails(Pick saved,Pick other)
+            {
+                KeepAliases(saved,other);
+                if(!Data.Filled(saved.Year) && Data.Filled(other.Year))saved.Year=other.Year;
+            }
             string Stable(Pick p)=>Guid.TryParseExact(p.Item?.MusicGroup,"D",out var groupId)?
                 "https://musicbrainz.org/release-group/"+groupId.ToString("D"):First(p.Item?.Key,Is(p.Url,@"^https://(?:musicbrainz\.org/(release-group|recording)/[0-9a-f-]{36}|www\.wikidata\.org/wiki/Q[1-9]\d{0,12})$")?p.Url:null);
             foreach(var p in source)
             {
                 var id=Stable(p);
+                if(id.Length!=0)id=(p.Album?"专辑":p.Form)+"|"+id;
                 if(id.Length!=0 && ids.TryGetValue(id,out var prior))
                 {
                     if(prior.Item==null && p.Item!=null && !WorkTypes.ConflictingForms(p.Kind,prior.Form,p.Form))prior.Item=Data.Copy(p.Item);
-                    KeepAliases(prior,p);continue;
+                    KeepDetails(prior,p);continue;
                 }
                 if(id.Length!=0)ids[id]=p;
                 var key=(p.Album?"专辑":p.Form)+"|"+SearchKey(p.Title);
                 if(!names.TryGetValue(key,out var group))names[key]=group=new List<Pick>();
+                bool Recording(Pick item)=>item.Item?.Key?.StartsWith("/song/")==true ||
+                    item.Url?.StartsWith("https://musicbrainz.org/recording/",StringComparison.Ordinal)==true;
                 var other=group.FirstOrDefault(x=>(id.Length==0 || Stable(x).Length==0) &&
+                    (!p.Track || Recording(x)==Recording(p)) &&
                     (!Data.Filled(x.Year) || !Data.Filled(p.Year) || x.Year==p.Year));
                 if(other==null){group.Add(p);rows.Add(p);}
                 else if(id.Length!=0)
                 {
-                    KeepAliases(p,other);
+                    KeepDetails(p,other);
                     rows[rows.IndexOf(other)]=p;
                     group[group.IndexOf(other)]=p;
                 }
-                else KeepAliases(other,p);
+                else KeepDetails(other,p);
             }
             return rows;
         }
@@ -210,6 +220,25 @@ namespace Journal
                     if(!keys.TryGetValue(p,out var titles))keys[p]=titles=new HashSet<string>(new[]{p.Title,p.Local,p.Item?.Original,p.Item?.ChineseName}.Where(Data.Filled).Select(SearchKey).Where(Data.Filled));
                     return titles;
                 }
+                bool SameBook(Pick a,Pick b)
+                {
+                    var x=a.Item;var y=b.Item;
+                    bool Edition(MatchItem m)=>m!=null && (m.Key?.StartsWith("/edition/")==true ||
+                        DoubanBook(m) || NeoKey(m.Key,"书籍") || Data.Filled(m.Isbn));
+                    bool Work(MatchItem m)=>m?.Key?.StartsWith("/ol/")==true || m?.Key?.StartsWith("/wd/")==true;
+                    if(Edition(x) && Work(y) || Edition(y) && Work(x))return false;
+                    if(Edition(x) && Edition(y))
+                    {
+                        if(x.Key?.StartsWith("/edition/")==true && y.Key?.StartsWith("/edition/")==true && x.Key!=y.Key)return false;
+                        return x.Key==y.Key && SameSnapshotIdentity(x,y) || SameBookEdition(x,y);
+                    }
+                    bool wd=Data.Filled(x?.Wikidata) && Data.Filled(y?.Wikidata);
+                    bool ol=Data.Filled(x?.Ol) && Data.Filled(y?.Ol);
+                    if(wd && x.Wikidata!=y.Wikidata || ol && x.Ol!=y.Ol)return false;
+                    if(wd || ol)return true;
+                    if(Data.Filled(a.Year) && Data.Filled(b.Year) && a.Year!=b.Year)return false;
+                    return TitlesFor(a).Overlaps(TitlesFor(b));
+                }
                 IEnumerable<string> BookKeys(Pick p)
                 {
                     if(Data.Filled(p.Item?.Wikidata))yield return "wd:"+p.Item.Wikidata;
@@ -219,9 +248,7 @@ namespace Journal
                 foreach(var p in local.OrderByDescending(p=>Data.Filled(p.Item?.Ol)).ThenByDescending(p=>ChineseTitles.Chinese(p.Local)).Concat(online))
                 {
                     var aliases=BookKeys(p).ToArray();
-                    var existing=aliases.Where(slots.ContainsKey).SelectMany(k=>slots[k]).FirstOrDefault(b=>
-                        Data.Filled(b.Item?.Wikidata) && Data.Filled(p.Item?.Wikidata) ? b.Item.Wikidata==p.Item.Wikidata :
-                        Data.Filled(b.Item?.Ol) && Data.Filled(p.Item?.Ol) ? b.Item.Ol==p.Item.Ol : TitlesFor(b).Overlaps(TitlesFor(p)));
+                    var existing=aliases.Where(slots.ContainsKey).SelectMany(k=>slots[k]).FirstOrDefault(b=>SameBook(b,p));
                     if(existing==null) {existing=p;books.Add(p);}
                     else
                     {
@@ -254,10 +281,20 @@ namespace Journal
             }
             bool SameFilm(Pick x,Pick y)
             {
-                if(Data.Filled(x.Imdb) && Data.Filled(y.Imdb))return x.Imdb==y.Imdb;
-                if(Data.Filled(x.Url) && x.Url.StartsWith("https://www.wikidata.org/wiki/Q") &&
-                    Data.Filled(y.Url) && y.Url.StartsWith("https://www.wikidata.org/wiki/Q"))return x.Url==y.Url;
                 if(WorkTypes.ConflictingForms(x.Kind,x.Form,y.Form))return false;
+                if(x.Item!=null && y.Item!=null && LinkConflict(x.Item,y.Item))return false;
+                string Wiki(Pick p)=>First(p.Item?.Wikidata,
+                    p.Url?.StartsWith("https://www.wikidata.org/wiki/Q",StringComparison.Ordinal)==true ?
+                    p.Url.Substring(p.Url.LastIndexOf('/')+1) : null);
+                var xi=First(x.Imdb,x.Item?.Imdb);var yi=First(y.Imdb,y.Item?.Imdb);
+                var xw=Wiki(x);var yw=Wiki(y);
+                bool imdb=xi.Length>0 && yi.Length>0, wiki=xw.Length>0 && yw.Length>0;
+                if(imdb && xi!=yi || wiki && xw!=yw)return false;
+                if(imdb || wiki)return true;
+                // An undated series can share a localized title with a film.
+                // Unrelated provider IDs alone cannot connect those two records.
+                if((xi.Length>0 && yw.Length>0 || yi.Length>0 && xw.Length>0) &&
+                    (!Data.Filled(x.Year) || !Data.Filled(y.Year)))return false;
                 if(!Data.Filled(x.Year) || !Data.Filled(y.Year) || x.Year==y.Year)return true;
                 // Festival and theatrical years can differ. Require the long original title,
                 // the localized title and a single verified identifier before joining them.

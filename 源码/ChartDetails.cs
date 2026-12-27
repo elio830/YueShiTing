@@ -17,7 +17,7 @@ namespace Journal
             (m.Key.StartsWith("/local/") || m.Key.StartsWith("/wd/") || m.Key.StartsWith("/ol/") && m.Key.EndsWith("W"));
         internal static MatchItem ChartSeed(Pick pick)
         {
-            var m = Data.Copy(pick.Item ?? ChartItem(pick) ?? LocalItem(pick));
+            var m = WithListLink(pick, Data.Copy(pick.Item ?? ChartItem(pick) ?? LocalItem(pick)));
             m.Douban = First(m.Douban, DbPage(m, pick.Url));
             m = CompleteChartFilm(pick,m);
             if (!m.Key.StartsWith("/local/")) return m;
@@ -282,8 +282,11 @@ namespace Journal
                     current.Date = Data.Today;
                     current.Status = "参考出版版本仍缺部分资料，可再次补查";
                 }
-                else current = KeepPrevious(current, start);
-                current.ReferenceEdition = reference;
+                else
+                {
+                    current.ReferenceEdition = reference;
+                    current = KeepPrevious(current, start);
+                }
             }
             current.Pending = false;
             current.ChartChecked = true;

@@ -17,7 +17,7 @@ namespace Journal
         internal static string ReferenceKey(string q)
         {
             if(string.IsNullOrWhiteSpace(q))return null;
-            var text=LookupTitle(q).Normalize(NormalizationForm.FormKC).Trim();
+            var text=Data.NormalizeText(LookupTitle(q), NormalizationForm.FormKC).Trim();
             if(text.Length>2048)return "";
             if(text.Length<4 && text.StartsWith("Q",StringComparison.OrdinalIgnoreCase) && TryCreatorReference(text,out _,out _))return "";
             if((text.Contains("?") || text.Contains("#")) &&
@@ -49,7 +49,15 @@ namespace Journal
                     case "movie.douban.com":case "book.douban.com":case "music.douban.com":
                         return Is(path,@"^/subject/[1-9][0-9]{0,11}$")?"/douban/"+uri.Host.Split('.')[0]+"/"+path.Substring(9):"";
                     case "musicbrainz.org":
-                        return path.StartsWith("/release-group/") && Guid.TryParseExact(path.Substring(15),"D",out var id)?"/mb/"+id.ToString("D"):"";
+                        if(path.StartsWith("/recording/") && Guid.TryParseExact(path.Substring(11),"D",out var rec) && rec!=Guid.Empty)
+                            return "/recording/"+rec.ToString("D");
+                        return path.StartsWith("/release-group/") && Guid.TryParseExact(path.Substring(15),"D",out var id) && id!=Guid.Empty ? "/mb/"+id.ToString("D"):"";
+                    case "music.apple.com":return AppleReference(uri,path);
+                    case "books.apple.com":
+                        var book=G(path,@"^/[a-z]{2}/book/(?:[^/?#]+/)?id([1-9][0-9]{0,12})$");
+                        return Data.Filled(book)?"/ebook/"+book:"";
+                    case "rateyourmusic.com":case "www.rateyourmusic.com":
+                        return RymPage("https://rateyourmusic.com"+path) is string release ? "/rym/"+release : "";
                     case "neodb.social":
                         return Data.Kinds.Any(kind=>NeoKey(path,kind))?path:"";
                     default:return "";
@@ -85,7 +93,9 @@ namespace Journal
                 case "ol":return m.Kind=="书籍" && m.Ol==key.Substring(4) && !m.Key.StartsWith("/edition/");
                 case "isbn":return m.Kind=="书籍" && Data.Filled(m.Isbn) && EditionIsbn(m.Isbn)==key.Substring(6);
                 case "douban":return Data.Filled(m.Douban) && DbPage(m,m.Douban)==ReferencePage(key);
-                case "mb":return m.Kind=="音乐" && m.MusicGroup==key.Substring(4);
+                case "mb":return m.Kind=="音乐" && string.Equals(m.MusicGroup,key.Substring(4),StringComparison.OrdinalIgnoreCase);
+                case "recording":return m.Kind=="音乐" && string.Equals(m.Recording,key.Substring(11),StringComparison.OrdinalIgnoreCase);
+                case "rym":return m.Kind=="音乐" && RymPage(m.Rym)==key.Substring(5);
                 default:return false;
             }
         }
@@ -102,21 +112,28 @@ namespace Journal
             foreach(var m in RecalledSearch(t))if(ReferenceMatch(key,m))Add(m);
             if(key.StartsWith("/bgm/") && (kind==null || kind=="影视"))
                 foreach(var m in AnimeTitles.Value.Where(m=>m.Key==key))Add(m);
-            string page=ReferencePage(key),imdb=key.StartsWith("/imdb/")?key.Substring(6):null;
+            string imdb=key.StartsWith("/imdb/")?key.Substring(6):null;
+            var needle=key.StartsWith("/rym/") ? "/release/" : key.StartsWith("/isbn/") ? "/isbn/" :
+                key.Substring(key.LastIndexOf('/')+1);
             var imported=Shelves.Imported.SelectMany(s=>s.Rows).Select(r=>r.Value);
             var picks=imported.Concat(PriorTitleIndex().Select(x=>x.Item1)).Concat(LocalTitles.Value);
             foreach(var p in picks)
             {
                 t.ThrowIfCancellationRequested();
                 if(kind!=null && p.Kind!=kind)continue;
-                if(!(imdb!=null && imdb==p.Imdb || page!=null && page==p.Url || ReferenceMatch(key,p.Item)))continue;
-                var m=p.Item!=null?Data.Copy(p.Item):LocalItem(p);
-                if(page!=null && page==p.Url && key.StartsWith("/douban/"))m.Douban=DbPage(m,page);
+                // Only parse a URL when it could contain this reference. Large
+                // installed catalogs contain thousands of unrelated URLs.
+                if(!(imdb!=null && imdb==p.Imdb || ReferenceMatch(key,p.Item) ||
+                    p.Url?.IndexOf(needle,StringComparison.OrdinalIgnoreCase)>=0)) continue;
+                var m=ListCandidate(p);
                 if(m.Kind=="影视" && Data.Filled(m.Imdb) && localFilmCredits.Value.TryGetValue(m.Imdb,out var by))m.Who=by;
-                if(ReferenceMatch(key,m) || key.StartsWith("/mb/") && p.Url==page)Add(m);
+                if(ReferenceMatch(key,m))Add(m);
             }
             return result;
         }
+
+        internal static bool LocalLinkOnly(string key) => key.StartsWith("/rym/") ||
+            key.StartsWith("/ebook/") || key.StartsWith("/apple/") || key.StartsWith("/song/");
 
         static async Task<List<MatchItem>> ResolveReference(string key,string kind,CancellationToken t)
         {
@@ -145,23 +162,25 @@ namespace Journal
             else if(parts[1]=="wd")Source("www.wikidata.org",ct=>WikiReference(key,id,ct));
             else if((parts[1]=="edition" || parts[1]=="ol") && Accept("书籍"))Source("openlibrary.org",ct=>DirectItem(ct));
             else if(parts[1]=="bgm")Source("api.bgm.tv",ct=>DirectItem(ct));
-            else if(parts[1]=="mb" && Accept("音乐"))Source("musicbrainz.org",ct=>DirectItem(ct));
+            else if((parts[1]=="mb" || parts[1]=="recording") && Accept("音乐"))Source("musicbrainz.org",ct=>DirectItem(ct));
             else if(Data.Kinds.Any(k=>Accept(k) && NeoKey(key,k)))Source("neodb.social",ct=>DirectItem(ct));
 
-            // The URL, tracking parameters and fragments never leave this process. Only typed IDs reach the existing catalog APIs.
+            // The URL, tracking parameters and fragments never leave this process. Only typed IDs and validated store regions reach the existing catalog APIs.
             async Task<List<MatchItem>> DirectItem(CancellationToken token)
             {
                 MatchItem m;
                 if(parts[1]=="bgm")m=BangumiItem(await Get(BgmApi+"/v0/subjects/"+id,token).ConfigureAwait(false));
                 else if(parts[1]=="edition")m=Edition(await Get("https://openlibrary.org/books/"+id+".json",token).ConfigureAwait(false));
                 else if(parts[1]=="ol")m=OpenLibraryWork(await Get("https://openlibrary.org/works/"+id+".json",token).ConfigureAwait(false));
-                else if(parts[1]=="mb"){
-                    var row=await MusicBrainz("release-group/"+id+"?inc=artist-credits&fmt=json",token).ConfigureAwait(false);
-                    var title=S(row,"title");var form=S(row,"primary-type");
-                    var who=string.Join("、",Rows(row,"artist-credit").Select(c=>S(c,"name")).Where(Data.Filled));
+                else if(parts[1]=="mb" || parts[1]=="recording"){
+                    bool recording=parts[1]=="recording";
+                    var row=await MusicBrainz((recording?"recording/":"release-group/")+id+"?inc=artist-credits&fmt=json",token).ConfigureAwait(false);
+                    var title=S(row,"title");var form=recording?"Single":S(row,"primary-type");
+                    var who=string.Join("、",Rows(row,"artist-credit").Select(c=>S(c,"name")).Where(Data.Filled).Take(32));
                     if(S(row,"id")!=id || !Data.Filled(title) || !Data.Filled(who) || !Is(form,@"^(?:Album|Single|EP)$"))return new List<MatchItem>();
                     m=LocalItem(new Pick{Kind="音乐",Title=title,By=who,Form=form=="Album"?"专辑":form=="Single"?"单曲":"EP",Year=G(S(row,"first-release-date"),@"^(\d{4})")});
-                    m.MusicGroup=id;
+                    if(recording)m.Recording=id;
+                    else m.MusicGroup=id;
                 }
                 else m=FromNeo(await Get(Neo+"/api"+key,token).ConfigureAwait(false));
                 if(m==null || !Accept(m.Kind) || !ReferenceMatch(key,m))return new List<MatchItem>();

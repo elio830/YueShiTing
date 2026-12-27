@@ -145,7 +145,7 @@ namespace Journal
                     next.Works[index] = updated;
                     SaveLibrary(next, false);
                     if (openId == null)
-                        shownRows?.FirstOrDefault(row => row.Id == id)?.UpdateCover(current.Thumbnail);
+                        UpdateHomeCover(updated);
                     return current;
                 }
                 finally { chartRequests.Remove(key); }

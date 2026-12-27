@@ -67,7 +67,7 @@ namespace Journal
 
         static string CreditKey(string s)
         {
-            return string.Concat(Regex.Split((s ?? "").Normalize(NormalizationForm.FormKC).ToLowerInvariant(), @"[\s,·]+").OrderBy(x => x, StringComparer.Ordinal));
+            return string.Concat(Regex.Split(Data.NormalizeText(s, NormalizationForm.FormKC).ToLowerInvariant(), @"[\s,·]+").OrderBy(x => x, StringComparer.Ordinal));
         }
 
         static bool SamePerson(string names, string by)
@@ -489,10 +489,10 @@ namespace Journal
 
             if (!Is(group, @"^[a-f0-9-]{36}$"))
                 return;
-            if (reviews)
-                await OptionalCritique(p, group, t).ConfigureAwait(false);
             var data = await MusicBrainz("release-group/" + group + "?inc=artist-credits+ratings&fmt=json", t).ConfigureAwait(false);
             if (S(data, "id") != group || !GroupFits(m,data))return;
+            if (reviews)
+                await OptionalCritique(p, group, t).ConfigureAwait(false);
             var rating = Obj(data, "rating");
             var value = Num(S(rating, "value"));
             var votes = Count(S(rating, "votes-count"));

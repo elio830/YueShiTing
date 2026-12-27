@@ -70,29 +70,35 @@ namespace Journal
             bool local = SavedRatings!=null && Catalog.SameSnapshotIdentity(SavedItem,item);
             bool Match(Rating r)
             {
-                string name=r?.Site?.Trim();
-                if (String.IsNullOrEmpty(name) || r.Value<0 || r.Value>r.Scale || r.Scale<=0 || !Data.Day(r.Date)) return false;
-                if (!String.Equals(name,site,StringComparison.OrdinalIgnoreCase) &&
-                    !(site=="Rate Your Music" && String.Equals(name,"RYM",StringComparison.OrdinalIgnoreCase)) &&
-                    !(site==Catalog.DiscogsSite && String.Equals(name,"Discogs",StringComparison.OrdinalIgnoreCase))) return false;
-                if (site=="豆瓣")
-                {
-                    var page=Catalog.DbPage(item,item.Douban);
-                    if (r.Scale!=10 || Data.Filled(r.Url) && (Catalog.DbPage(item,r.Url)==null ||
-                        page!=null && page!=Catalog.DbPage(item,r.Url))) return false;
-                }
-                if (site=="Rate Your Music" && Data.Filled(r.Url) && Data.Filled(item.Rym) &&
-                    Catalog.RymPage(item.Rym)!=Catalog.RymPage(r.Url)) return false;
-                return true;
+                var name=Catalog.SavedSiteName(r?.Site);
+                if (!Data.Filled(name) || !string.Equals(name,site,StringComparison.OrdinalIgnoreCase)) return false;
+                return Catalog.RatingBelongsTo(item,r,site,Current?.Item==item ? Catalog.SourcePage(Current,site) : null);
             }
-            if (local && SavedRatings.Where(Match).OrderByDescending(r=>r.Date).FirstOrDefault() is Rating manual)
-                return manual;
+            if(local)
+            {
+                var matches=SavedRatings.Where(Match).OrderByDescending(r=>r.Date,StringComparer.Ordinal).ToList();
+                var manual=matches.FirstOrDefault();
+                if(manual!=null)return matches.Any(r=>r.Date==manual.Date && r.Value!=manual.Value) ? null : manual;
+            }
             return (owner as Desk ?? owner?.Owner as Desk)?.PriorSourceScore(site,item);
         }
 
         static string MissingLabel(string site,string state,string missing)
         {
+            if(PublicOptions.Offline)return "离线 · 无快照";
+            if(missing=="自动查询已关" || missing=="来源已关闭")return missing;
             string source=site=="Rate Your Music"?"RYM 原站":site;
+            // Imported personal snapshots can include old site failures. These
+            // pages are manual-only in the public build.
+            if((site=="豆瓣" || site=="Rate Your Music") && state.Contains(source+" 访问受限"))return missing;
+            if(state.Contains(source+" 等待超时"))return "查询超时";
+            if(state.Contains(source+" 条目未找到"))return "未找到原页";
+            if(state.Contains(source+" 来源繁忙"))return "来源繁忙";
+            if(state.Contains(source+" 资料未通过核对") || state.Contains(source+" 未核实，"))return "待核对版本";
+            if(state.Contains(source+" 暂无公开评分"))return "暂无公开评分";
+            var host=site=="豆瓣"?"douban.com":site=="Rate Your Music"?"rateyourmusic.com":null;
+            if(host!=null && state.Contains(source+" 访问受限") && SourceTraffic.Notice(host)==null)
+                return "上次查询受限";
             if (state.Contains(source+" 访问受限（请求过快）")) return "稍后再查";
             if (state.Contains(source+" 访问受限（需原站验证）")) return "原站需验证";
             if (state.Contains(source+" 访问受限（来源繁忙）")) return "来源繁忙";
@@ -134,15 +140,16 @@ namespace Journal
 
         void AddMissingRatingAction(Snapshot s, string site)
         {
-            if (Working || s.Pending || saved==null && !EntryDraft || s.Scores.Any(x=>x.Site==site && x.Date==Data.Today)) return;
-            if (!s.Scores.Any(x=>x.Site==site) && SavedRating(site,s.Item)?.Date==Data.Today) return;
+            if (Working || s.Pending || saved==null && !EntryDraft)return;
+            var stored=s.Scores.FirstOrDefault(x=>x.Site==site && Catalog.RatingBelongsTo(s.Item,x,site));
+            if ((stored??SavedRating(site,s.Item))?.Date==Data.Today) return;
             var page=Catalog.SourcePage(s,site);
             if (page!=null) body.Children.Add(RecordScore(s,site,page));
         }
 
         // Collect reports cumulative snapshots. Draw only the newest update waiting for
         // the UI thread. Never replace the final result or a later work's preview.
-        Action<Snapshot> RatingProgress(MatchItem m, byte[] thumbnail, CancellationToken token)
+        Action<Snapshot> RatingProgress(MatchItem m, byte[] thumbnail, CancellationToken token,bool reference)
         {
             var dispatcher=Dispatcher;
             Snapshot latest=null;
@@ -152,6 +159,7 @@ namespace Journal
                     var p=Interlocked.Exchange(ref latest,null);
                     if (token.IsCancellationRequested || !Working || p==null || !Accepts(p.Item)) return;
                     p.Pending=true;
+                    p.ReferenceEdition=reference;
                     if(p.Thumbnail==null && p.Item.Key==m.Key)p.Thumbnail=thumbnail;
                     Current=Catalog.KeepPrevious(p,previous);
                     Draw(Current);
