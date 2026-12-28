@@ -628,7 +628,7 @@ namespace Journal
             order.MinWidth = 128;
             var combine = Name(new CheckBox { Content = "合并中外文署名", IsChecked = state.JoinCredits,
                 VerticalAlignment = VerticalAlignment.Center, Foreground = B(Ink), FontSize = 12 }, "合并中外文署名");
-            combine.ToolTip = "作家和导演显示中文名。音乐人使用英文原名，非英文原名优先显示中文。仅合并本地能核对的同类署名。取消勾选可查看原署名。";
+            combine.ToolTip = "作家和导演显示中文名。音乐人使用英文原名，非英文原名优先显示中文。同类署名中，已核对的全名和常用简写会合并。悬停可核对原署名，取消勾选可分开查看。";
             combine.Click += (sender, args) =>
             {
                 if (stopped || state.Filter != null) return;

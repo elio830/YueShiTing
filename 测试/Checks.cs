@@ -217,6 +217,49 @@ namespace Journal {
             }
         }
 
+        static void CheckBookSignatures()
+        {
+            const string full="费奥多尔·陀思妥耶夫斯基", shortName="陀思妥耶夫斯基", tagged="(俄罗斯) "+shortName;
+            string Label(string by) => Catalog.CreditHeading(by,"书籍");
+            var books=new[]{6m,9m,8m,9.5m,8m}.Select((score,i)=>new Work {
+                Kind="书籍", Title="测试书目"+i, Creator=i==0?tagged:full, Score=score, Date="2026-02-03" }).ToArray();
+            var entries=TrailEntry.Read(books);
+            var year=new TrailSummary(entries,true,2026,"书籍");
+            var author=year.Favorites("书籍",false).Single();
+            Require(year.Creators.Length==1 && author.Name==full && author.Works==5 &&
+                author.RatedWorks==5 && author.Mean==8.10m && author.Spellings.Length==2,
+                "带国籍的出版简称与全名按作品合并计分，不能对两个均分取平均");
+            Require(TrailFilter.Credits("书籍",full).Apply(year).Length==5 && books.All(w=>year.CreatorCaption(w)==full),
+                "统一后的作者名可回查所有原始作品");
+            var split=new TrailSummary(entries,true,2026,"书籍",joinCredits:false);
+            Require(split.Creators.Length==2 && split.Creators.Single(g=>g.Name==tagged).Works==1 &&
+                split.Creators.Single(g=>g.Name==full).Works==4 && split.CreatorCaption(books[0])==tagged &&
+                books[0].Creator==tagged && split.Average==year.Average, "关闭合并后按原署名分别统计，记录保持原样");
+            var report=System.Net.WebUtility.HtmlDecode(ReportDocument.Html(year,true));
+            var poster=YearPoster.Choices(year).Single(g=>g.Creators).Rows.Single();
+            Require(report.Contains(full+"（均分8.10，5部已评分）") && !report.Contains(tagged) &&
+                poster.Name==full && poster.Caption=="8.10" && !System.Net.WebUtility.HtmlDecode(ReportDocument.Html(year,false)).Contains(full),
+                "具名年报和海报同用合并后的作品均分，仅统计报告不显示作者");
+            var variants=new[]{shortName,"（俄罗斯）"+shortName,"[俄] "+shortName,"陀思妥也夫斯基","陀思陀耶夫斯基",
+                "陀斯妥耶夫斯基","费奥多尔·米哈伊洛维奇·陀思妥耶夫斯基",shortName+"（Fyodor Dostoevsky）"};
+            Require(variants.All(n=>Label(n)==full), "核对过的作家简称、异体译名、完整姓名与双语署名归到同一人");
+            var marked=new[]{tagged+" 著",shortName+"著",shortName+"（著）","[俄] "+shortName+" 原著",shortName+" 著者"};
+            var index=new CandidateIndex<Work>();
+            Require(marked.All(n=>Label(n)==full && index.Matches(new SearchText(full),new Work{Kind="书籍",Title="测试书",Creator=n})),
+                "署名末尾带著作标记时，足迹和按作者搜索均能找回作品");
+            const string borges="豪尔赫·路易斯·博尔赫斯";
+            Require(Label("[阿根廷] 豪·路·博尔赫斯")==borges && Label("博尔赫斯")==borges && Label("Jorge Luis Borges")==borges,
+                "带国籍的名字缩写和常用出版简称可从目录核对全名");
+            var separate=new[]{"托尔斯泰","陀翁","Dostoevsky","小"+shortName,shortName+" 译",shortName+" 编著",
+                "[译] "+shortName,"〔编〕"+shortName,shortName+"（William Faulkner）","未登记作家 著"};
+            Require(separate.All(n=>Label(n)==n) && Catalog.CreditHeading(tagged,"影视")==tagged &&
+                Catalog.CreditHeading(tagged,"音乐")==tagged, "保留未核对的姓氏、昵称、译编署名、冲突姓名和其他类别原文");
+            var shared=new Work{Kind="书籍",Title="合著样例",Creator=tagged+"、"+full+"、刘慈欣",Score=8m,Date="2026-02-03"};
+            var coauthors=new TrailSummary(TrailEntry.Read(new[]{shared}),true,2026,"书籍");
+            Require(coauthors.Creators.Length==2 && coauthors.Creators.Single(g=>g.Name==full).Rows.Length==1 &&
+                coauthors.CreatorCaption(shared)==full+"、刘慈欣", "同书多个写法只计一次，另一位合作者单独计算");
+        }
+
         static void CheckCreatorLabels()
         {
             Work Entry(string kind,string creator,decimal score=9m) => new Work {
@@ -324,6 +367,7 @@ namespace Journal {
         static void CheckTrails()
         {
             CheckCreatorLabels();
+            CheckBookSignatures();
             CheckEditionPaths();
             CheckScoreSlices();
             int Parsed(string s) => TrailDate.Experienced(s).SortKey;

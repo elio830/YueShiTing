@@ -74,6 +74,7 @@ namespace Journal
             IEnumerable<string> Names(string name)
             {
                 var known = Catalog.KnownCreator(name, kind);
+                if (known == null && kind == "书籍") known = Catalog.MarkedBookAuthor(name);
                 if (known != null) return known.Names().Where(n => Catalog.KnownCreator(n, kind) == known);
                 return Catalog.KnownCreator(name) == null ? lookup(name, kind) : Array.Empty<string>();
             }

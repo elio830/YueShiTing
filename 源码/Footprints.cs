@@ -121,8 +121,8 @@ namespace Journal
             return h.EnglishCredit && Data.Filled(h.Original) ? h.Original : h.Name;
         }
 
-        // A surname, nickname or approximate search hint is not an identity. Both
-        // the supplied full credit and the chosen label must be unique in this role.
+        // A search hint alone is not an identity. Accept only a unique credit
+        // in this role, including the explicitly reviewed spellings in column 10.
         static CreatorHit FullCredit(string plain, string kind)
         {
             var h = KnownCreator(plain, kind);
@@ -132,7 +132,7 @@ namespace Journal
             string key = PersonKey(plain);
             if (key.Length < 2) return null;
             if (key == PersonKey(h.Name) || key == PersonKey(h.Original)) return h;
-            // Explicit full-name variants in the alias column, not a prefix search.
+            // Also covers selected short publishing credits, never arbitrary surname matches.
             if (h.FullNameAliases?.Any(alias => PersonKey(alias) == key) == true) return h;
             if (h.Aliases == null || !h.Aliases.Any(Same)) return null;
             if (plain.IndexOf('·') > 0 || plain.IndexOf(' ') > 0 && plain.Length >= 6 ||
@@ -143,12 +143,24 @@ namespace Journal
             return null;
         }
 
+        // A book byline may include an authorship mark. Only remove that mark
+        // when the remaining signature independently resolves to a trusted name.
+        internal static CreatorHit MarkedBookAuthor(string plain)
+        {
+            if (!Data.Filled(plain) || plain.Length > 160 || !plain.Contains("著")) return null;
+            var author = Regex.Replace(plain, @"\s*(?:[（(]\s*(?:原著|著者|著)\s*[)）]|原著|著者|著)\z", "");
+            return author.Length >= 2 && author != plain ? FullCredit(author, "书籍") : null;
+        }
+
         internal static string CreditHeading(string name, string kind)
         {
             if (!Data.Filled(name) || name.Length < 2 || name.Length > 160 || name == WorkTypes.Unknown ||
                 Data.DisplayText(name) != name || name.Any(char.IsControl)) return name;
             string plain = UnlabelledName(name);
+            if (kind == "书籍" && name.Length > plain.Length &&
+                Regex.IsMatch(name.Substring(0, name.Length - plain.Length), "[译譯编編绘繪]")) return name;
             var h = FullCredit(plain, kind);
+            if (h == null && kind == "书籍") h = MarkedBookAuthor(plain);
             if (h == null && ChineseTitles.Chinese(plain) && plain.Any(c => c < 128 && char.IsLetter(c)))
             {
                 // A bilingual signature is usable only when the two halves agree.
