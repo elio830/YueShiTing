@@ -142,7 +142,26 @@ namespace Journal
             var next = Small("下一页", null);
             var paging = Columns("Auto", "*", "Auto");
             At(paging, previous, 0); At(paging, pager, 1); At(paging, next, 2);
-            var controls = V(name, Gap(info, 0, 4, 0, 12));
+            FrameworkElement context = info;
+            var creator = filter.Creator(summary);
+            if (creator != null)
+            {
+                var high = Name(new CheckBox { Content = $"只看高分作品（{creator.HighWorks}）",
+                    IsChecked = state.HighOnly, Foreground = B(Ink), FontSize = 13,
+                    ToolTip = $"每部只显示所选时段内最后一次打分超过{TrailEntry.CutoffText}分的记录。" }, "只看高分作品");
+                void ApplyHighOnly(object sender, RoutedEventArgs args)
+                {
+                    if (stopped || query != value) return;
+                    state.HighOnly = high.IsChecked == true;
+                    state.Page = 0;
+                    rows = null;
+                    Update(false);
+                }
+                high.Checked += ApplyHighOnly;
+                high.Unchecked += ApplyHighOnly;
+                context = Ends(info, high);
+            }
+            var controls = V(name, Gap(context, 0, 4, 0, 12));
             if (site != null)
             {
                 var choice = Name(Combo(new[] { $"全部 {site.Rows.Count}", $"我更高 {site.Higher}",
@@ -168,7 +187,7 @@ namespace Journal
                 state.Page = Math.Max(0, Math.Min(state.Page, max));
                 previous.IsEnabled = state.Page > 0;
                 next.IsEnabled = state.Page < max;
-                pager.Text = showing.Length + (site == null ? " 次体验" : " 部作品") +
+                pager.Text = showing.Length + (site == null && !state.HighOnly ? " 次体验" : " 部作品") +
                     (max == 0 ? "" : $"  ·  {state.Page + 1} / {max + 1} 页");
                 body.Children.Clear();
                 if (site != null)
@@ -209,7 +228,7 @@ namespace Journal
                     At(grid, Ends(Gap(title, 0, 0, 8), right), 1);
                     var button = Plain("查看足迹 · " + w.Title + " · 第" + (row.Ordinal + 1) + "次", grid, () => open(row));
                     button.ToolTip = $"打开《{w.Title}》第{row.Ordinal + 1}次记录";
-                    if (byline != TrailSummary.Creator(w)) button.ToolTip += "\n原署名 · " + TrailSummary.Creator(w);
+                    if (byline != Catalog.WrittenCredit(w)) button.ToolTip += "\n原署名 · " + Catalog.WrittenCredit(w);
                     button.Padding = new Thickness(12, 11, 15, 11);
                     body.Children.Add(Gap(Card(button, White, 0), 0, 0, 0, 8));
                 }
@@ -236,8 +255,9 @@ namespace Journal
                     if (source == null)
                     {
                         var view = summary;
-                        source = view.Entries.Length < 1500 ? filter.Apply(view) :
-                            await Task.Run(() => filter.Apply(view), token);
+                        bool highOnly = state.HighOnly;
+                        source = view.Entries.Length < 1500 ? filter.Apply(view, highOnly) :
+                            await Task.Run(() => filter.Apply(view, highOnly), token);
                         if (query != value || token.IsCancellationRequested) return;
                         rows = source;
                     }

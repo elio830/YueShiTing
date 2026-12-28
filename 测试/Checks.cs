@@ -197,15 +197,16 @@ namespace Journal {
                 TrailFilter.Point(5,"影视").Apply(s).Length == 1 && TrailFilter.Point(5,"书籍").Apply(s).Length == 0 &&
                 TrailFilter.Unrated("音乐").Apply(s).Single().Kind == "音乐" &&
                 TrailFilter.Unrated("书籍").Apply(s).Single().Kind == "书籍", "分数段、细分、未评分明细只显示所选类别");
-            Require(s.Favorites("书籍",false).Select(x => x.Name).SequenceEqual(new[]{"林间","海棠","风铃","溪流","潮汐"}) &&
-                s.Favorites("书籍",true).Count() == 6 && s.Favorites("书籍",false).Skip(1).First().Mean == 8m &&
-                s.Favorites("影视",false).Single().Name == "查理·卓别林", "创作者直接按均分，再按已评分作品数，0分入榜，未评分仅按接触量计入");
+            Require(s.Favorites("书籍",false).Select(x => x.Name).SequenceEqual(new[]{"海棠","林间"}) &&
+                s.Favorites("书籍",true).Count() == 6 && s.Favorites("书籍",false).First().HighWorks == 1 &&
+                !s.Favorites("影视",false).Any() && s.Favorites("影视",true).Single().Name == "查理·卓别林",
+                "高分数相同看已评分作品数，零高分创作者可切换到接触量查看");
             var poster = YearPoster.Choices(s).Single(x => x.Creators);
             var named = System.Net.WebUtility.HtmlDecode(ReportDocument.Html(s,true));
-            Require(poster.Rows[0].Name == "林间" && poster.Rows[0].Caption == "9.80" && named.Contains("分项评分") &&
-                named.Contains("海棠（均分8.00，2部已评分）") && !named.Contains("8分及以上") &&
+            Require(poster.Rows[0].Name == "海棠" && poster.Rows[0].Caption == "1 部" && named.Contains("分项评分") &&
+                named.Contains("海棠（1部高分，2部已评分）") && !named.Contains("8分及以上") &&
                 !System.Net.WebUtility.HtmlDecode(ReportDocument.Html(s,false)).Contains("查理·卓别林"),
-                "年报与海报共用作品均分，默认汇总保持匿名");
+                "年报与海报共用高分作品数，默认汇总保持匿名");
             foreach (var kind in Data.Kinds)
             {
                 var part = s.ScoresFor(kind);
@@ -215,6 +216,98 @@ namespace Journal {
                     part.Comparisons.Select(c => c.MeanDifference).SequenceEqual(whole.Comparisons.Select(c => c.MeanDifference)),
                     "局部评分卡和整页类别筛选一致 · " + kind);
             }
+        }
+
+        static void CheckHighCredits()
+        {
+            foreach (var kind in Data.Kinds)
+            {
+                int i=0;
+                Work Item(string name,decimal? score,decimal? previous=null) => new Work {
+                    Kind=kind, Creator=name, Title="样例"+(++i), Date="2026-02-05", Score=score,
+                    Experiences=previous.HasValue ? new List<Experience>{new Experience{Score=previous,Date="2026-01"}} : null };
+                var records=new[]{Item("甲",10m),Item("乙",8.6m),Item("乙",8.7m,9.9m),Item("丙",8.5m,10m),
+                    Item("丁",8.4m),Item("戊",null),Item("己",null,8.6m),Item("己",0m,10m)};
+                var view=new TrailSummary(TrailEntry.Read(records),true,2026,kind);
+                var top=view.Favorites(kind,false).ToArray();
+                Require(top.Select(g=>g.Name).SequenceEqual(new[]{"乙","己","甲"}) && top[0].HighWorks==2 &&
+                    top[1].HighWorks==1 && top[1].RatedWorks==2 && view.HighWorks==4,
+                    kind+"高分按部数排名，严格排除8.5，重评与未打分的复读分别处理");
+                var high=TrailFilter.Credits(kind,"乙");
+                Require(high.Apply(view).Length==3 && high.Apply(view,true).Length==2 &&
+                    high.Apply(view,true).All(x=>x.Score>8.5m && x.Score<9m) &&
+                    TrailFilter.Credits(kind,"己").Apply(view,true).Single().Score==8.6m &&
+                    !TrailFilter.Credits(kind,"丙").Apply(view,true).Any() && view.Favorites(kind,true).Count()==6,
+                    kind+"明细精确回查年内每部最后一次评分，接触数量保留全部创作者");
+                var named=System.Net.WebUtility.HtmlDecode(ReportDocument.Html(view,true));
+                var share=YearPoster.Choices(view).Single(x=>x.Creators);
+                Require(share.Detail.Contains("超过8.5分") && share.Rows.First().Caption=="2 部" &&
+                    share.Rows.Select(x=>x.Name).SequenceEqual(top.Select(g=>g.Name)) &&
+                    named.Contains("乙（2部高分，2部已评分）") && !named.Contains("丙（") && !named.Contains("按作品均分"),
+                    kind+"年报和海报的门槛、排序与榜单一致");
+                var low=new TrailSummary(TrailEntry.Read(new[]{Item("边界",8.5m),Item("未评分",null)}),true,2026,kind);
+                Require(!low.Favorites(kind,false).Any() && low.Favorites(kind,true).Count()==2 &&
+                    YearPoster.Choices(low).All(x=>!x.Creators),kind+"零高分时不生成空白创作者海报");
+            }
+            var repeated=new Work{Title="跨年",Kind="书籍",Creator="样例作家",Date="2026",Score=8.5m,
+                Experiences=new List<Experience>{new Experience{Date="2025",Score=9.0m}}};
+            var dates=TrailEntry.Read(new[]{repeated});
+            Require(new TrailSummary(dates,true,2025,null).HighWorks==1 &&
+                new TrailSummary(dates,true,2026,null).HighWorks==0 &&
+                new TrailSummary(dates,true,0,null).Creators.Single().HighWorks==0,
+                "同一作品按当前时段取最后一次打分，年份之间不串分");
+        }
+
+        static void CheckCreditSources()
+        {
+            const string author="奥斯卡·王尔德", by="王尔德 著 【英】查尔斯·罗宾逊 等绘", pair=author+" & Jin Bo";
+            var person=Catalog.KnownCreator("王尔德","书籍");
+            CreatorCredit[] Read(string raw) => Catalog.Byline(raw,"书籍").ToArray();
+            var names=new[]{author,"王尔德","王爾德","Oscar Wilde","[英] 王尔德 著",by,"奥斯卡·王尔德（Oscar Wilde）"};
+            Require(person?.Id=="Q30875" && names.All(n=>Read(n).Single().Person==person &&
+                Catalog.MatchesCreator(person,n) && Catalog.CreditHeading(n,"书籍")==author),
+                "简称、繁体、英文、国籍和附绘者署名指向同一位作家");
+            Require(Read(pair).Select(x=>x.Heading).SequenceEqual(new[]{author,"Jin Bo"}) &&
+                Read("王尔德＆Jin Bo").Length==2 && Read("王尔德、[英] 王尔德 译").Length==1 &&
+                Catalog.CreditHeading(pair,"书籍")==author+"、Jin Bo","书籍合作者各自保留，译者不冒充作者");
+            Require(Catalog.Byline("Simon & Garfunkel","音乐").Count()==1 && Catalog.Byline("AC/DC","音乐").Count()==1 &&
+                Read("Wilde, Oscar").Length==1 && Read("张译").Single().Heading=="张译",
+                "乐队、姓在前的名字和姓名中的译字不误拆");
+            var other=new CreatorHit{Kind="书籍",Name=author,Original="Oscar Wilde",Id="Q999999998"};
+            Require(!Catalog.SamePerson(person,other) && !Catalog.MatchesCreator(other,"王尔德") &&
+                !Catalog.CreditMatches(other,by) && Catalog.CreditMatches(person,pair),
+                "其他编号的同名人物不接收仅凭署名找到的书目");
+            Require(new[]{"王尔德 译","译者：王尔德","[绘] 王尔德","王尔德 编著","王尔德 插画","查尔斯·罗宾逊 著 王尔德 绘"}.All(
+                n=>!Catalog.MatchesCreator(person,n) && !Catalog.CreditMatches(person,n)) &&
+                Catalog.LookupNames("王尔德 译","书籍").Length==0,"补查和本地检索均跳过明确标注的译、编、绘者");
+            Require(Catalog.LookupNames(by,"书籍").Contains(Catalog.PersonKey("Oscar Wilde")) &&
+                !Catalog.LookupNames(by,"书籍").Contains(Catalog.PersonKey("查尔斯·罗宾逊")) &&
+                Read("王尔德（Gustave Flaubert）").Single().Person==null,"跨语言补查按作者匹配，冲突的中英文不认定为一人");
+            var w=new Work{Kind="书籍",Title="示例",Creator="  ",Discovered=new Pick{By=" ",Item=new MatchItem{Who=" "}},
+                External=new Snapshot{Item=new MatchItem{Who=by}},Score=9m,Date="2026"};
+            Require(Catalog.WrittenCredit(w)==by && new TrailSummary(TrailEntry.Read(new[]{w}),true,2026,null)
+                .Creators.Single().Name==author,"空书目字段继续查保存的平台作者，检索与足迹使用相同来源");
+            w.Discovered.Item.Who="福楼拜"; w.Discovered.By="王尔德"; w.Creator="自填作者";
+            Require(Catalog.WrittenCredit(w)=="自填作者" && new TrailSummary(TrailEntry.Read(new[]{w}),true,2026,null)
+                .Creators.Single().Name=="自填作者" && w.External.Item.Who==by,"手填优先且保留平台原文");
+            var prior=person.DirectCredits;
+            var book=new Pick{Kind="书籍",Title="书目甲",By=by};
+            var hint=new CreatorHit{Kind="书籍",Name=author,Id="NB"+new string('A',24),ByTitle=true,
+                DirectCredits=new List<Pick>{book,book}};
+            List<CreatorHit> Cards(params CreatorHit[] hits) => Catalog.MarkNamesakes(hits.ToList());
+            var card=Cards(hint,person).Single();
+            Require(card.Id==person.Id && !card.Ambiguous && !Catalog.SamePerson(hint,person) &&
+                card.SignedBooks?.Single().Title==book.Title && person.SignedBooks==null &&
+                person.DirectCredits==prior && Data.Copy(card).SignedBooks==null,
+                "仅有书目署名的在线候选并入唯一作者卡，去重且不写入编号缓存");
+            Require(Cards(person,hint,other).Count==3 && Cards(other,person).All(h=>h.Ambiguous) &&
+                Cards(other,hint).Count==2 && Cards(hint).Count==1,"多个真实编号或缺少可靠对应时保持独立候选");
+            hint.DirectCredits.Add(new Pick{Kind="书籍",Title="书目乙",By="王尔德 译"});
+            Require(Cards(person,hint).Count==2,"候选中有不匹配署名时不整批并入");
+            var collab=new Work{Kind="书籍",Title="合著",Creator=pair+"、Oscar Wilde",Score=8.6m,Date="2026"};
+            var authors=new TrailSummary(TrailEntry.Read(new[]{collab}),true,2026,null);
+            Require(authors.Creators.Length==2 && authors.Creators.All(g=>g.HighWorks==1) &&
+                authors.HighWorks==1 && collab.Creator==pair+"、Oscar Wilde","高分合著各记一次，重复署名不重复计数");
         }
 
         static void CheckBookSignatures()
@@ -227,8 +320,8 @@ namespace Journal {
             var year=new TrailSummary(entries,true,2026,"书籍");
             var author=year.Favorites("书籍",false).Single();
             Require(year.Creators.Length==1 && author.Name==full && author.Works==5 &&
-                author.RatedWorks==5 && author.Mean==8.10m && author.Spellings.Length==2,
-                "带国籍的出版简称与全名按作品合并计分，不能对两个均分取平均");
+                author.RatedWorks==5 && author.HighWorks==2 && author.Spellings.Length==2,
+                "带国籍的出版简称与全名按作品合并统计高分数");
             Require(TrailFilter.Credits("书籍",full).Apply(year).Length==5 && books.All(w=>year.CreatorCaption(w)==full),
                 "统一后的作者名可回查所有原始作品");
             var split=new TrailSummary(entries,true,2026,"书籍",joinCredits:false);
@@ -237,9 +330,9 @@ namespace Journal {
                 books[0].Creator==tagged && split.Average==year.Average, "关闭合并后按原署名分别统计，记录保持原样");
             var report=System.Net.WebUtility.HtmlDecode(ReportDocument.Html(year,true));
             var poster=YearPoster.Choices(year).Single(g=>g.Creators).Rows.Single();
-            Require(report.Contains(full+"（均分8.10，5部已评分）") && !report.Contains(tagged) &&
-                poster.Name==full && poster.Caption=="8.10" && !System.Net.WebUtility.HtmlDecode(ReportDocument.Html(year,false)).Contains(full),
-                "具名年报和海报同用合并后的作品均分，仅统计报告不显示作者");
+            Require(report.Contains(full+"（2部高分，5部已评分）") && !report.Contains(tagged) &&
+                poster.Name==full && poster.Caption=="2 部" && !System.Net.WebUtility.HtmlDecode(ReportDocument.Html(year,false)).Contains(full),
+                "具名年报和海报同用合并后的高分数，仅统计报告不显示作者");
             var variants=new[]{shortName,"（俄罗斯）"+shortName,"[俄] "+shortName,"陀思妥也夫斯基","陀思陀耶夫斯基",
                 "陀斯妥耶夫斯基","费奥多尔·米哈伊洛维奇·陀思妥耶夫斯基",shortName+"（Fyodor Dostoevsky）"};
             Require(variants.All(n=>Label(n)==full), "核对过的作家简称、异体译名、完整姓名与双语署名归到同一人");
@@ -275,7 +368,7 @@ namespace Journal {
             string[] Favorite(string kind) => year.Favorites(kind,false).Select(x=>x.Name).ToArray();
             Require(Favorite("书籍").SequenceEqual(new[]{"威廉·福克纳","弗吉尼亚·伍尔夫","费奥多尔·陀思妥耶夫斯基"}) &&
                 Favorite("影视").SequenceEqual(new[]{"丹尼斯·维伦纽瓦","昆汀·塔伦蒂诺","黑泽明"}) &&
-                Favorite("音乐").SequenceEqual(new[]{"Pink Floyd","The Beatles","Coldplay"}),
+                Favorite("音乐").SequenceEqual(new[]{"Coldplay","Pink Floyd","The Beatles"}),
                 "每位创作者只有一种原始署名时也按类别统一显示");
             var split=new TrailSummary(entries,true,2026,null,joinCredits:false);
             Require(split.Creators.Select(x=>x.Name).OrderBy(x=>x).SequenceEqual(sample.Select(w=>w.Creator).OrderBy(x=>x)) &&
@@ -286,7 +379,7 @@ namespace Journal {
             var stats=System.Net.WebUtility.HtmlDecode(ReportDocument.Html(year,false));
             Require(year.Creators.All(g=>named.Contains(g.Name) && !stats.Contains(g.Name)) &&
                 !sample.Any(w=>named.Contains(w.Creator)) && YearPoster.Choices(year).Single(g=>g.Creators).Rows
-                    .Select(r=>r.Name).SequenceEqual(new[]{"威廉·福克纳","丹尼斯·维伦纽瓦","Pink Floyd"}),
+                    .Select(r=>r.Name).SequenceEqual(new[]{"威廉·福克纳","丹尼斯·维伦纽瓦","Coldplay"}),
                 "年报和海报共用榜单主名，仅统计导出不含姓名");
             string Label(string raw,string kind="音乐") => new TrailSummary(
                 TrailEntry.Read(new[]{Entry(kind,raw)}),true,2026,kind).Creators.Single().Name;
@@ -358,7 +451,7 @@ namespace Journal {
                 Entry("音乐","披头士乐队",8m)
             }),true,2026,null);
             var pink=pair.Creators.Single(g=>g.Name=="Pink Floyd");
-            Require(pair.Creators.Length==2 && pink.Works==2 && pink.RatedWorks==2 && pink.Mean==8m &&
+            Require(pair.Creators.Length==2 && pink.Works==2 && pink.RatedWorks==2 && pink.HighWorks==1 &&
                 pink.Spellings.Length==3 && TrailFilter.Credits("音乐","Pink Floyd").Apply(pair).Length==2 &&
                 pair.Favorites("音乐",true).All(g=>g.Works==2),
                 "双语同署去重，合作者分开，按显示名回查原记录");
@@ -368,6 +461,8 @@ namespace Journal {
         {
             CheckCreatorLabels();
             CheckBookSignatures();
+            CheckHighCredits();
+            CheckCreditSources();
             CheckEditionPaths();
             CheckScoreSlices();
             int Parsed(string s) => TrailDate.Experienced(s).SortKey;
@@ -486,7 +581,7 @@ namespace Journal {
             var joined=new TrailSummary(signatureRows,false,0,null);
             var split=new TrailSummary(signatureRows,false,0,null,joinCredits:false);
             var authorGroup=joined.Creators.First();
-            Require(authorGroup.Works==3 && authorGroup.RatedWorks==3 && authorGroup.Mean==8m && authorGroup.Rows.Length==3 &&
+            Require(authorGroup.Works==3 && authorGroup.RatedWorks==3 && authorGroup.HighWorks==1 && authorGroup.Rows.Length==3 &&
                 authorGroup.Spellings.Length==3 && joined.Creators.Length==2 && split.Creators.Length==4 &&
                 joined.WorkCount==split.WorkCount && signatureRows[1].Work.Creator=="Mario Vargas Llosa",
                 "同一原名与本名可合并，双语同署只计一次，短称分开，可恢复原始署名");
@@ -695,8 +790,8 @@ namespace Journal {
             var ranked=new TrailSummary(TrailEntry.Read(new[]{
                 new Work{Kind="书籍",Title="海棠",Date="2001",Creator="岚如",Score=9.6m},
                 new Work{Kind="书籍",Title="月色",Date="2001",Creator="岚如",Score=9.5m},
-                new Work{Kind="影视",Title="河谷",Date="2001",Creator="米兰",Score=8.4m},
-                new Work{Kind="音乐",Title="时针",Date="2001",Creator="渡舟",Score=8.1m}
+                new Work{Kind="影视",Title="河谷",Date="2001",Creator="米兰",Score=8.8m},
+                new Work{Kind="音乐",Title="时针",Date="2001",Creator="渡舟",Score=8.7m}
             }),true,2001,null);
             var choices=YearPoster.Choices(ranked);
             Require(!YearPoster.Choices(timeline).Any() && choices.Length==3 &&

@@ -60,10 +60,11 @@ namespace Journal
         // Keep the original stricter uniqueness test for a credit matched on its own.
         string[] Aliases(Work w)
         {
-            if (!Data.Filled(w.Creator) || WorkTypes.IsMusical(w)) return Array.Empty<string>();
-            var key = (w.Kind, w.Creator);
+            var by = Catalog.WrittenCredit(w);
+            if (!Data.Filled(by) || WorkTypes.IsMusical(w)) return Array.Empty<string>();
+            var key = (w.Kind, by);
             if (aliases.TryGetValue(key, out var result)) return result;
-            return aliases[key] = CreditAliases(w.Creator, w.Kind, Credits)
+            return aliases[key] = CreditAliases(by, w.Kind, Credits)
                 .Select(Key).Where(Data.Filled).Distinct().ToArray();
         }
 
@@ -74,11 +75,10 @@ namespace Journal
             IEnumerable<string> Names(string name)
             {
                 var known = Catalog.KnownCreator(name, kind);
-                if (known == null && kind == "书籍") known = Catalog.MarkedBookAuthor(name);
                 if (known != null) return known.Names().Where(n => Catalog.KnownCreator(n, kind) == known);
                 return Catalog.KnownCreator(name) == null ? lookup(name, kind) : Array.Empty<string>();
             }
-            return Catalog.Signatures(by).SelectMany(parts => parts).SelectMany(Names);
+            return Catalog.Byline(by, kind).SelectMany(credit => credit.Forms).SelectMany(Names);
         }
 
         void CheckSources()
@@ -121,7 +121,7 @@ namespace Journal
                     foreach (var a in list) { Add(a.Name); Add(a.Caption); Add(a.GroupCaption); }
                 }
 
-                Add(w.Title); Add(w.Creator); Add(w.Form); Add(w.Impression); Add(w.Notes); Add(w.Date);
+                Add(w.Title); Add(Catalog.WrittenCredit(w)); Add(w.Form); Add(w.Impression); Add(w.Notes); Add(w.Date);
                 var m = w.External?.Item;
                 Add(m?.Original); Add(w.Discovered?.Title); Add(m?.Publisher);
                 Add(m?.Translator); Add(m?.Isbn); Add(m?.Year);

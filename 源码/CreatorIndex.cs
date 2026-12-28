@@ -66,51 +66,26 @@ namespace Journal
             return h==null?new[]{key}:CreatorNames(h).Keys.Where(k=>UniqueCreator(creatorAliases.Value[k])==h).ToArray();
         }
 
-        // Use the same credit boundaries for discovery and statistics. Keep surname-first
-        // spellings, AC/DC and bands joined with an ampersand intact.
-        static readonly char[] creditSeparators="、;；,，/／｜|\r\n".ToCharArray();
-        static readonly Regex creditBreak=new Regex(@"[、;；\r\n]|(?<=\s)[/／|｜](?=\s)|(?<=[\u3400-\u9fff])[,，/／](?=\s*[\u3400-\u9fff])");
-        internal static string[] CreditNames(string raw)
-        {
-            if(!Data.Filled(raw))return Array.Empty<string>();
-            if(raw.IndexOfAny(creditSeparators)<0)return new[]{raw.Trim()};
-            return creditBreak.Split(raw).Select(p=>p.Trim()).Where(Data.Filled).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        }
-
-        // A chart credit is evidence of a spelling, not an external identifier. Split explicit
-        // co-credits only. Keep band names such as AC/DC and Simon & Garfunkel intact.
-        internal static IEnumerable<string[]> Signatures(string raw)
-        {
-            if(!Data.Filled(raw))yield break;
-            foreach(var part in CreditNames(raw))
-            {
-                var name=UnlabelledName(part).Trim();
-                if(name.Length==0 || name.Length>160)continue;
-                if(name[0]<'\u3040' && name.IndexOf('(')<0 && name.IndexOf('（')<0){yield return new[]{name};continue;}
-                const string east=@"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af·・ ]{2,50}?";
-                const string west=@"[A-Za-zÀ-ž][A-Za-zÀ-ž .'\-’]{2,80}";
-                var pair=Regex.Match(name,@"^("+east+@")(?:\s+|\s*[(（])("+west+@")[)）]?$");
-                if(pair.Success){yield return new[]{pair.Groups[1].Value.Trim(),pair.Groups[2].Value.Trim(),name};continue;}
-                var reverse=Regex.Match(name,@"^("+west+@")\s*[(（]("+east+@")[)）]$");
-                yield return reverse.Success?new[]{reverse.Groups[2].Value.Trim(),reverse.Groups[1].Value.Trim(),name}:new[]{name};
-            }
-        }
         // A short Chinese author's romanized spelling alone is not an author ID.
         static bool ShortBookName(CreatorHit h)=>h?.Kind=="书籍" && Is(h.Name,@"^[\u3400-\u9fff]{2,4}$");
-        internal static CreatorHit SignedCreator(string kind,string[] keys)
+        internal static CreatorHit SignedCreator(string kind, CreatorCredit credit)
         {
-            var linked=keys.SelectMany(k=>creatorAliases.Value[k]).Where(h=>h.Kind==kind).Distinct().ToList();
-            var hit=linked.Count<=1?linked.FirstOrDefault():
-                UniqueCreator(linked.Where(h=>keys.All(k=>!creatorAliases.Value[k].Any(x=>x.Kind==kind) || CreatorNames(h).Keys.Contains(k))));
-            return ShortBookName(hit) && !keys.Any(ChineseTitles.Chinese)?null:hit;
+            var hit = credit.Person;
+            // Retrieval also recognizes an exact catalog alias. A bilingual
+            // signature must have been verified as a pair, not just one half.
+            if (hit == null && credit.Forms.Length == 1) hit = KnownCreator(credit.Forms[0], kind);
+            if (ShortBookName(hit) && !credit.Keys.Any(ChineseTitles.Chinese) &&
+                hit.FullNameAliases?.Any(n => credit.Keys.Contains(PersonKey(n))) != true) return null;
+            return hit;
         }
+
         internal static bool MatchesCreator(CreatorHit h,string raw)
         {
             if(h==null || h.Ambiguous && !h.LocalOnly)return false;
-            foreach(var names in Signatures(raw))
+            foreach(var credit in Byline(raw,h.Kind))
             {
-                var keys=names.Select(PersonKey).Where(Data.Filled).ToArray();
-                var known=SignedCreator(h.Kind,keys);
+                var keys=credit.Keys;
+                var known=SignedCreator(h.Kind,credit);
                 if(known!=null){if(SamePerson(known,h))return true;continue;}
                 if((h.LocalOnly || !keys.Any(k=>creatorAliases.Value[k].Any(x=>x.Kind==h.Kind))) && CreatorNames(h).Keys.Intersect(keys).Any())return true;
             }
@@ -135,11 +110,12 @@ namespace Journal
                     if(!parsed.TryGetValue(raw,out var signers))
                     {
                         parsed[raw]=signers=new List<CreatorHit>();
-                        foreach(var names in Signatures(p.By))
+                        foreach(var credit in Byline(p.By,p.Kind))
                         {
-                            var keys=names.Select(PersonKey).Where(Data.Filled).Distinct().ToArray();
+                            var names=credit.Forms;
+                            var keys=credit.Keys;
                             if(keys.Length==0)continue;
-                            var hit=SignedCreator(p.Kind,keys);
+                            var hit=SignedCreator(p.Kind,credit);
                             if(hit==null)
                             {
                                 string label=p.Kind+"|"+keys.Last();
@@ -189,6 +165,7 @@ namespace Journal
         static IEnumerable<Pick> AvailableCredits(CreatorHit h)
         {
             var known=KnownCreatorId(h.Id,h.Kind)??KnownCreatorId(h.MusicBrainzId,h.Kind)??h;
+            if(h.SignedBooks!=null && !h.Ambiguous && !h.ByReference)foreach(var p in h.SignedBooks)yield return p;
             if(h.DirectCredits!=null)foreach(var p in h.DirectCredits)yield return p;
             if(known==jay)foreach(var p in jayArchive.Value)yield return p;
             if(bookAuthors.Value.TryGetValue(known,out var books))foreach(var p in books)yield return p;

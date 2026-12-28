@@ -29,13 +29,25 @@ namespace Journal
         internal static bool CreditMatches(CreatorHit h,string raw)
         {
             if(!Data.Filled(raw))return false;
-            var name=h.Kind=="书籍" ? CleanBookAuthor(raw) : raw.Trim();
+            var name=raw.Trim();
             var aliases=h.Names().Where(Data.Filled).Select(PersonKey).Where(x=>x.Length>=2).Distinct().ToArray();
             // Never treat an abbreviated surname or a substring as independent evidence.
             if(aliases.Length==0)return false;
-            var exact=PersonKey(name);
-            if(aliases.Contains(exact) && (h.Kind!="书籍" || exact.Length>=4 ||
-                exact==PersonKey(h.Name) || exact==PersonKey(h.Original)))return true;
+            if(h.Kind=="书籍")
+            {
+                foreach(var credit in Byline(Plain(name),h.Kind))
+                {
+                    if(credit.Person!=null && Data.Filled(h.Id) && !TextOnlyCreator(h))
+                    {
+                        if(SamePerson(h,credit.Person))return true;
+                        continue;
+                    }
+                    var key=PersonKey(credit.Heading);
+                    if(aliases.Contains(key) && (key.Length>=4 || key==PersonKey(h.Name) || key==PersonKey(h.Original)))return true;
+                }
+                return false;
+            }
+            if(aliases.Contains(PersonKey(name)))return true;
             if(h.Kind!="音乐")return false;
             var parts=Regex.Match(name,@"^([\u3400-\u9fff·・]+)\s+([a-zA-Z][a-zA-Z .'-]+)$");
             return parts.Success && aliases.Contains(PersonKey(parts.Groups[1].Value)) &&

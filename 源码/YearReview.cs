@@ -65,7 +65,7 @@ namespace Journal
                 yield return Pair("日期说明", $"{s.Entries.Length - s.MonthCount}次只记到年，{s.MonthCount - s.ExactCount}次只记到月。连续天数只计算明确的日期。");
             string score = s.Rated == 0 ? "这一年没有打分记录。" :
                 $"共有{s.Rated}次评分，均分{Number(s.Average)}分，中位数{Number(s.Median)}分。";
-            if (s.Bands[4] > 0) score += $"其中{s.Bands[4]}次达到8分。";
+            if (s.RatedWorks > 0) score += $"按每部最后一次评分计算，有{s.HighWorks}部作品超过{TrailEntry.CutoffText}分。";
             if (s.Rated != 0 && s.Entries.Length > s.Rated) score += $"另有{s.Entries.Length - s.Rated}次未评分。";
             yield return Pair("我的评分", score);
             if (s.ScoresByKind.Count(x => x.Count > 0) > 1)
@@ -77,7 +77,7 @@ namespace Journal
                 for (int k = 0; k < Data.Kinds.Length; k++)
                 {
                     var favorites = s.Favorites(Data.Kinds[k], false).Take(3)
-                        .Select(g => $"{g.Name}（均分{Number(g.Mean)}，{g.RatedWorks}部已评分）").ToList();
+                        .Select(g => $"{g.Name}（{g.HighWorks}部高分，{g.RatedWorks}部已评分）").ToList();
                     if (favorites.Count > 0)
                         yield return Pair("我偏爱的" + new[] { "作家", "导演与主创", "音乐人" }[k], string.Join("\n", favorites));
                 }
@@ -91,7 +91,7 @@ namespace Journal
                     var diff = n == 0 ? "持平" : (n > 0 ? "高" : "低") + Distance(Math.Abs(n)) + "分";
                     return $"与{c.Label}对照{c.Rows.Count}部，均分{diff}。{c.Higher}部偏高，{c.Tied}部相同，{c.Lower}部偏低，平均相差{Distance(c.MeanDistance)}分。";
                 })));
-            yield return Pair("统计说明", "作品按库内条目去重。均分包含历次个人评分。评分榜、创作者和平台对照每部取年内最后一次已评分记录。创作者按作品均分排序，均分相同时已评分作品较多的在前。" + (s.JoinCredits ? "同类别中可核对的中外文署名合并统计。" : "创作者按原署名统计。") + "平台分按本机保存值折合为10分，可能与体验当时不同。平均相差为分差绝对值的平均数。");
+            yield return Pair("统计说明", "作品按库内条目去重。均分包含历次个人评分。评分榜、创作者和平台对照每部取年内最后一次已评分记录。创作者按超过" + TrailEntry.CutoffText + "分的作品数排序，同数时已评分作品多的在前。" + (s.JoinCredits ? "同类别中可核对的中外文署名合并统计。" : "创作者按原署名统计。") + "平台分按本机保存值折合为10分，可能与体验当时不同。平均相差为分差绝对值的平均数。");
         }
 
         static KeyValuePair<string, string> Pair(string title, string text) =>
@@ -168,7 +168,7 @@ namespace Journal
                     status.Foreground = B(selected == null || selected.Compares ? Muted : Rust);
                     status.Text = selected == null ? "海报只含统计信息，不含作品名、署名、手记或照片。" :
                         selected.Compares ? "按可比作品数显示最多3个平台，平均分差为我减平台（10分制），不含作品名或署名。" :
-                        (selected.Creators ? "海报含创作者姓名和作品均分" : "海报含作品名和个人评分") + "，请在分享前确认。";
+                        (selected.Creators ? "海报含创作者姓名和高分作品数" : "海报含作品名和个人评分") + "，请在分享前确认。";
                 }
                 catch (Exception ex) { status.Text = "生成海报失败，" + ex.Message; }
             }

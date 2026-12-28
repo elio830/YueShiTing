@@ -308,6 +308,9 @@ namespace Journal
         internal static string[] LookupNames(string name,string kind,bool withCache=false)
         {
             if(!Data.Filled(name))return Array.Empty<string>();
+            if(kind=="书籍")
+                return Byline(name,kind).Take(32).SelectMany(c=>c.Forms.Concat(new[]{c.Heading})).Distinct()
+                    .SelectMany(n=>LookupOneName(n,kind,withCache)).Distinct().ToArray();
             if(name.Contains(" / "))name=name.Replace(" / ","、");
             if(kind=="影视" && !name.Contains("、") && name.Contains(", ") && KnownCreator(name,kind)==null)
                 name=name.Replace(", ","、");
@@ -322,6 +325,11 @@ namespace Journal
                     .Where(g=>g.Skip(1).Any()).Select(g=>g.Key);
                 return terms.Concat(shared).Distinct().ToArray();
             }
+            return LookupOneName(name,kind,withCache);
+        }
+
+        static string[] LookupOneName(string name,string kind,bool withCache)
+        {
             var primary=withCache ? DirectoryCreatorKeys(name,kind) : CreatorKeys(name);
             // One person may be both an author and a director. Use aliases unique within this candidate's role.
             if(kind!=null && KnownCreator(name,kind) is CreatorHit by)

@@ -887,8 +887,8 @@ namespace Journal
                 var snap = details?.Current ?? w.External;
                 Pictures.ShowCover(this, Pick.From(w), snap?.Item, snap?.Thumbnail, online);
             }), 0, 2, 7, 2));
-            if (Data.Filled(w.Creator))
-                actions.Children.Add(Gap(CreatorButton(w.Creator,name=>DiscoveryCreator(w.Kind,name)),0,2,7,2));
+            if (CreatorButton(Catalog.WrittenCredit(w),w.Kind,name=>DiscoveryCreator(w.Kind,name)) is Button exploreButton)
+                actions.Children.Add(Gap(exploreButton,0,2,7,2));
             if (w.ChartOrigin != null)
                 actions.Children.Add(Gap(Small(w.ChartOrigin.Label + " ↗", () => Browse(this, w.ChartOrigin.Url)), 0, 2, 7, 2));
             var delete = Small("删除作品", () => Delete(w));

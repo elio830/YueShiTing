@@ -67,7 +67,7 @@ namespace Journal
     // reference to a journal or the controls from a previous page.
     sealed class TrailState
     {
-        internal bool Experience, ByCount, DetailedScores;
+        internal bool Experience, ByTotal, DetailedScores, HighOnly;
         internal bool JoinCredits = true;
         internal readonly int[] CreatorPages = new int[3];
         internal int Polarity, StagePage, TypePage;
@@ -83,6 +83,7 @@ namespace Journal
             Filter = null;
             Search = "";
             Polarity = 0;
+            HighOnly = false;
             Scope = TrailArea.Works;
         }
     }
@@ -99,9 +100,13 @@ namespace Journal
             CreatorKind = creatorKind;
             ScoreKind = scoreKind;
         }
-        internal TrailEntry[] Apply(TrailSummary summary)
+        internal TrailGroup Creator(TrailSummary summary) => CreatorKind == null ? null :
+            summary.Creators.FirstOrDefault(x => x.Kind == CreatorKind && x.Name == Title);
+        internal TrailEntry[] Apply(TrailSummary summary, bool highOnly = false)
         {
-            var rows = select(summary);
+            var group = Creator(summary);
+            var rows = CreatorKind == null ? select(summary) :
+                (highOnly ? group?.HighRows : group?.Rows) ?? Array.Empty<TrailEntry>();
             if (ScoreKind != null) rows = rows.Where(x => x.Kind == ScoreKind);
             if (Source != null) return rows.ToArray();
             return rows.OrderByDescending(x => summary.Date(x).SortKey).ThenByDescending(x => x.Ordinal).ToArray();
@@ -112,8 +117,8 @@ namespace Journal
             return c == null ? Enumerable.Empty<TrailEntry>() :
                 c.Rows.OrderByDescending(x => Math.Abs(c.Difference(x)));
         }, site, scoreKind: kind);
-        internal static TrailFilter Credits(string kind, string name) => new TrailFilter(name, s =>
-            s.Creators.FirstOrDefault(x => x.Kind == kind && x.Name == name)?.Rows ?? Array.Empty<TrailEntry>(), creatorKind: kind);
+        internal static TrailFilter Credits(string kind, string name) =>
+            new TrailFilter(name, null, creatorKind: kind);
         internal static TrailFilter Type(string kind, string form) => new TrailFilter(form, s =>
             s.Entries.Where(x => x.Kind == kind && TrailSummary.Form(x.Work) == form));
         internal static TrailFilter Stage(string name) => new TrailFilter(name, s =>
@@ -623,26 +628,28 @@ namespace Journal
         FrameworkElement People()
         {
             var people = new StackPanel();
-            var order = Name(Combo(new[] { "按作品均分", "按接触数量" },
-                state.ByCount ? "按接触数量" : "按作品均分"), "创作者排行方式");
+            var order = Name(Combo(new[] { "按高分作品数", "按接触数量" },
+                state.ByTotal ? "按接触数量" : "按高分作品数"), "创作者排行方式");
             order.MinWidth = 128;
-            var combine = Name(new CheckBox { Content = "合并中外文署名", IsChecked = state.JoinCredits,
-                VerticalAlignment = VerticalAlignment.Center, Foreground = B(Ink), FontSize = 12 }, "合并中外文署名");
-            combine.ToolTip = "作家和导演显示中文名。音乐人使用英文原名，非英文原名优先显示中文。同类署名中，已核对的全名和常用简写会合并。悬停可核对原署名，取消勾选可分开查看。";
-            combine.Click += (sender, args) =>
+            var combine = Name(new CheckBox { Content = "合并同一人的署名", IsChecked = state.JoinCredits,
+                VerticalAlignment = VerticalAlignment.Center, Foreground = B(Ink), FontSize = 12 }, "合并同一人的署名");
+            combine.ToolTip = "作家和导演显示中文名。音乐人使用英文原名，非英文原名优先显示中文。同类别中已核对的全名和简称合并，合著分别计入。悬停可核对原署名，取消勾选可分开查看。";
+            void ApplyCombination(object sender, RoutedEventArgs args)
             {
                 if (stopped || state.Filter != null) return;
                 state.JoinCredits = combine.IsChecked == true;
                 state.Scroll = scroll.VerticalOffset;
                 Array.Clear(state.CreatorPages, 0, state.CreatorPages.Length);
                 Refresh();
-            };
+            }
+            combine.Checked += ApplyCombination;
+            combine.Unchecked += ApplyCombination;
             var rule = T("", 12, Muted);
             void Rank()
             {
                 people.Children.Clear();
-                rule.Text = (state.ByCount ? "按不同作品数排序。" : "按作品均分排序，均分相同时已评分作品较多的在前。每部取所选范围内最后一次评分。")
-                    + "按同类署名汇总，合作者分别计入。";
+                rule.Text = state.ByTotal ? "按不同作品数排序，包含未评分作品。合作者分别计入。" :
+                    $"只计个人评分超过{TrailEntry.CutoffText}分的作品。每部取所选时段内最后一次打分。高分作品数相同，已评分作品多的在前。";
                 var kinds = Data.Kinds.Where(k => state.Kind == null || state.Kind == k).ToArray();
                 var grid = new Grid();
                 for (int i = 0; i < kinds.Length; ++i)
@@ -652,7 +659,7 @@ namespace Journal
                 }
                 foreach (var kind in kinds)
                 {
-                    var list = summary.Favorites(kind, state.ByCount).ToArray();
+                    var list = summary.Favorites(kind, state.ByTotal).ToArray();
                     int k = Array.IndexOf(Data.Kinds, kind);
                     const int limit = 3;
                     int max = Math.Max(0, (list.Length - 1) / limit);
@@ -665,7 +672,7 @@ namespace Journal
                             Gap(T(list.Length.ToString(), 12, Muted), 6));
                         group.Children.Add(Gap(title, 4, 4, 0, 7));
                         if (list.Length == 0)
-                            group.Children.Add(Gap(T(state.ByCount ? "还没有创作者署名" : "暂无已评分且有署名的作品，可改看接触数量。", 12, Muted), 4, 8));
+                            group.Children.Add(Gap(T(state.ByTotal ? "还没有创作者署名" : "暂无高分作品，可切换到“按接触数量”。", 12, Muted), 4, 8));
                         for (int i = page * limit; i < Math.Min(list.Length, (page + 1) * limit); ++i)
                         {
                             var person = list[i];
@@ -674,12 +681,12 @@ namespace Journal
                             var rank = T((i + 1).ToString("00"), 12, i == 0 ? Rust : Muted, true);
                             rank.FontFamily = new FontFamily("Cambria");
                             At(item, rank, 0);
-                            string description = state.ByCount ? person.Works + " 部 · " + person.Rows.Length + " 次体验" :
-                                $"均分 {Mean(person.Mean)} · {person.RatedWorks} 部已评分";
+                            string description = state.ByTotal ? person.Works + " 部 · " + person.Rows.Length + " 次体验" :
+                                $"{person.HighWorks} 部高分 · {person.RatedWorks} 部已评分";
                             var who = V(Line(name, 14, Ink, true), Gap(Line(description, 12, Muted), 0, 3));
                             At(item, who, 1);
                             var b = Plain(Role(kind) + " · " + name, item, () => Inspect(TrailFilter.Credits(kind, name)));
-                            b.ToolTip = $"{name} · {person.Works}部作品，{person.RatedWorks}部已评分，均分 {Mean(person.Mean)}";
+                            b.ToolTip = $"{name} · {person.Works}部作品，{person.RatedWorks}部已评分，{person.HighWorks}部超过{TrailEntry.CutoffText}分";
                             if (person.Spellings.Any(n => n != name)) b.ToolTip += "\n原署名 · " + string.Join(" / ", person.Spellings);
                             b.Padding = new Thickness(4, 6, 4, 6);
                             group.Children.Add(b);
@@ -713,7 +720,7 @@ namespace Journal
             }
             order.SelectionChanged += (o, e) =>
             {
-                state.ByCount = order.SelectedIndex == 1;
+                state.ByTotal = order.SelectedIndex == 1;
                 Array.Clear(state.CreatorPages, 0, state.CreatorPages.Length);
                 Rank();
             };

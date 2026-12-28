@@ -210,12 +210,8 @@ namespace Journal
             return hits;
         }
 
-        static string CleanBookAuthor(string name)
-        {
-            var s = UnlabelledName(Plain(name));
-            s = Regex.Replace(s, @"\s+(?:著|作者|作家|译|译者|编|编者|编著|主编)$", "").Trim();
-            return s;
-        }
+        static IEnumerable<string> BookWriters(string by) =>
+            Byline(Plain(by), "书籍").Where(c => c.Keys.Length != 0).Select(c => c.Heading).Distinct();
 
         static async Task<List<CreatorHit>> NeoBookCreators(string query, CancellationToken token)
         {
@@ -229,17 +225,16 @@ namespace Journal
                     Row = row,
                     Item = FromNeo(row),
                     Authors = Arr(row, "author").OfType<string>().Concat(new[] { S(row, "author") })
-                        .Select(CleanBookAuthor).Where(Data.Filled).Distinct().ToArray()
+                        .SelectMany(BookWriters).Distinct().ToArray()
                 }).Where(x => x.Item != null).ToList();
                 var names = rows.SelectMany(x => x.Authors).Where(name =>
                 {
                     var candidate = PersonKey(name);
-                    return candidate.Length>=2 && candidate.Contains(key);
+                    return candidate.Length>=2 && (candidate.Contains(key) ||
+                        FullCredit(name, "书籍")?.Names().Any(n => PersonKey(n).Contains(key)) == true);
                 }).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-                // Prefer the complete credited name when the provider exposes both
-                // “略萨” and “马里奥·巴尔加斯·略萨”.
-                names = names.Where(name => !names.Any(other => !String.Equals(other, name, StringComparison.OrdinalIgnoreCase) &&
-                    PersonKey(other).Length > PersonKey(name).Length && PersonKey(other).Contains(PersonKey(name)))).GroupBy(PersonKey).Select(g=>g.First()).Take(8).ToList();
+                // Name containment alone does not establish that two authors are the same.
+                names = names.GroupBy(PersonKey).Select(g => g.First()).Take(8).ToList();
                 return names.Select(name => new CreatorHit
                 {
                     Kind = "书籍", Id = "NB" + StableId(name), Name = name, Original = name,

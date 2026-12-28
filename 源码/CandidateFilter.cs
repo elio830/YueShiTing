@@ -22,7 +22,7 @@ namespace Journal
                 if (item is Work w)
                 {
                     pick = ChineseTitles.For(w);
-                    var by = TrailSummary.Creator(w);
+                    var by = Catalog.WrittenCredit(w);
                     text = new[] { w.Title, by };
                     if (Data.Filled(by) && !WorkTypes.IsMusical(w))
                         text = text.Concat(LibraryView.CreditAliases(by, w.Kind, names));

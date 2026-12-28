@@ -556,10 +556,11 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
             RowsPage("待体验", "这里只放想读、想看、想听的作品。写下手记后，它才进入已体验的作品库。", lib.Wishes.ToList(), Discovery, 2);
         }
 
-        internal static Button CreatorButton(string raw,Action<string> choose)
+        internal static Button CreatorButton(string raw,string kind,Action<string> choose)
         {
-            var names=Catalog.CreditNames(raw);
-            if(names.Length<=1)return Small("探索创作者",()=>choose(names.FirstOrDefault()??raw));
+            var names=Catalog.Byline(raw,kind).Select(c=>c.Heading).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if(names.Length==0)return null;
+            if(names.Length==1)return Small("探索创作者",()=>choose(names[0]));
             var button=Small("探索创作者",null);
             var menu=new ContextMenu { PlacementTarget=button, MaxHeight=360, MaxWidth=420,
                 Placement=System.Windows.Controls.Primitives.PlacementMode.Top };
@@ -670,16 +671,17 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
         List<CreatorHit> PersonalCredits(SearchText query, string kind)
         {
             var found = new Dictionary<string,CreatorHit>();
-            var credits = lib.Works.Where(w=>(kind==null || w.Kind==kind) && Data.Filled(w.Creator) && WorkTypes.Of(w)!=WorkTypes.Musical)
-                .GroupBy(w=>new { w.Kind, w.Creator });
+            var credits = lib.Works.Where(w=>(kind==null || w.Kind==kind) && !WorkTypes.IsMusical(w))
+                .GroupBy(w=>new { w.Kind, Creator=Catalog.WrittenCredit(w) });
             foreach (var group in credits)
             {
                 var w = group.Key;
-                foreach (var names in Catalog.Signatures(w.Creator))
+                foreach (var credit in Catalog.Byline(w.Creator,w.Kind))
                 {
-                    var keys = names.Select(Catalog.PersonKey).Where(Data.Filled).Distinct().ToArray();
+                    var names = credit.Forms;
+                    var keys = credit.Keys;
                     if (keys.Length == 0 || query.Rank(keys) == 0 && query.Near(keys) == 0) continue;
-                    var known = Catalog.SignedCreator(w.Kind,keys);
+                    var known = Catalog.SignedCreator(w.Kind,credit);
                     var key = w.Kind + "|" + (known?.Id ?? keys.Last());
                     if (!found.TryGetValue(key, out var h))
                     {
@@ -703,7 +705,7 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
             foreach (var h in personal)
                 if (!people.Any(x=>x.Kind == h.Kind && !x.ByTitle && (h.Id != null ? Catalog.SamePerson(h,x) : x.LocalOnly && Catalog.MatchesCreator(x,h.Name))))
                     people.Add(h);
-            return people.OrderByDescending(h=>Catalog.PersonRank(query,h))
+            return Catalog.MarkNamesakes(people).OrderByDescending(h=>Catalog.PersonRank(query,h))
                 .ThenByDescending(h=>h.LocalOnly && h.Id==null);
         }
 
@@ -767,12 +769,11 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
             button.Padding = new Thickness(14,11,14,11);
             var role = Card(T(CreditRole(h.Kind),12,Accent(h.Kind),true),Tint(h.Kind),8,null);
             role.VerticalAlignment = VerticalAlignment.Center;
-            var caption = string.Join("   ",new[] { primary, secondary }.Where(Data.Filled));
-            var lines = V(DirectoryLine(T(caption,16,Ink,true)));
-            string info = CreditInfo(h);
+            var lines = V(DirectoryLine(T(primary,16,Ink,true)));
+            string info = string.Join(" · ",new[]{secondary,CreditInfo(h)}.Where(Data.Filled).Distinct());
             if (h.Ambiguous && Data.Filled(h.Id)) info = string.Join(" · ",new[]{info,h.Id}.Where(Data.Filled));
             System.Windows.Automation.AutomationProperties.SetHelpText(button,
-                string.Join(" · ",new[]{CreditRole(h.Kind),secondary,info}.Where(Data.Filled)));
+                string.Join(" · ",new[]{CreditRole(h.Kind),info}.Where(Data.Filled)));
             if (Data.Filled(info)) lines.Children.Add(Gap(DirectoryLine(T(info,12,Muted)),0,2));
             if (!compact)
             {
@@ -1180,7 +1181,7 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
             if (!h.ByTitle && !h.ByReference && !h.Ambiguous && (h.LocalOnly || Catalog.KnownCreatorId(h.Id,h.Kind)!=null || Catalog.KnownCreatorId(h.MusicBrainzId,h.Kind)!=null))
             {
                 var personal = lib.Works.Where(w=>w.Kind==h.Kind && WorkTypes.Of(w)!=WorkTypes.Musical &&
-                    Catalog.MatchesCreator(h,w.Creator)).Select(Pick.From).ToList();
+                    Catalog.MatchesCreator(h,Catalog.WrittenCredit(w))).Select(Pick.From).ToList();
                 if (personal.Count>0)
                 {
                     local.AddRange(Data.Copy(personal));
@@ -2369,8 +2370,8 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                 {
                     RecordDiscovered(x, lens.Current, restoreList, set, () => lens.Current);
                 }, true));
-            if (Data.Filled(x.By))
-                footer.Children.Add(Gap(CreatorButton(x.By,explore??(name=>DiscoveryCreator(x.Kind,name))),6));
+            if (CreatorButton(x.By,x.Kind,explore??(name=>DiscoveryCreator(x.Kind,name))) is Button exploreButton)
+                footer.Children.Add(Gap(exploreButton,6));
             async Task load()
             {
                 if(project!=null) { status.Text="BFI 将本作收录于希区柯克未完成项目。"; return; }

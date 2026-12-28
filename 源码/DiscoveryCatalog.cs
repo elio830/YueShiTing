@@ -21,6 +21,8 @@ namespace Journal
         internal string[] FullNameAliases;
         internal bool ByTitle;
         internal List<Pick> DirectCredits;
+        // Provisional bylines for this result only. Keep out of the author-ID cache.
+        internal List<Pick> SignedBooks;
         internal string DirectoryStatus; // Last successful public sources, not persisted.
         public IEnumerable<string> Names() => new[] {Name, Original}.Concat(Aliases ?? Array.Empty<string>()).Where(Data.Filled);
         public override string ToString() => Name + "   ·   " + Info;
@@ -87,9 +89,41 @@ namespace Journal
             return MarkNamesakes(result);
         }
 
-        static List<CreatorHit> MarkNamesakes(List<CreatorHit> result)
+        static List<Pick> CombineBookRows(List<Pick> prior, List<Pick> rows) =>
+            (prior ?? new List<Pick>()).Concat(rows).GroupBy(p => p.PreviewKey()).Select(g => g.First()).ToList();
+
+        // NeoDB search rows carry a byline, not an author ID. Show those books on an
+        // existing card only for one verified author and individually matching credits.
+        // Leave real identifiers and the cached objects separate, including on a retry.
+        static void GroupSignedBooks(List<CreatorHit> people)
+        {
+            foreach (var hint in people.Where(h => h.Kind == "书籍" && !h.ByReference &&
+                h.Id?.StartsWith("NB", StringComparison.Ordinal) == true && TextOnlyCreator(h)).ToArray())
+            {
+                var person = FullCredit(hint.Name, "书籍");
+                if (person == null || ShortBookName(person) || ShelfIds(hint).Length != 0) continue;
+                var matches = people.Where(h => h.Kind == "书籍" && !h.LocalOnly && !TextOnlyCreator(h) &&
+                    (SamePerson(h, person) || h.Names().Any(n => FullCredit(n, "书籍") == person))).Take(2).ToArray();
+                if (matches.Length != 1 || !SamePerson(matches[0], person) ||
+                    matches[0].Ambiguous || matches[0].ByTitle || matches[0].ByReference) continue;
+                var books = hint.DirectCredits?.Count > 0 ? hint.DirectCredits : PriorWorks(hint);
+                if (books.Count == 0 || !books.All(p => p?.Kind == "书籍" &&
+                    Byline(First(p.By, p.Item?.Who), "书籍").Any(c => c.Person == person))) continue;
+                var anchor = matches[0];
+                var card = Data.Copy(anchor);
+                card.EnglishCredit = anchor.EnglishCredit;
+                card.FullNameAliases = anchor.FullNameAliases;
+                card.DirectCredits = anchor.DirectCredits;
+                card.SignedBooks = CombineBookRows(anchor.SignedBooks, books);
+                people[people.IndexOf(anchor)] = card;
+                people.Remove(hint);
+            }
+        }
+
+        internal static List<CreatorHit> MarkNamesakes(List<CreatorHit> result)
         {
             if(result.Count<2)return result;
+            GroupSignedBooks(result);
             IEnumerable<string> FullNames(CreatorHit h)=>new[]{h.Name,h.Original}.Where(Data.Filled)
                 .Select(n=>h.Kind+"|"+PersonKey(n)).Distinct();
             var identities=result.Where(h=>!h.LocalOnly && !TextOnlyCreator(h))
@@ -223,6 +257,8 @@ namespace Journal
             t.ThrowIfCancellationRequested();
             // A later catalog request can fail after the candidate search already returned
             // signed albums. Keep the original evidence without linking it to a different ID.
+            if (h.SignedBooks != null && !h.Ambiguous && !h.ByReference)
+                signed = CombineBookRows(signed, CopyCredits(h.SignedBooks));
             if(h.Id.StartsWith("NM") && h.DirectCredits!=null)
                 signed=DistinctMusic(signed.Concat(h.DirectCredits));
             if(h.Kind=="音乐" && a.Count==0 && !byPerformer && PerformerAnchor(h)!=null)

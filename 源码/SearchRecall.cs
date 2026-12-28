@@ -327,6 +327,8 @@ namespace Journal
             var known=KnownCreatorId(copy.Id,copy.Kind)??KnownCreatorId(copy.MusicBrainzId,copy.Kind);
             if(known!=null && SamePerson(known,copy))copy.Name=known.Name;
             copy.Original=First(known?.Original,preferred.Original,a.Original,b.Original);
+            if (!copy.Ambiguous && !copy.ByReference)
+                copy.SignedBooks=b.SignedBooks==null ? a.SignedBooks : CombineBookRows(a.SignedBooks,b.SignedBooks);
             copy.DirectCredits=(a.DirectCredits??new List<Pick>()).Concat(b.DirectCredits??new List<Pick>())
                 .Where(p=>p!=null).GroupBy(p=>p.PreviewKey()).Select(g=>g.First()).ToList();
             copy.OpenLibraryIds=(a.OpenLibraryIds??Array.Empty<string>()).Concat(b.OpenLibraryIds??Array.Empty<string>()).Distinct().ToArray();

@@ -182,11 +182,10 @@ namespace Journal
 
         // Author and date are ranking hints, never evidence for merging books or scores.
         static HashSet<string> BookCreditsForOrder(string by) => new HashSet<string>(
-            CreditNames(by).Take(10).Select(CleanBookAuthor).Where(Data.Filled)
+            BookWriters(by).Take(10)
                 .SelectMany(CreatorKeys).Where(k=>k.Length>=2));
         static bool BookCredit(HashSet<string> authors,MatchItem m) =>
-            authors.Count>0 && CreditNames(m.Who).Take(10).Select(CleanBookAuthor)
-                .Where(Data.Filled).Any(n=>authors.Contains(PersonKey(n)) || CreatorKeys(n).Any(authors.Contains));
+            authors.Count>0 && BookWriters(m.Who).Take(10).Any(n=>authors.Contains(PersonKey(n)) || CreatorKeys(n).Any(authors.Contains));
 
         internal static bool HasOpenWork(MatchItem m) =>
             m?.Kind=="书籍" && Is(m.Ol,@"^OL[1-9]\d*W$") && !OpenEdition(m);

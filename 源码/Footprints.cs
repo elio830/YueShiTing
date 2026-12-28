@@ -80,6 +80,12 @@ namespace Journal
             HasText = Data.Filled(Impression) || Data.Filled(Writing);
         }
         internal TrailDate Date(bool experience) => experience ? Experienced : Recorded;
+        // One last non-empty personal rating per work in the selected period.
+        internal const decimal HighCutoff = 8.5m;
+        internal static string CutoffText => Data.F(HighCutoff);
+        internal bool High => Score > HighCutoff;
+        internal static TrailEntry[] LastRatings(IEnumerable<IGrouping<Work, TrailEntry>> works) =>
+            works.Select(g => g.LastOrDefault(x => x.Score.HasValue)).Where(x => x != null).ToArray();
         internal bool Again => Ordinal > 0;
         internal string Kind => Work.Kind;
         internal int Point => Score.HasValue ? (int)Score.Value : -1;
@@ -103,102 +109,14 @@ namespace Journal
         }
     }
 
-    static partial class Catalog
-    {
-        // The catalog has one preferred spelling per identity, independent of which
-        // language happened to be recorded first or how often it occurs in a period.
-        internal static string CreatorLabel(CreatorHit h)
-        {
-            if (h.ByTitle || h.Ambiguous || h.LocalOnly) return h.Name;
-            var local = KnownCreatorId(h.Id, h.Kind) ?? KnownCreatorId(h.MusicBrainzId, h.Kind) ??
-                KnownCreatorId(h.WikidataId, h.Kind);
-            if (local == null) return h.Name;
-            return PreferredCredit(local);
-        }
-
-        static string PreferredCredit(CreatorHit h)
-        {
-            return h.EnglishCredit && Data.Filled(h.Original) ? h.Original : h.Name;
-        }
-
-        // A search hint alone is not an identity. Accept only a unique credit
-        // in this role, including the explicitly reviewed spellings in column 10.
-        static CreatorHit FullCredit(string plain, string kind)
-        {
-            var h = KnownCreator(plain, kind);
-            if (h == null || !Data.Filled(h.Name) || h.Name.Length < 2) return null;
-            bool Same(string value) => string.Equals(plain, value, StringComparison.OrdinalIgnoreCase);
-            if (Same(h.Name) || Same(h.Original)) return h;
-            string key = PersonKey(plain);
-            if (key.Length < 2) return null;
-            if (key == PersonKey(h.Name) || key == PersonKey(h.Original)) return h;
-            // Also covers selected short publishing credits, never arbitrary surname matches.
-            if (h.FullNameAliases?.Any(alias => PersonKey(alias) == key) == true) return h;
-            if (h.Aliases == null || !h.Aliases.Any(Same)) return null;
-            if (plain.IndexOf('·') > 0 || plain.IndexOf(' ') > 0 && plain.Length >= 6 ||
-                plain.Any(c => c >= '\u3040' && c <= '\u30ff' || c >= '\uac00' && c <= '\ud7af')) return h;
-            if (kind == "音乐" && (h.Name == plain + "乐队" || h.Name == plain + "乐团" ||
-                plain == h.Name + "乐队" || plain == h.Name + "乐团" ||
-                string.Equals("The " + plain, h.Original, StringComparison.OrdinalIgnoreCase))) return h;
-            return null;
-        }
-
-        // A book byline may include an authorship mark. Only remove that mark
-        // when the remaining signature independently resolves to a trusted name.
-        internal static CreatorHit MarkedBookAuthor(string plain)
-        {
-            if (!Data.Filled(plain) || plain.Length > 160 || !plain.Contains("著")) return null;
-            var author = Regex.Replace(plain, @"\s*(?:[（(]\s*(?:原著|著者|著)\s*[)）]|原著|著者|著)\z", "");
-            return author.Length >= 2 && author != plain ? FullCredit(author, "书籍") : null;
-        }
-
-        internal static string CreditHeading(string name, string kind)
-        {
-            if (!Data.Filled(name) || name.Length < 2 || name.Length > 160 || name == WorkTypes.Unknown ||
-                Data.DisplayText(name) != name || name.Any(char.IsControl)) return name;
-            string plain = UnlabelledName(name);
-            if (kind == "书籍" && name.Length > plain.Length &&
-                Regex.IsMatch(name.Substring(0, name.Length - plain.Length), "[译譯编編绘繪]")) return name;
-            var h = FullCredit(plain, kind);
-            if (h == null && kind == "书籍") h = MarkedBookAuthor(plain);
-            if (h == null && ChineseTitles.Chinese(plain) && plain.Any(c => c < 128 && char.IsLetter(c)))
-            {
-                // A bilingual signature is usable only when the two halves agree.
-                var pair = Signatures(plain).FirstOrDefault();
-                if (pair?.Length == 3)
-                {
-                    var east = FullCredit(pair[0], kind);
-                    if (east != null && east == FullCredit(pair[1], kind)) h = east;
-                }
-            }
-            if (h == null) return name;
-            string label = PreferredCredit(h);
-            if (KnownCreator(label, kind) == h) return label;
-            // A group's official name may also be a search alias of its members.
-            // The group can use its own full name, but neither member inherits it.
-            string key = PersonKey(label);
-            return UniqueCreator(creatorAliases.Value[key].Where(x => x.Kind == kind &&
-                PersonKey(x.Name) == key)) == h ? label : name;
-        }
-
-        internal static string LookupCredit(string value)
-        {
-            if (Data.DisplayText(value) != value) return null;
-            string name = UnlabelledName(value);
-            if (name.Length == 0 || name.Length > 160 || name == WorkTypes.Unknown ||
-                name.Any(char.IsControl) || SearchKey(name).Length == 0 || ReferenceInput(name) ||
-                name.IndexOf("://", StringComparison.Ordinal) >= 0) return null;
-            return name;
-        }
-    }
-
     internal sealed class TrailGroup
     {
         internal readonly string Name, Kind;
         internal readonly string[] Spellings;
         internal readonly TrailEntry[] Rows;
         internal int Works { get; }
-        internal decimal? Mean { get; }
+        internal readonly TrailEntry[] HighRows;
+        internal int HighWorks => HighRows.Length;
         internal int RatedWorks { get; }
         internal TrailGroup(string name, string kind, IEnumerable<TrailEntry> rows, string[] spellings = null)
         {
@@ -206,9 +124,9 @@ namespace Journal
             Rows = rows.ToArray();
             var works = Rows.GroupBy(x => x.Work).ToArray();
             Works = works.Length;
-            var scores = works.Select(g => g.LastOrDefault(x => x.Score.HasValue)?.Score).Where(n => n.HasValue).ToArray();
-            Mean = scores.Average();
-            RatedWorks = scores.Length;
+            var rated = TrailEntry.LastRatings(works);
+            RatedWorks = rated.Length;
+            HighRows = rated.Where(x => x.High).ToArray();
         }
     }
 
@@ -423,6 +341,7 @@ namespace Journal
         internal readonly TrailScores[] ScoresByKind;
         internal TrailScores ScoresFor(string kind) => kind == null || Kind != null ? Scores :
             ScoresByKind.First(x => x.Kind == kind);
+        internal readonly int HighWorks;
         internal int Rated => Scores.Rated;
         internal int RatedWorks => Scores.RatedWorks;
         internal decimal? Average => Scores.Average;
@@ -432,30 +351,18 @@ namespace Journal
         internal string Period => YearText(Year);
         internal static string YearText(int year) => year == All ? "全部时间" : year == Undated ? "未定年份" : year + "年";
         internal TrailDate Date(TrailEntry entry) => entry.Date(ByExperience);
-        internal IEnumerable<TrailGroup> Favorites(string kind, bool byCount)
+        internal IEnumerable<TrailGroup> Favorites(string kind, bool byTotal)
         {
             var groups = Creators.Where(g => g.Kind == kind);
-            return byCount ? groups : groups.Where(g => g.RatedWorks > 0)
-                .OrderByDescending(g => g.Mean).ThenByDescending(g => g.RatedWorks)
+            return byTotal ? groups : groups.Where(g => g.HighWorks > 0)
+                .OrderByDescending(g => g.HighWorks).ThenByDescending(g => g.RatedWorks)
                 .ThenBy(g => g.Name, StringComparer.Ordinal);
         }
 
-        internal static string Creator(Work w) => Data.Filled(w.Creator) ? w.Creator.Trim() :
-            Data.Filled(w.Discovered?.By) ? w.Discovered.By.Trim() : w.External?.Item?.Who?.Trim();
         internal static string Form(Work w) => WorkTypes.Of(w) ?? WorkTypes.Unknown;
 
-        internal string CreatorCaption(Work work)
-        {
-            var raw = Creator(work);
-            if (!JoinCredits || !Data.Filled(raw)) return raw;
-            var names = Catalog.CreditNames(raw);
-            var labels = names.Select(n => Catalog.CreditHeading(n, work.Kind)).ToArray();
-            return labels.SequenceEqual(names) ? raw : string.Join("、", labels.Distinct(StringComparer.OrdinalIgnoreCase));
-        }
-
-        // Count explicit co-credits once per work. Keep bands like AC/DC and names
-        // written as "surname, given name" intact. A shared spelling is not an identity.
-        internal static IEnumerable<string> Credits(Work work) => Catalog.CreditNames(Creator(work));
+        internal string CreatorCaption(Work work) =>
+            JoinCredits ? Catalog.CreditHeading(Catalog.WrittenCredit(work), work.Kind) : Catalog.WrittenCredit(work);
 
         internal TrailSummary(IReadOnlyList<TrailEntry> all, bool experience, int year, string kind,
             CancellationToken token = default, bool joinCredits = true)
@@ -518,7 +425,7 @@ namespace Journal
             Timeline = Entries.Where(x => Date(x).Year > 0).GroupBy(x => Date(x).Year)
                 .OrderByDescending(g => g.Key).Select(g => new TrailYear(g.Key, g, experience)).ToArray();
             var perWork = Entries.GroupBy(x => x.Work).ToArray();
-            var credits = new Dictionary<(string, string), string>();
+            var credits = new Dictionary<(string, string), CreatorCredit[]>();
             var creators = new Dictionary<string, List<TrailEntry>>(StringComparer.OrdinalIgnoreCase);
             var spellings = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
             foreach (var work in perWork)
@@ -526,17 +433,19 @@ namespace Journal
                 token.ThrowIfCancellationRequested();
                 var w = work.Key;
                 var added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var credit in Credits(w))
+                string raw = Catalog.WrittenCredit(w);
+                if (!credits.TryGetValue((w.Kind, raw), out var authors))
+                    credits[(w.Kind, raw)] = authors = Catalog.Byline(raw, w.Kind).ToArray();
+                foreach (var credit in authors)
                 {
-                    if (!credits.TryGetValue((w.Kind, credit), out var name))
-                        credits[(w.Kind, credit)] = name = joinCredits ? Catalog.CreditHeading(credit, w.Kind) : credit;
+                    var name = joinCredits ? credit.Heading : credit.Written;
                     var key = w.Kind + "|" + name;
                     if (!creators.TryGetValue(key, out var group))
                     {
                         creators[key] = group = new List<TrailEntry>();
                         spellings[key] = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     }
-                    spellings[key].Add(credit);
+                    spellings[key].Add(credit.Written);
                     if (added.Add(key)) group.AddRange(work);
                 }
             }
@@ -554,7 +463,8 @@ namespace Journal
             token.ThrowIfCancellationRequested();
             // Comparisons and highlights use the last scored journal entry per work
             // within the current filter. Other score statistics include each entry.
-            var scored = perWork.Select(g => g.LastOrDefault(x => x.Score.HasValue)).Where(x => x != null).ToArray();
+            var scored = TrailEntry.LastRatings(perWork);
+            HighWorks = scored.Count(x => x.High);
             TrailEntry[] Best(IEnumerable<TrailEntry> pool, int count) => pool.OrderByDescending(x => x.Score)
                 .ThenByDescending(x => Date(x).SortKey).ThenBy(x => x.Work.Title, StringComparer.Ordinal).Take(count).ToArray();
             Highlights = Best(scored, 3);
