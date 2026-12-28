@@ -133,8 +133,8 @@ namespace Journal
             if (key.Length < 2) return null;
             if (key == PersonKey(h.Name) || key == PersonKey(h.Original)) return h;
             // Explicit full-name variants in the alias column, not a prefix search.
+            if (h.FullNameAliases?.Any(alias => PersonKey(alias) == key) == true) return h;
             if (h.Aliases == null || !h.Aliases.Any(Same)) return null;
-            if (h.FullNameAliases?.Any(Same) == true) return h;
             if (plain.IndexOf('·') > 0 || plain.IndexOf(' ') > 0 && plain.Length >= 6 ||
                 plain.Any(c => c >= '\u3040' && c <= '\u30ff' || c >= '\uac00' && c <= '\ud7af')) return h;
             if (kind == "音乐" && (h.Name == plain + "乐队" || h.Name == plain + "乐团" ||

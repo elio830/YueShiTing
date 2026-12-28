@@ -10503,7 +10503,7 @@
 +	Q5433458		1910	Famous Impostors	Famous Impostors
 +	Q7763996		1895	The Shoulder of Shasta	The Shoulder of Shasta
 +	Q141273706			The Chain of Destiny	The Chain of Destiny
-@	Q36322	书籍	简·奥斯丁	Jane Austen	简·奥斯汀|ジェイン・オースティン|제인 오스틴	OL21594A
+@	Q36322	书籍	简·奥斯汀	Jane Austen	ジェイン・オースティン|제인 오스틴|简·奥斯丁	OL21594A			简·奥斯丁
 +	Q170583	OL66554W	1813	Pride and Prejudice	傲慢与偏见	傲慢與偏見
 +	Q274744		1811	Sense and Sensibility	理智与情感	Le Cœur et la raison|Raison et Sentiments
 +	Q223880	OL66513W	1815	Emma	爱玛	愛瑪
@@ -13027,7 +13027,7 @@
 +	Q105283430		2013	Falsa liebre	Falsa liebre
 @	Q60713260	书籍	赵南柱	Cho Nam-joo	趙南柱|조남주	OL7836616A
 +	Q54216228		2016	Kim Ji-young, Born 1982	82年生的金智英	82년생 김지영
-@	Q607588	书籍	刘慈欣	Liu Cixin	大刘|劉慈欣|류츠신	OL7044246A
+@	Q607588	书籍	刘慈欣	Liu Cixin	大刘|劉慈欣|류츠신|Cixin Liu	OL7044246A			Cixin Liu
 +	Q607112	OL17267881W	2006	The Three-Body Problem	三体	A Háromtest-probléma|Die drei Sonnen|El problema de los tres cuerpos|Het drielichamenprobleem|Il problema dei tre corpi|Kolme keha probleem|Kolmen kappaleen probleema|Le Problème à trois corps
 +	Q607511	OL19347908W	2010	Death's End	三体III：死神永生	死神永生|三體III：死神永生
 +	Q607276		2008	The Dark Forest	三体II：黑暗森林	黑暗森林|三體II：黑暗森林
@@ -13772,7 +13772,7 @@
 +	Q98087173			Shishu	Shishu	শিশু
 @	Q724200	书籍	丰子恺	Feng Zikai	豐子愷|豊子愷|豊子恺|펑쯔카이	OL1218592A|OL4690521A
 +	Q13406443			護生畫集	护生画集
-@	Q7243	书籍	列夫·托尔斯泰	Leo Tolstoy	列夫·托爾斯泰|レフ・トルストイ|레프 톨스토이	OL26783A
+@	Q7243	书籍	列夫·托尔斯泰	Leo Tolstoy	列夫·托爾斯泰|レフ・トルストイ|레프 톨스토이|Лев Толстой|Лев Николаевич Толстой	OL26783A			Лев Толстой|Лев Николаевич Толстой
 +	Q147787	OL267096W	1877	Anna Karenina	安娜·卡列尼娜	Анна Каренина
 +	Q161531	OL267171W	1869	War and Peace	战争与和平	Война и мир|戰爭與和平
 +	Q146866	OL457760W	1899	Resurrection	复活	Воскресение
@@ -15295,7 +15295,7 @@
 +	Q91495			Battle Angel Alita: Last Order	铳梦LastOrder	銃夢 LastOrder|銃夢LastOrder
 +	Q2256885			Aqua Knight	水中骑士	水中騎士
 +	Q4804803			Ashen Victor	灰者
-@	Q991	书籍	费奥多尔·陀思妥耶夫斯基	Fyodor Dostoyevsky	费奥多尔·米哈伊洛维奇·陀思妥耶夫斯基|費奧多爾·米哈伊洛維奇·陀思妥耶夫斯基|Fyodor Dostoevsky|陀思妥耶夫斯基|陀思妥也夫斯基|陀思陀耶夫斯基|陀斯妥耶夫斯基|陀翁|Dostoevsky|Dostoyevsky|フョードル・ドストエフスキー|표도르 도스토옙스키	OL22242A
+@	Q991	书籍	费奥多尔·陀思妥耶夫斯基	Fyodor Dostoyevsky	费奥多尔·米哈伊洛维奇·陀思妥耶夫斯基|費奧多爾·米哈伊洛維奇·陀思妥耶夫斯基|Fyodor Dostoevsky|陀思妥耶夫斯基|陀思妥也夫斯基|陀思陀耶夫斯基|陀斯妥耶夫斯基|陀翁|Dostoevsky|Dostoyevsky|フョードル・ドストエフスキー|표도르 도스토옙스키|Фёдор Достоевский|Фёдор Михайлович Достоевский	OL22242A			Фёдор Достоевский|Фёдор Михайлович Достоевский
 +	Q165318	OL166894W	1866	Crime and Punishment	罪与罚	Преступленіе и наказаніе|罪與罰
 +	Q183157	OL10432709W	1880	The Brothers Karamazov	卡拉马佐夫兄弟	Братья Карамазовы|卡拉馬佐夫兄弟
 +	Q210784	OL166973W	1869	The Idiot	白痴	Идиот

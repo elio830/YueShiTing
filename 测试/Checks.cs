@@ -144,6 +144,30 @@ namespace Journal {
                 Label("Adonis","书籍")=="阿多尼斯" && Label("Ye Si","书籍")=="也斯" &&
                 Label("霉霉")=="霉霉" && Label("爵士信使乐团")=="爵士信使乐团",
                 "完整译名可以统一，昵称和合作乐团不自动并给个人");
+            var jane=new TrailSummary(TrailEntry.Read(new[]{"Jane Austen","简·奥斯汀","简·奥斯丁","简奥斯丁"}
+                .Select(n=>Entry("书籍",n))),true,2026,"书籍");
+            Require(jane.Creators.Single().Name=="简·奥斯汀" && jane.Creators.Single().Works==4 &&
+                jane.Creators.Single().Spellings.Length==4, "新旧译名、原名和省略间隔号的写法归入相同的作家");
+            Require(Label("Лев Толстой","书籍")=="列夫·托尔斯泰" && Label("Cixin Liu","书籍")=="刘慈欣" &&
+                Label("Федор Достоевский","书籍")=="费奥多尔·陀思妥耶夫斯基",
+                "俄文原名和国际出版署名显示中文名");
+            // An extra local index can supply an alternate primary name. Compare
+            // against the shared headers, not just the names on the merged hit.
+            using (var reader = new System.IO.StreamReader(typeof(Catalog).Assembly.GetManifestResourceStream("PersonCredits")))
+            {
+                var consistent=true;
+                string line;
+                while ((line=reader.ReadLine())!=null)
+                {
+                    if (!line.StartsWith("@\t", StringComparison.Ordinal)) continue;
+                    var cells=line.Split('\t');
+                    var preferred=cells.ElementAtOrDefault(8)=="en"?cells[4]:cells[3];
+                    var variants=(cells.ElementAtOrDefault(9)??"").Split('|');
+                    if (new[]{cells[3],cells[4]}.Concat(variants).Where(Data.Filled)
+                        .Any(n=>Catalog.CreditHeading(n,cells[2])!=preferred)){consistent=false;break;}
+                }
+                Require(consistent, "附加索引不得改变共用目录中主名、原名或完整译名的显示结果");
+            }
             var directory=Catalog.DirectoryPeople().ToArray();
             Require(directory.All(h=>(h.Kind=="音乐" || ChineseTitles.Chinese(Catalog.CreatorLabel(h))) &&
                 (h.FullNameAliases==null || h.FullNameAliases.All(n=>h.Aliases.Contains(n))) &&
