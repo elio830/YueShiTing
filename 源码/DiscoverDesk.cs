@@ -741,7 +741,8 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
         Button PersonButton(CreatorHit h, SearchText query, DockPanel host, ScrollViewer scroll,
             Action prepare=null, Action resumed=null, bool compact=false)
         {
-            var button = Btn(h.Name, null);
+            var (primary, secondary) = CreatorNamesForDisplay(h);
+            var button = Btn(primary, null);
             button.Tag = h;
             button.Click += (o,e) =>
             {
@@ -766,12 +767,12 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
             button.Padding = new Thickness(14,11,14,11);
             var role = Card(T(CreditRole(h.Kind),12,Accent(h.Kind),true),Tint(h.Kind),8,null);
             role.VerticalAlignment = VerticalAlignment.Center;
-            var caption = string.Join("   ",new[] { h.Name, h.Original }.Where(Data.Filled).Distinct());
+            var caption = string.Join("   ",new[] { primary, secondary }.Where(Data.Filled));
             var lines = V(DirectoryLine(T(caption,16,Ink,true)));
             string info = CreditInfo(h);
             if (h.Ambiguous && Data.Filled(h.Id)) info = string.Join(" · ",new[]{info,h.Id}.Where(Data.Filled));
             System.Windows.Automation.AutomationProperties.SetHelpText(button,
-                string.Join(" · ",new[]{CreditRole(h.Kind),h.Original,info}.Where(Data.Filled)));
+                string.Join(" · ",new[]{CreditRole(h.Kind),secondary,info}.Where(Data.Filled)));
             if (Data.Filled(info)) lines.Children.Add(Gap(DirectoryLine(T(info,12,Muted)),0,2));
             if (!compact)
             {
@@ -1164,6 +1165,14 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
             RowsPage(s.Name, s.Rule, s.Rows.Select(x => x.Value).ToList(), () => SearchPage(), 0, s);
         }
 
+        static (string, string) CreatorNamesForDisplay(CreatorHit h)
+        {
+            string primary = Catalog.CreatorLabel(h);
+            string other = new[] { h.Name, h.Original }.FirstOrDefault(n => Data.Filled(n) &&
+                !string.Equals(n, primary, StringComparison.OrdinalIgnoreCase));
+            return (primary, other);
+        }
+
         internal void CreatorPage(CreatorHit h, Action back=null)
         {
             var local = h.ByTitle ? Data.Copy(h.DirectCredits ?? new List<Pick>()) :
@@ -1178,9 +1187,10 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                     local=Catalog.OrderCredits(h,Array.Empty<Pick>(),local);
                 }
             }
-            var desc = string.Join("   ·   ",new[]{ CreditRole(h.Kind), h.Original==h.Name ? null : h.Original,
+            var (primary, secondary) = CreatorNamesForDisplay(h);
+            var desc = string.Join("   ·   ",new[]{ CreditRole(h.Kind), secondary,
                 h.ByReference ? "编号匹配" : null, CreditInfo(h) }.Where(Data.Filled).Distinct());
-            RowsPage(h.Name,desc,local,back ?? (()=>SearchPage()),0,creator:h);
+            RowsPage(primary,desc,local,back ?? (()=>SearchPage()),0,creator:h);
         }
 
         Dictionary<string, Rating> Scores(Pick x)
@@ -1289,7 +1299,7 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                 bool byId = Catalog.TryCreatorReference(searchTerm,out _,out _);
                 if (byId || !Catalog.ReferenceInput(searchTerm))
                 {
-                    openPerson = LimitedAction(Small(byId ? "按创作者编号查" : creatorHint==null ? "按创作者搜「"+searchTerm+"」" : "查看创作者："+creatorHint.Name,null));
+                    openPerson = LimitedAction(Small(byId ? "按创作者编号查" : creatorHint==null ? "按创作者搜「"+searchTerm+"」" : "查看创作者："+Catalog.CreatorLabel(creatorHint),null));
                     top.Children.Add(Gap(openPerson, 6, 0));
                 }
                 edit = Name(Box(position?.Draft ?? (Catalog.ReferenceKey(searchTerm)=="" ? "" : searchTerm)),"编辑作品搜索关键词");

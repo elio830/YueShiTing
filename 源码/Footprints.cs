@@ -105,19 +105,70 @@ namespace Journal
 
     static partial class Catalog
     {
-        // Only the canonical name or original name is eligible, and both ends
-        // must resolve to the same single author in this medium. A short alias,
-        // family name or search hint alone never joins two journal signatures.
+        // The catalog has one preferred spelling per identity, independent of which
+        // language happened to be recorded first or how often it occurs in a period.
+        internal static string CreatorLabel(CreatorHit h)
+        {
+            if (h.ByTitle || h.Ambiguous || h.LocalOnly) return h.Name;
+            var local = KnownCreatorId(h.Id, h.Kind) ?? KnownCreatorId(h.MusicBrainzId, h.Kind) ??
+                KnownCreatorId(h.WikidataId, h.Kind);
+            if (local == null) return h.Name;
+            return PreferredCredit(local);
+        }
+
+        static string PreferredCredit(CreatorHit h)
+        {
+            return h.EnglishCredit && Data.Filled(h.Original) ? h.Original : h.Name;
+        }
+
+        // A surname, nickname or approximate search hint is not an identity. Both
+        // the supplied full credit and the chosen label must be unique in this role.
+        static CreatorHit FullCredit(string plain, string kind)
+        {
+            var h = KnownCreator(plain, kind);
+            if (h == null || !Data.Filled(h.Name) || h.Name.Length < 2) return null;
+            bool Same(string value) => string.Equals(plain, value, StringComparison.OrdinalIgnoreCase);
+            if (Same(h.Name) || Same(h.Original)) return h;
+            string key = PersonKey(plain);
+            if (key.Length < 2) return null;
+            if (key == PersonKey(h.Name) || key == PersonKey(h.Original)) return h;
+            // Explicit full-name variants in the alias column, not a prefix search.
+            if (h.Aliases == null || !h.Aliases.Any(Same)) return null;
+            if (h.FullNameAliases?.Any(Same) == true) return h;
+            if (plain.IndexOf('·') > 0 || plain.IndexOf(' ') > 0 && plain.Length >= 6 ||
+                plain.Any(c => c >= '\u3040' && c <= '\u30ff' || c >= '\uac00' && c <= '\ud7af')) return h;
+            if (kind == "音乐" && (h.Name == plain + "乐队" || h.Name == plain + "乐团" ||
+                plain == h.Name + "乐队" || plain == h.Name + "乐团" ||
+                string.Equals("The " + plain, h.Original, StringComparison.OrdinalIgnoreCase))) return h;
+            return null;
+        }
+
         internal static string CreditHeading(string name, string kind)
         {
-            if (name.Length < 2 || name.Length > 160 || name == WorkTypes.Unknown || Data.DisplayText(name) != name) return name;
-            var h = KnownCreator(name, kind);
-            if (h == null || !Data.Filled(h.Name) || h.Name.Length < 2 || KnownCreator(h.Name, kind) != h) return name;
+            if (!Data.Filled(name) || name.Length < 2 || name.Length > 160 || name == WorkTypes.Unknown ||
+                Data.DisplayText(name) != name || name.Any(char.IsControl)) return name;
             string plain = UnlabelledName(name);
-            bool Exact(string value) => Data.Filled(value) &&
-                string.Equals(plain, value.Trim(), StringComparison.OrdinalIgnoreCase);
-            return Exact(h.Name) || (h.Original?.Length >= 3 && Exact(h.Original)) ? h.Name : name;
+            var h = FullCredit(plain, kind);
+            if (h == null && ChineseTitles.Chinese(plain) && plain.Any(c => c < 128 && char.IsLetter(c)))
+            {
+                // A bilingual signature is usable only when the two halves agree.
+                var pair = Signatures(plain).FirstOrDefault();
+                if (pair?.Length == 3)
+                {
+                    var east = FullCredit(pair[0], kind);
+                    if (east != null && east == FullCredit(pair[1], kind)) h = east;
+                }
+            }
+            if (h == null) return name;
+            string label = PreferredCredit(h);
+            if (KnownCreator(label, kind) == h) return label;
+            // A group's official name may also be a search alias of its members.
+            // The group can use its own full name, but neither member inherits it.
+            string key = PersonKey(label);
+            return UniqueCreator(creatorAliases.Value[key].Where(x => x.Kind == kind &&
+                PersonKey(x.Name) == key)) == h ? label : name;
         }
+
         internal static string LookupCredit(string value)
         {
             if (Data.DisplayText(value) != value) return null;
@@ -313,6 +364,15 @@ namespace Journal
             Data.Filled(w.Discovered?.By) ? w.Discovered.By.Trim() : w.External?.Item?.Who?.Trim();
         internal static string Form(Work w) => WorkTypes.Of(w) ?? WorkTypes.Unknown;
 
+        internal string CreatorCaption(Work work)
+        {
+            var raw = Creator(work);
+            if (!JoinCredits || !Data.Filled(raw)) return raw;
+            var names = Catalog.CreditNames(raw);
+            var labels = names.Select(n => Catalog.CreditHeading(n, work.Kind)).ToArray();
+            return labels.SequenceEqual(names) ? raw : string.Join("、", labels.Distinct(StringComparer.OrdinalIgnoreCase));
+        }
+
         // Count explicit co-credits once per work. Keep bands like AC/DC and names
         // written as "surname, given name" intact. A shared spelling is not an identity.
         internal static IEnumerable<string> Credits(Work work) => Catalog.CreditNames(Creator(work));
@@ -423,7 +483,7 @@ namespace Journal
             Creators = Ranked(creators.Select(kv =>
             {
                 var written = spellings[kv.Key].OrderBy(name => name, StringComparer.Ordinal).ToArray();
-                string name = written.Length == 1 ? written[0] : kv.Key.Substring(kv.Key.IndexOf('|') + 1);
+                string name = kv.Key.Substring(kv.Key.IndexOf('|') + 1);
                 return new TrailGroup(name, kv.Value[0].Kind, kv.Value, written);
             }));
             Forms = Ranked(Entries.GroupBy(x => new { x.Kind, Name = Form(x.Work) }).Select(g =>

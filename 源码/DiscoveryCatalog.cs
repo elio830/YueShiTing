@@ -16,6 +16,9 @@ namespace Journal
         [System.Runtime.Serialization.DataMember(EmitDefaultValue=false)] public int BookCount;
         [System.Runtime.Serialization.DataMember(EmitDefaultValue=false)] public string MusicBrainzId, WikidataId;
         internal bool LocalOnly, Ambiguous, ByReference;
+        // Catalog display metadata only. Never rewrite an imported byline or a serialized identity.
+        internal bool EnglishCredit;
+        internal string[] FullNameAliases;
         internal bool ByTitle;
         internal List<Pick> DirectCredits;
         internal string DirectoryStatus; // Last successful public sources, not persisted.

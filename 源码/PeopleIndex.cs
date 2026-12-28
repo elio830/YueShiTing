@@ -38,6 +38,10 @@ namespace Journal {
                         anchors[key]=h;
                     }
                     h.MusicBrainzId=mb??h.MusicBrainzId;
+                    // Original can be a romanization, e.g. an East Asian name. Only an
+                    // explicitly marked English artist credit takes priority over Name.
+                    if(kind=="音乐")h.EnglishCredit=a.ElementAtOrDefault(8)=="en";
+                    if(a.Length>9 && Data.Filled(a[9]))h.FullNameAliases=a[9].Split('|');
                     if(kind=="音乐" && Is(a.ElementAtOrDefault(7),@"^Q[1-9][0-9]{0,12}$"))h.WikidataId=a[7];
                     h.Aliases=(h.Aliases??Array.Empty<string>()).Concat(new[]{a[3],a[4]}).Concat((a.ElementAtOrDefault(5)??"").Split('|'))
                         .Where(n=>Data.Filled(n) && n!=h.Name && n!=h.Original).Distinct().ToArray();

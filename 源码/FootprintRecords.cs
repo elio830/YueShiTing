@@ -179,7 +179,8 @@ namespace Journal
                 {
                     var w = row.Work;
                     var bold = Line(w.Title, 16, Ink, true);
-                    var detail = string.Join(" · ", new[] { w.Kind, TrailSummary.Creator(w), "第" + (row.Ordinal + 1) + "次" }.Where(Data.Filled));
+                    var byline = summary.CreatorCaption(w);
+                    var detail = string.Join(" · ", new[] { w.Kind, byline, "第" + (row.Ordinal + 1) + "次" }.Where(Data.Filled));
                     var when = "体验于 " + (Data.Filled(row.When) ? row.When : "未填写") +
                         "   ·   记录于 " + row.Recorded.Label;
                     var title = V(bold, Gap(Line(detail, 12, Muted), 0, 3), Gap(Line(when, 12, Muted), 0, 3));
@@ -208,6 +209,7 @@ namespace Journal
                     At(grid, Ends(Gap(title, 0, 0, 8), right), 1);
                     var button = Plain("查看足迹 · " + w.Title + " · 第" + (row.Ordinal + 1) + "次", grid, () => open(row));
                     button.ToolTip = $"打开《{w.Title}》第{row.Ordinal + 1}次记录";
+                    if (byline != TrailSummary.Creator(w)) button.ToolTip += "\n原署名 · " + TrailSummary.Creator(w);
                     button.Padding = new Thickness(12, 11, 15, 11);
                     body.Children.Add(Gap(Card(button, White, 0), 0, 0, 0, 8));
                 }

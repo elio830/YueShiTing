@@ -63,14 +63,21 @@ namespace Journal
             if (!Data.Filled(w.Creator) || WorkTypes.IsMusical(w)) return Array.Empty<string>();
             var key = (w.Kind, w.Creator);
             if (aliases.TryGetValue(key, out var result)) return result;
+            return aliases[key] = CreditAliases(w.Creator, w.Kind, Credits)
+                .Select(Key).Where(Data.Filled).Distinct().ToArray();
+        }
+
+        // Both the library and the footprint detail list allow a creator alone
+        // as a query. A search alias never changes how works are grouped.
+        internal static IEnumerable<string> CreditAliases(string by, string kind, Func<string, string, string[]> lookup)
+        {
             IEnumerable<string> Names(string name)
             {
-                var known = Catalog.KnownCreator(name, w.Kind);
-                if (known != null) return known.Names().Where(n => Catalog.KnownCreator(n, w.Kind) == known);
-                return Catalog.KnownCreator(name) == null ? Credits(name, w.Kind) : Array.Empty<string>();
+                var known = Catalog.KnownCreator(name, kind);
+                if (known != null) return known.Names().Where(n => Catalog.KnownCreator(n, kind) == known);
+                return Catalog.KnownCreator(name) == null ? lookup(name, kind) : Array.Empty<string>();
             }
-            return aliases[key] = Catalog.Signatures(w.Creator).SelectMany(parts => parts)
-                .SelectMany(Names).Select(Key).Where(Data.Filled).Distinct().ToArray();
+            return Catalog.Signatures(by).SelectMany(parts => parts).SelectMany(Names);
         }
 
         void CheckSources()

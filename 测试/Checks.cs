@@ -90,8 +90,89 @@ namespace Journal {
             }
         }
 
+        static void CheckCreatorLabels()
+        {
+            Work Entry(string kind,string creator,decimal score=9m) => new Work {
+                Kind=kind,Creator=creator,Title="样例"+score,Score=score,Date="2026-02-03" };
+            var sample=new[]{
+                Entry("书籍","William Faulkner"),Entry("书籍","Virginia Woolf",8.8m),
+                Entry("书籍","Fyodor Dostoyevsky",8.7m),Entry("影视","Denis Villeneuve"),
+                Entry("影视","Quentin Tarantino",8.8m),Entry("影视","Akira Kurosawa",8.7m),
+                Entry("音乐","平克·弗洛伊德"),Entry("音乐","披头士乐队",8.8m),Entry("音乐","酷玩乐队",8.7m)
+            };
+            var entries=TrailEntry.Read(sample);
+            var year=new TrailSummary(entries,true,2026,null);
+            string[] Favorite(string kind) => year.Favorites(kind,false).Select(x=>x.Name).ToArray();
+            Require(Favorite("书籍").SequenceEqual(new[]{"威廉·福克纳","弗吉尼亚·伍尔夫","费奥多尔·陀思妥耶夫斯基"}) &&
+                Favorite("影视").SequenceEqual(new[]{"丹尼斯·维伦纽瓦","昆汀·塔伦蒂诺","黑泽明"}) &&
+                Favorite("音乐").SequenceEqual(new[]{"Pink Floyd","The Beatles","Coldplay"}),
+                "每位创作者只有一种原始署名时也按类别统一显示");
+            var split=new TrailSummary(entries,true,2026,null,joinCredits:false);
+            Require(split.Creators.Select(x=>x.Name).OrderBy(x=>x).SequenceEqual(sample.Select(w=>w.Creator).OrderBy(x=>x)) &&
+                year.Creators.All(g=>g.Spellings.Single()==g.Rows.Single().Work.Creator) &&
+                sample[0].Creator=="William Faulkner" && year.Average==split.Average,
+                "原署名完整保留，切换显示不修改作品或评分");
+            var named=System.Net.WebUtility.HtmlDecode(ReportDocument.Html(year,true));
+            var stats=System.Net.WebUtility.HtmlDecode(ReportDocument.Html(year,false));
+            Require(year.Creators.All(g=>named.Contains(g.Name) && !stats.Contains(g.Name)) &&
+                !sample.Any(w=>named.Contains(w.Creator)) && YearPoster.Choices(year).Single(g=>g.Creators).Rows
+                    .Select(r=>r.Name).SequenceEqual(new[]{"威廉·福克纳","丹尼斯·维伦纽瓦","Pink Floyd"}),
+                "年报和海报共用榜单主名，仅统计导出不含姓名");
+            string Label(string raw,string kind="音乐") => new TrailSummary(
+                TrailEntry.Read(new[]{Entry(kind,raw)}),true,2026,kind).Creators.Single().Name;
+            Require(Label("Eason Chan")=="陈奕迅" && Label("Jay Chou")=="周杰伦" &&
+                Label("Faye Wong")=="王菲" && Label("Ryuichi Sakamoto")=="坂本龙一" &&
+                Label("宇多田ヒカル")=="宇多田光" && Label("Sigur Rós")=="诗格洛丝" &&
+                Label("Björk")=="比约克" && Label("Joe Hisaishi")=="久石让" && Label("IU")=="李知恩",
+                "音乐人英文别名和罗马字转写不能代替非英文原名");
+            Require(Label("Beyond")=="Beyond" && Label("AC/DC")=="AC/DC" && Label("泰勒·斯威夫特")=="Taylor Swift" &&
+                Label("披头士")=="The Beatles" && Label("平克弗洛伊德")=="Pink Floyd" &&
+                Label("比莉·艾利什")=="Billie Eilish" && Label("U2")=="U2",
+                "英文艺名、乐队大小写、符号和数字保留原写法");
+            Require(Label("【美】William Faulkner","书籍")=="威廉·福克纳" &&
+                Label("丹尼斯·维伦纽瓦（Denis Villeneuve）","影视")=="丹尼斯·维伦纽瓦" &&
+                Label("Fyodor Dostoevsky","书籍")=="费奥多尔·陀思妥耶夫斯基" &&
+                Label("黑澤明","影视")=="黑泽明" && Label("村上春樹","书籍")=="村上春树",
+                "带国别、繁简、完整的双语署名和可靠的全名异写");
+            Require(Label("略萨","书籍")=="略萨" && Label("Dostoevsky","书籍")=="Dostoevsky" &&
+                Label("E神")=="E神" && Label("Denis Villeneuve","书籍")=="Denis Villeneuve" &&
+                Label("Coldplay（披头士乐队）")=="Coldplay（披头士乐队）" &&
+                Label("Nova of the Quiet Sky")=="Nova of the Quiet Sky",
+                "短称、不同类别、冲突署名或未知创作者不猜测身份");
+            Require(Label("甲壳虫乐队")=="The Beatles" && Label("披頭四樂隊")=="The Beatles" &&
+                Label("酷玩乐团")=="Coldplay" && Label("无线电头")=="Radiohead" &&
+                Label("Adonis","书籍")=="阿多尼斯" && Label("Ye Si","书籍")=="也斯" &&
+                Label("霉霉")=="霉霉" && Label("爵士信使乐团")=="爵士信使乐团",
+                "完整译名可以统一，昵称和合作乐团不自动并给个人");
+            var directory=Catalog.DirectoryPeople().ToArray();
+            Require(directory.All(h=>(h.Kind=="音乐" || ChineseTitles.Chinese(Catalog.CreatorLabel(h))) &&
+                (h.FullNameAliases==null || h.FullNameAliases.All(n=>h.Aliases.Contains(n))) &&
+                new[]{h.Name,h.Original}.Where(Data.Filled).All(n=>Catalog.CreditHeading(n,h.Kind)==Catalog.CreatorLabel(h))),
+                "内置作家和导演均有中文主名，每条首选署名可从原名和本名稳定取得");
+            var filter = new CandidateIndex<Work>();
+            Require(year.Creators.All(g => filter.Matches(new SearchText(g.Name), g.Rows.Single().Work) &&
+                filter.Matches(new SearchText(g.Spellings.Single()), g.Rows.Single().Work)) &&
+                !filter.Matches(new SearchText("威廉·福克纳"), sample[1]) &&
+                !filter.Matches(new SearchText("丹尼斯·维伦纽瓦"), Entry("书籍","Denis Villeneuve")),
+                "足迹明细能按榜单主名和原署名单独查找，跨类别或不同人物不误命中");
+            Require(Label("Russo brothers","影视")=="罗素兄弟" &&
+                Label("Joe Russo","影视")=="乔·罗素" && Label("Anthony Russo","影视")=="安东尼·罗素" &&
+                Catalog.KnownCreator("罗素兄弟","影视")==null,
+                "组合独立署名与两位成员分开，歧义查询仍须选择");
+            var pair=new TrailSummary(TrailEntry.Read(new[]{
+                Entry("音乐","Pink Floyd、平克·弗洛伊德 / The Beatles"),Entry("音乐","平克弗洛伊德",7m),
+                Entry("音乐","披头士乐队",8m)
+            }),true,2026,null);
+            var pink=pair.Creators.Single(g=>g.Name=="Pink Floyd");
+            Require(pair.Creators.Length==2 && pink.Works==2 && pink.High==1 && pink.Mean==8m &&
+                pink.Spellings.Length==3 && TrailFilter.Credits("音乐","Pink Floyd").Apply(pair).Length==2 &&
+                pair.Favorites("音乐",true).All(g=>g.Works==2),
+                "双语同署去重，合作者分开，按显示名回查原记录");
+        }
+
         static void CheckTrails()
         {
+            CheckCreatorLabels();
             int Parsed(string s) => TrailDate.Experienced(s).SortKey;
             Require(Parsed("2024年")==20240000 && Parsed("2024")==20240000 && Parsed("2024 年 ３ 月")==20240300 &&
                 Parsed(" ２０２４ ／ ２ ／ ２９ ")==20240229 && Parsed("2024.02.29")==20240229 &&

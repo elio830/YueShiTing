@@ -569,7 +569,7 @@ namespace Journal
             order.MinWidth = 128;
             var combine = Name(new CheckBox { Content = "合并中外文署名", IsChecked = state.JoinCredits,
                 VerticalAlignment = VerticalAlignment.Center, Foreground = B(Ink), FontSize = 12 }, "合并中外文署名");
-            combine.ToolTip = "仅在本地人物表中，中文名和原名能唯一对应到同类创作者时合并。关闭可按原始署名查看，作品内容不会改变。";
+            combine.ToolTip = "作家和导演显示中文名。音乐人使用英文原名，非英文原名优先显示中文。仅合并本地能核对的同类署名。取消勾选可查看原署名。";
             combine.Click += (sender, args) =>
             {
                 if (stopped || state.Filter != null) return;
@@ -621,7 +621,7 @@ namespace Journal
                             At(item, who, 1);
                             var b = Plain(Role(kind) + " · " + name, item, () => Inspect(TrailFilter.Credits(kind, name)));
                             b.ToolTip = $"{name} · {person.Works}部作品，{person.RatedWorks}部已评分，{person.High}部达到8分";
-                            if (person.Spellings.Length > 1) b.ToolTip += "\n原署名 · " + string.Join(" / ", person.Spellings);
+                            if (person.Spellings.Any(n => n != name)) b.ToolTip += "\n原署名 · " + string.Join(" / ", person.Spellings);
                             b.Padding = new Thickness(4, 6, 4, 6);
                             group.Children.Add(b);
                         }
