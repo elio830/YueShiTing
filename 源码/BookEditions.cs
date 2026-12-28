@@ -277,7 +277,9 @@ namespace Journal
             bool Work(MatchItem m)=>HasOpenWork(m) && m.Key=="/ol/"+m.Ol;
             return new[]{hint}.Concat(hits).Where(m=>Work(m) && (m==hint && QueryExact(m,title) ||
                 QueryExact(m,title) && BookCredit(authors,m)))
-                .GroupBy(m=>m.Ol).Select(g=>g.First()).Take(2).ToList();
+                .GroupBy(m=>m.Ol).Select(g=>g.First()).OrderByDescending(m=>m==hint)
+                .ThenByDescending(m=>Data.Filled(hint.Year) && m.Year==hint.Year)
+                .ThenBy(m=>Is(m.Year,@"^\d{4}$") ? m.Year : "9999",StringComparer.Ordinal).Take(2).ToList();
         }
 
         internal static async Task<List<MatchItem>> ExtraEditions(List<MatchItem> hits,MatchItem hint,string title,CancellationToken token)
@@ -285,7 +287,7 @@ namespace Journal
             if(hint==null || !SearchAvailable("openlibrary.org") || hits.Count(EditionCandidate)>=6)return hits;
             var seeds=OpenEditionSeeds(hits,hint,title);
             if(seeds.Count==0)return hits;
-            var pages=await Task.WhenAll(seeds.Select(seed=>Within(7,token,ct=>Editions(seed,0,ct)))).ConfigureAwait(false);
+            var pages=await Task.WhenAll(seeds.Select(seed=>Within(12,token,ct=>Editions(seed,0,ct)))).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             var ids=new HashSet<string>(hits.Select(m=>m.Key));
             return hits.Concat(pages.SelectMany(p=>p).Where(m=>ids.Add(m.Key))).ToList();

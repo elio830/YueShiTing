@@ -37,12 +37,38 @@ namespace Journal {
         if(author!=null)try{m.Who=S(await Get("https://openlibrary.org/authors/"+author+".json",t).ConfigureAwait(false),"name");}catch{t.ThrowIfCancellationRequested();}
         return new List<MatchItem>{m};
     }
-    internal static async Task<List<MatchItem>> Editions(MatchItem parent,int offset,CancellationToken t,Action<bool> more=null){
-        Data.Check(Is(parent.Ol,@"^OL[1-9]\d*W$"),"缺少原作编号。");
-        var r=await DirectoryJson("https://openlibrary.org/works/"+parent.Ol+"/editions.json?limit=20&offset="+offset,t,10).ConfigureAwait(false);
+    // Merged Open Library works may return 404 for the editions route while
+    // their work page records a canonical id. Never follow a URL from a record.
+    internal static string OpenWorkRedirect(Json row,string current){
+        if(!Is(current,@"^OL[1-9]\d{0,12}W$") || S(row,"key")!="/works/"+current ||
+           S(Obj(row,"type"),"key")!="/type/redirect")return null;
+        var next=G(S(row,"location"),@"^/works/(OL[1-9]\d{0,12}W)\z");
+        return Data.Filled(next) && next!=current ? next : null;
+    }
+    internal static string EditionFailure(Exception e)=>SourceFailure("Open Library",e);
+    internal static async Task<List<MatchItem>> Editions(MatchItem parent,int offset,CancellationToken t,Action<bool,int?> more=null){
+        Data.Check(Is(parent.Ol,@"^OL[1-9]\d{0,12}W$") && offset>=0,"缺少原作编号。");
+        var seen=new HashSet<string>{parent.Ol};
+        Json r;
+        while(true){
+            t.ThrowIfCancellationRequested();
+            string path="https://openlibrary.org/works/"+parent.Ol;
+            try{
+                r=await DirectoryJson(path+"/editions.json?limit=20&offset="+offset,t,10).ConfigureAwait(false);
+                break;
+            }catch(MissingPageException){
+                if(offset!=0 || seen.Count>=3)throw;
+                var entry=await DirectoryJson(path+".json",t,6).ConfigureAwait(false);
+                var next=OpenWorkRedirect(entry,parent.Ol);
+                if(next==null || !seen.Add(next))throw;
+                parent=CopyCandidate(parent);
+                parent.Ol=next;
+                parent.Key="/ol/"+next;
+            }
+        }
         int count=Arr(r,"entries").Count();
         int? total=Count(S(r,"size"));
-        more?.Invoke(count>0 && (total.HasValue ? offset+20<total.Value : count==20));
+        more?.Invoke(count>0 && (total.HasValue ? (long)offset+20<total.Value : count==20),total);
         return Rows(r,"entries").Select(x=>Edition(x,parent)).Where(x=>x!=null).ToList();
     }
     static async Task<List<MatchItem>> MusicMatches(string query,CancellationToken t){
@@ -63,26 +89,37 @@ namespace Journal {
         var token=Next();
         ChoosingBook=true;
         status.Text="正在查询出版版本…";
-        var back=Small("返回搜索",()=>Search(query,kind,creator,true,seed:editionHint));
-        Buttons(back);
-        body.Children.Clear();
+        Button Back()=>Small("返回搜索",()=>Search(query,kind,creator,true,seed:editionHint));
+        Buttons(Back());
         try{
             bool more=false;
-            var items=await Catalog.Editions(parent,offset,token,value=>more=value);
+            int? size=null;
+            var items=await Catalog.Editions(parent,offset,token,(value,n)=>{more=value;size=n;});
             if(token.IsCancellationRequested)return;
+            if(items.Count==0){
+                status.Text="这组没有可核对的版本，已保留原来的列表。可选其他条目或查 ISBN。";
+                return;
+            }
+            // Reuse the verified work id for subsequent pages; leave the original
+            // search result intact for the back button and for existing records.
+            var work=Data.Copy(parent);
+            work.Ol=items[0].Ol;
+            work.Key="/ol/"+work.Ol;
             heading.Text="选书的版本";
-            var before=Small("上一组",()=>EditionPage(parent,offset-20));
-            var after=Small("下一组",()=>EditionPage(parent,offset+20));
+            var before=Small("上一组",()=>EditionPage(work,offset-20));
+            var after=Small("下一组",()=>EditionPage(work,offset+20));
             before.IsEnabled=offset>0;after.IsEnabled=more;
-            status.Text="Open Library  ·  第 "+(offset/20+1)+" 组  ·  每组最多20条，筛选范围为本组。";
+            status.Text="Open Library  ·  "+(size.HasValue?"共"+size.Value+"条  ·  ":"")+
+                "第 "+(offset/20+1)+" 组  ·  每组最多20条，筛选范围为本组。";
+            body.Children.Clear();
             if(offset>0 || more)body.Children.Add(Gap(Desk.Wrap(before,after),0,0,0,6));
             editionPage=0;editionFilter="";
-            if(items.Count>0)EditionChoices(items,false);
-            else body.Children.Add(T("本组没有可核对的版本，可返回搜索选择其他条目。",12,Muted));
+            EditionChoices(items,false);
+            heading.BringIntoView();
         }catch(Exception ex){
             if(token.IsCancellationRequested)return;
-            status.Text="版本查询未完成。"+ex.Message;
-            body.Children.Add(Small("重试",()=>EditionPage(parent,offset)));
+            status.Text=Catalog.EditionFailure(ex)+"，已保留原来的列表。可重试或选择其他条目。";
+            Buttons(Back(),Small("重试",()=>EditionPage(parent,offset)));
         }finally{if(!token.IsCancellationRequested)Working=false;}
     }
     internal FrameworkElement ExternalChoices(MatchItem m){

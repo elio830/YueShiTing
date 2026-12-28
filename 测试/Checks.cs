@@ -122,6 +122,24 @@ namespace Journal {
             Require(Catalog.OpenEditionSeeds(books,hint,"水边").SequenceEqual(new[]{work}) &&
                 !Catalog.OpenEditionSeeds(books,hint,"9787020002207").Any() &&
                 !Catalog.OpenEditionSeeds(books,null,"水边").Any(),"只补查同名同作者的原作，ISBN 搜索与普通检索不额外展开");
+            var merged=Catalog.Parse(@"{'key':'/works/OL552W','type':{'key':'/type/redirect'},
+                'location':'/works/OL566W'}".Replace('\'','"'));
+            Require(Catalog.OpenWorkRedirect(merged,"OL552W")=="OL566W" &&
+                Catalog.OpenWorkRedirect(merged,"OL553W")==null,"仅跟随对应原作的正式合并编号");
+            foreach(var invalid in new[]{"/works/OL552W","https://example.org/works/OL566W","/books/OL566M",
+                "/works/OL566W/other","/works/OL566W?x=1","/works/OL566W\n"}){
+                merged["location"]=invalid;
+                Require(Catalog.OpenWorkRedirect(merged,"OL552W")==null,"忽略非原作、外链和循环合并记录");
+            }
+            merged["location"]="/works/OL566W";merged.Remove("type");
+            Require(Catalog.OpenWorkRedirect(merged,"OL552W")==null &&
+                !Catalog.EditionFailure(new InvalidOperationException("内部异常内容")).Contains("内部异常"),
+                "排除无合并标记的记录，版本页异常信息不泄露内部细节");
+            var root=Data.Copy(work);root.Key="/ol/OL555W";root.Ol="OL555W";root.Year="1920";
+            work.Year="2011";
+            Require(Catalog.OpenEditionSeeds(new[]{work,root},hint,"水边").First()==root &&
+                Catalog.OpenEditionSeeds(new[]{root},work,"水边").First()==work,
+                "同名同作者优先补查原作，明确指定的原作仍然在前");
             var raw=Catalog.Parse(@"{'key':'/books/OL871M','works':[{'key':'/works/OL552W'}],'title':'水边',
                 'isbn_13':['9787020002207'],'publish_date':'1982','publishers':['星辰社'],'covers':[310]}".Replace('\'','"'));
             var edition=Catalog.Edition(raw,work);
