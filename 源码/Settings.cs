@@ -8,7 +8,7 @@ using System.Windows.Controls;
 using static Journal.UI;
 namespace Journal {
  static class PublicOptions {
-    internal const string Version="1.29.0-preview.20";
+    internal const string Version="1.29.0-preview.21";
     internal static string Root=AppDomain.CurrentDomain.BaseDirectory;
     static string FileName=>Path.Combine(Root,"阅视听设置.txt");
     static volatile string[] values=Array.Empty<string>();

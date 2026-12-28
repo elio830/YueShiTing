@@ -120,7 +120,7 @@ namespace Journal
             }
             actions.Children.Add(back);
             var name = Ends(label, actions);
-            var info = T($"{summary.Period}  ·  {KindName(filter.CreatorKind ?? summary.Kind)}  ·  按{summary.Basis}", 13, Muted);
+            var info = T($"{summary.Period}  ·  {KindName(filter.CreatorKind ?? filter.ScoreKind ?? summary.Kind)}  ·  按{summary.Basis}", 13, Muted);
             var value = query = Name(Box(state.Search), "搜索足迹明细");
             var area = Name(Combo(TrailQuery.Areas, TrailQuery.Areas[(int)state.Scope]), "足迹搜索范围");
             area.Width = 124;
@@ -135,7 +135,7 @@ namespace Journal
             var clear = Small("清空", () => { value.Clear(); value.Focus(); });
             value.MaxLength = 240;
             TrailEntry[] rows = null, showing = Array.Empty<TrailEntry>();
-            var site = summary.Comparisons.FirstOrDefault(c => c.Site == filter.Source);
+            var site = summary.ScoresFor(filter.ScoreKind).Comparisons.FirstOrDefault(c => c.Site == filter.Source);
             var pager = T("", 13, Muted);
             pager.TextAlignment = TextAlignment.Center;
             var previous = Small("上一页", null);

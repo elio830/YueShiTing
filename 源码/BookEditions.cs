@@ -51,7 +51,7 @@ namespace Journal
             Publication(m,info);
             m.Name=First(Meta(html,"og:title"),m.Name);
             m.Who=First(m.Who,Meta(html,"book:author"));
-            m.Pic=First(BookImage(Meta(html,"og:image")),BookImage(m.Pic));
+            m.Pic=First(BookImage(Meta(html,"og:image")),BookImage(m.Pic),NeoBookImage(m)?m.Pic:null);
             m.Isbn=First(isbn,m.Isbn);
             m.BookWork=First(G(html,@"href=[""'](?:https://book\.douban\.com)?/works/([1-9]\d{0,11})/?[""']"),m.BookWork);
             return Data.Filled(m.Name);
@@ -98,25 +98,49 @@ namespace Journal
             target.Original=First(target.Original,other.Original);
             target.Year=First(target.Year,other.Year);
             target.Who=First(target.Who,other.Who);
+            // Prefer the photograph of the primary printing. A shared title or
+            // ISBN cannot establish that a different printing has the same jacket.
             if(DoubanBook(target) && !NeoBookImage(target))
-                target.Pic=NeoBookImage(other) && SameBookEdition(target,other)?other.Pic:First(BookImage(target.Pic),BookImage(other.Pic));
+            {
+                var pic=First(BookImage(target.Pic),BookImage(other.Pic));
+                if(!Data.Filled(pic) && NeoBookImage(other) && SameBookEdition(target,other) &&
+                    (target.Key==other.Key || target.NeoBook==other.Key) &&
+                    (!Data.Filled(target.Year) || !Data.Filled(other.Year) || target.Year==other.Year))
+                    pic=other.Pic;
+                target.Pic=pic;
+            }
         }
 
-        static string EditionCache(string work) => Path.Combine(CacheDir,WorkNumber(work)?"豆瓣版本":"NeoDB版本",work+".json");
+        static string EditionCache(string work,bool partial=false) => Path.Combine(CacheDir,
+            WorkNumber(work)?"豆瓣版本":"NeoDB版本",work+(partial?".partial.json":".json"));
         static bool WorkNumber(string work)=>Is(work,@"^[1-9]\d{0,11}$");
         internal static List<MatchItem> CachedEditions(MatchItem anchor, bool fresh=false)
         {
-            var neo=Is(anchor?.NeoWork,"^[a-zA-Z0-9]{15,32}$");
-            if(!neo && (!DoubanBook(anchor) || !WorkNumber(anchor.BookWork)))return new List<MatchItem>();
+            var rows=CachedFamily(anchor,false,fresh);
+            if(rows.Count==0)return CachedFamily(anchor,true,fresh);
+            return rows;
+        }
+        static List<MatchItem> CachedFamily(MatchItem anchor,bool neo,bool fresh=false)
+        {
+            if(neo ? !Is(anchor?.NeoWork,"^[a-zA-Z0-9]{15,32}$") :
+                !DoubanBook(anchor) || !WorkNumber(anchor.BookWork))return new List<MatchItem>();
             try
             {
                 var file=new FileInfo(EditionCache(neo ? anchor.NeoWork : anchor.BookWork));
+                if(neo && !fresh)
+                {
+                    var incomplete=new FileInfo(EditionCache(anchor.NeoWork,true));
+                    if(incomplete.Exists && (!file.Exists || incomplete.LastWriteTimeUtc>file.LastWriteTimeUtc))
+                        file=incomplete;
+                }
                 if(file.Exists && file.Length<=3000000 && (!fresh || file.LastWriteTimeUtc>DateTime.UtcNow.AddDays(-2)))
                 {
                     var rows=new JavaScriptSerializer{MaxJsonLength=3000000}.Deserialize<List<MatchItem>>(File.ReadAllText(file.FullName));
                     if(rows.Count<=3000 && (neo ?
-                        rows.Any(x=>SameBookEdition(x,anchor)) && rows.All(x=>x.NeoWork==anchor.NeoWork && EditionCandidate(x)) :
-                        rows.Any(x=>x.Douban==anchor.Douban) && rows.All(x=>x.BookWork==anchor.BookWork && x.Key.StartsWith("/douban/book/"))))
+                        rows.Any(x=>SameBookEdition(x,anchor) && (x.Key==anchor.Key || x.Key==anchor.NeoBook ||
+                            DoubanBook(x) && DoubanBook(anchor))) &&
+                        rows.All(x=>x.NeoWork==anchor.NeoWork && EditionCandidate(x) && (NeoKey(x.Key,"书籍") || DoubanBook(x))) :
+                        rows.Any(x=>x.Douban==anchor.Douban && SameBookEdition(x,anchor)) && rows.All(x=>x.BookWork==anchor.BookWork && x.Key.StartsWith("/douban/book/"))))
                     {
                         foreach(var x in rows)x.Validate("书籍");
                         return rows;
@@ -127,12 +151,12 @@ namespace Journal
             return new List<MatchItem>();
         }
 
-        static void CacheEditions(string work,List<MatchItem> items)
+        static void CacheEditions(string work,List<MatchItem> items,bool partial=false)
         {
             if(!(WorkNumber(work) || Is(work,"^[a-zA-Z0-9]{15,32}$")) || items.Count==0)return;
             try
             {
-                var path=EditionCache(work);
+                var path=EditionCache(work,partial);
                 var dir=Directory.CreateDirectory(Path.GetDirectoryName(path));
                 var text=new JavaScriptSerializer{MaxJsonLength=3000000}.Serialize(items);
                 if(Encoding.UTF8.GetByteCount(text)>3000000)return;
@@ -144,61 +168,179 @@ namespace Journal
             catch { /* A read-only cache must not prevent selecting an edition. */ }
         }
 
-        internal static bool EditionCandidate(MatchItem m) => DoubanBook(m) ||
+        internal static bool OpenEdition(MatchItem m) => m?.Kind=="书籍" && Is(m.Key,@"^/edition/OL[1-9]\d{0,12}M$");
+        internal static bool EditionCandidate(MatchItem m) => DoubanBook(m) || OpenEdition(m) ||
             (m?.Kind=="书籍" && NeoKey(m.Key,"书籍") &&
              (Data.Filled(m.Who) || Data.Filled(m.Publisher) || EditionIsbn(m.Isbn)!=null));
 
+        internal static string EditionSource(MatchItem m) =>
+            OpenEdition(m) ? "Open Library" : NeoKey(m.Key,"书籍") ? "NeoDB" : "豆瓣读书";
         internal static string EditionId(MatchItem m) => DoubanBook(m) ? DbPage(m,m.Douban) : m.Key;
-        internal static string FamilyId(MatchItem m) => Is(m.NeoWork,"^[a-zA-Z0-9]{15,32}$") ?
-            "neo:"+m.NeoWork : WorkNumber(m.BookWork) ? "db:"+m.BookWork : EditionId(m);
+        internal static string FamilyId(MatchItem m) => WorkNumber(m.BookWork) ? "db:"+m.BookWork :
+            Is(m.NeoWork,"^[a-zA-Z0-9]{15,32}$") ? "neo:"+m.NeoWork :
+            OpenEdition(m) && Is(m.Ol,@"^OL[1-9]\d*W$") ? "ol:"+m.Ol : EditionId(m);
 
-        internal static List<MatchItem> OrderEditions(List<MatchItem> rows,string title,string year) =>
-            rows.GroupBy(FamilyId)
-                .OrderByDescending(g=>year!=null && g.Any(m=>m.Year==year))
-                .ThenByDescending(g=>g.Any(m=>QueryExact(m,title)))
+        // Author and date are ranking hints, never evidence for merging books or scores.
+        static HashSet<string> BookCreditsForOrder(string by) => new HashSet<string>(
+            CreditNames(by).Take(10).Select(CleanBookAuthor).Where(Data.Filled)
+                .SelectMany(CreatorKeys).Where(k=>k.Length>=2));
+        static bool BookCredit(HashSet<string> authors,MatchItem m) =>
+            authors.Count>0 && CreditNames(m.Who).Take(10).Select(CleanBookAuthor)
+                .Where(Data.Filled).Any(n=>authors.Contains(PersonKey(n)) || CreatorKeys(n).Any(authors.Contains));
+
+        internal static bool HasOpenWork(MatchItem m) =>
+            m?.Kind=="书籍" && Is(m.Ol,@"^OL[1-9]\d*W$") && !OpenEdition(m);
+
+        // An ISBN identifies a publication, but the reader may have pasted it into another book.
+        internal static bool RelatedBook(MatchItem hint,MatchItem row)
+        {
+            if(hint?.Kind!="书籍" || row?.Kind!="书籍")return false;
+            if(SameBookEdition(hint,row) ||
+                WorkNumber(hint.BookWork) && hint.BookWork==row.BookWork ||
+                Is(hint.NeoWork,"^[a-zA-Z0-9]{15,32}$") && hint.NeoWork==row.NeoWork ||
+                Is(hint.Ol,@"^OL[1-9]\d*W$") && hint.Ol==row.Ol)return true;
+            if(!Titles(hint).Select(SearchKey).Where(Data.Filled).Intersect(Titles(row).Select(SearchKey)).Any())return false;
+            var authors=BookCreditsForOrder(hint.Who);
+            return authors.Count==0 || !Data.Filled(row.Who) || BookCredit(authors,row);
+        }
+
+        internal static List<MatchItem> OrderEditions(List<MatchItem> rows,string title,string year,MatchItem hint=null)
+        {
+            var authors=BookCreditsForOrder(hint?.Who);
+            var requested=First(year,hint?.Year);
+            var hits=rows.Select(m=>new {
+                Item=m, Exact=QueryExact(m,title), Author=BookCredit(authors,m),
+                Date=Data.Filled(requested) && m.Year==requested,
+                Anchor=EditionCandidate(hint) && SameBookEdition(m,hint)
+            });
+            return hits.GroupBy(x=>FamilyId(x.Item))
+                .OrderByDescending(g=>g.Any(x=>x.Anchor))
+                .ThenByDescending(g=>g.Any(x=>x.Exact && x.Author))
+                .ThenByDescending(g=>g.Any(x=>x.Exact && x.Date && (authors.Count==0 || x.Author)))
+                .ThenByDescending(g=>g.Any(x=>x.Exact))
+                .ThenByDescending(g=>g.Any(x=>x.Author))
+                .ThenByDescending(g=>g.Any(x=>x.Date))
                 .ThenByDescending(g=>g.Count()>1)
-                .SelectMany(g=>g.OrderByDescending(m=>year!=null && m.Year==year)
-                    .ThenByDescending(m=>QueryExact(m,title))
-                    .ThenByDescending(m=>ChineseTitles.Chinese(m.Name))
-                    .ThenByDescending(m=>AllowedCover(m.Pic))
-                    .ThenByDescending(m=>Data.Filled(m.Publisher))
-                    .ThenByDescending(m=>m.Year,StringComparer.Ordinal)).ToList();
+                .SelectMany(g=>g.OrderByDescending(x=>x.Anchor)
+                    .ThenByDescending(x=>x.Exact && x.Author)
+                    .ThenByDescending(x=>x.Date)
+                    .ThenByDescending(x=>x.Exact)
+                    .ThenByDescending(x=>x.Author)
+                    .ThenByDescending(x=>ChineseTitles.Chinese(x.Item.Name))
+                    .ThenByDescending(x=>AllowedCover(x.Item.Pic))
+                    .ThenByDescending(x=>Data.Filled(x.Item.Publisher))
+                    .ThenByDescending(x=>x.Item.CommunityVotes.GetValueOrDefault())
+                    .ThenByDescending(x=>x.Item.Year,StringComparer.Ordinal)).Select(x=>x.Item).ToList();
+        }
 
-        internal static MatchItem FamilySeed(IEnumerable<MatchItem> hits,string q) =>
-            hits.Where(m=>m.Kind=="书籍" && NeoKey(m.Key,"书籍") && Data.Filled(m.NeoWork) &&
-                Data.Filled(m.Who) && (QueryExact(m,q) || SearchRank(q,m)>=8))
-                .OrderByDescending(m=>QueryExact(m,q)).ThenByDescending(Evidence)
+        internal static MatchItem FamilySeed(IEnumerable<MatchItem> hits,string q,MatchItem hint=null)
+        {
+            var authors=BookCreditsForOrder(hint?.Who);
+            return hits.Where(m=>m.Kind=="书籍" && NeoKey(m.Key,"书籍") &&
+                Is(m.NeoWork,"^[a-zA-Z0-9]{15,32}$") && Data.Filled(m.Who) && (QueryExact(m,q) || SearchRank(q,m)>=8))
+                .OrderByDescending(m=>BookCredit(authors,m))
+                .ThenByDescending(m=>QueryExact(m,q)).ThenByDescending(Evidence)
                 .ThenByDescending(m=>m.CommunityVotes.GetValueOrDefault()).FirstOrDefault();
+        }
+
+        internal static List<MatchItem> KeepEditionChoices(List<MatchItem> current,IEnumerable<MatchItem> cached)
+        {
+            // Retain complete previously seen editions if this request only returned a few.
+            // Never transfer ratings or covers between candidates during this union.
+            var ids=new HashSet<string>(current.Where(EditionCandidate).Select(EditionId));
+            return current.Concat(cached.Where(m=>EditionCandidate(m) && ids.Add(EditionId(m)))).ToList();
+        }
+
+        internal static List<MatchItem> WithCachedEditions(List<MatchItem> hits,string title,MatchItem hint,CancellationToken token)
+        {
+            var possible=new[]{hint}.Where(EditionCandidate).Concat(hits.Where(m=>EditionCandidate(m) &&
+                (Data.Filled(m.BookWork) || Data.Filled(m.NeoWork)) && QueryExact(m,title))).ToList();
+            var found=new List<MatchItem>();
+            var opened=new HashSet<string>();
+            foreach(var m in possible)
+            {
+                token.ThrowIfCancellationRequested();
+                if(WorkNumber(m.BookWork) && opened.Add(m.BookWork))found.AddRange(CachedFamily(m,false));
+                if(Is(m.NeoWork,"^[a-zA-Z0-9]{15,32}$") && opened.Add(m.NeoWork))found.AddRange(CachedFamily(m,true));
+                if(opened.Count>=4)break;
+            }
+            return found.Count==0 ? hits : KeepEditionChoices(hits,found);
+        }
+
+        // Only expand an author's exact title, or the work explicitly opened.
+        // Keep original-work cards for browsing deeper pages. Never substitute
+        // an unrelated edition just because a publisher or year matches.
+        internal static List<MatchItem> OpenEditionSeeds(IEnumerable<MatchItem> hits,MatchItem hint,string title)
+        {
+            if(hint?.Kind!="书籍" || ReferenceKey(title)!=null)return new List<MatchItem>();
+            var authors=BookCreditsForOrder(hint.Who);
+            bool Work(MatchItem m)=>HasOpenWork(m) && m.Key=="/ol/"+m.Ol;
+            return new[]{hint}.Concat(hits).Where(m=>Work(m) && (m==hint && QueryExact(m,title) ||
+                QueryExact(m,title) && BookCredit(authors,m)))
+                .GroupBy(m=>m.Ol).Select(g=>g.First()).Take(2).ToList();
+        }
+
+        internal static async Task<List<MatchItem>> ExtraEditions(List<MatchItem> hits,MatchItem hint,string title,CancellationToken token)
+        {
+            if(hint==null || !SearchAvailable("openlibrary.org") || hits.Count(EditionCandidate)>=6)return hits;
+            var seeds=OpenEditionSeeds(hits,hint,title);
+            if(seeds.Count==0)return hits;
+            var pages=await Task.WhenAll(seeds.Select(seed=>Within(7,token,ct=>Editions(seed,0,ct)))).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            var ids=new HashSet<string>(hits.Select(m=>m.Key));
+            return hits.Concat(pages.SelectMany(p=>p).Where(m=>ids.Add(m.Key))).ToList();
+        }
 
         // Match siblings by the catalog work identifier. A title alone is ambiguous.
-        internal static async Task<List<MatchItem>> BookFamily(MatchItem seed,CancellationToken t)
+        internal static async Task<List<MatchItem>> NeoFamily(MatchItem seed,CancellationToken t,Action<List<MatchItem>> early=null)
         {
-            var cached=CachedEditions(seed);
+            t.ThrowIfCancellationRequested();
+            var cached=CachedFamily(seed,true,true);
+            if(cached.Count>1)return cached;
             var rows=new List<MatchItem>();
-            if(!PublicOptions.Enabled("neodb.social") || !EditionCandidate(seed))return cached;
+            cached=CachedFamily(seed,true);
+            if(!SearchAvailable("neodb.social") || !EditionCandidate(seed) || OpenEdition(seed))return cached;
             try{
                 var anchor=NeoKey(seed.Key,"书籍")?seed:await CommunityEdition(Task.FromResult(seed),seed,t).ConfigureAwait(false);
                 if(anchor==null||!SameBookEdition(seed,anchor)||!NeoKey(anchor.Key,"书籍"))return cached;
                 if(!Data.Filled(anchor.NeoWork))anchor=await Detail(anchor,t).ConfigureAwait(false);
                 if(!Is(anchor.NeoWork,"^[a-zA-Z0-9]{15,32}$"))return cached;
-                var selected=Data.Copy(seed);
-                selected.NeoWork=anchor.NeoWork;
-                rows.Insert(0,selected);
+                // Cache only the source edition and its own siblings. Keep a
+                // selected local printing separate from the source response.
+                if(seed.NeoWork!=anchor.NeoWork)cached=CachedFamily(anchor,true);
+                rows.Add(Data.Copy(anchor));
                 var url=Neo+"/api"+anchor.Key+"/sibling/";
                 // Bound the request budget and keep completed pages if a later request fails.
                 var timer=System.Diagnostics.Stopwatch.StartNew();
                 for(int page=1;page<=4 && timer.Elapsed.TotalSeconds<8;page++){
                     var json=await DirectoryJson(url+(page==1?"":"?page="+page),t,6).ConfigureAwait(false);
                     var batch=Rows(json).Select(FromNeo).Where(m=>m?.Kind=="书籍" &&
-                        m.NeoWork==anchor.NeoWork && EditionCandidate(m)).ToList();
+                        m.NeoWork==anchor.NeoWork && NeoKey(m.Key,"书籍") && EditionCandidate(m)).ToList();
                     rows.AddRange(batch);
-                    if(page >= (Count(S(json,"pages")) ?? 1)){
-                        if(rows.Count>1)CacheEditions(anchor.NeoWork,rows.GroupBy(EditionId).Select(g=>g.First()).ToList());
-                        return rows.GroupBy(EditionId).Select(g=>g.First()).ToList();
+                    var pages=Count(S(json,"pages")) ?? 1;
+                    if(page==1 && pages>1 && batch.Count>0 && early!=null)
+                        early(rows.Select(CopyCandidate).ToList());
+                    if(page>=pages){
+                        var full=rows.GroupBy(EditionId).Select(g=>g.First()).ToList();
+                        if(full.Count>1)CacheEditions(anchor.NeoWork,full);
+                        if(full.Count>1 || cached.Count==0)return full;
+                        break;
                     }
                 }
             }catch{t.ThrowIfCancellationRequested();}
-            return rows.Concat(cached).GroupBy(EditionId).Select(g=>g.First()).ToList();
+            var partial=rows.Concat(cached).GroupBy(EditionId).Select(g=>g.First()).ToList();
+            // A short or interrupted lookup can be reused offline, but cannot suppress
+            // the next online request or replace the last complete directory.
+            if(rows.Count>1 && partial.Count>1)CacheEditions(rows[0].NeoWork,partial,true);
+            return partial;
+        }
+
+        internal static async Task<List<MatchItem>> BookFamily(MatchItem seed,CancellationToken t)
+        {
+            if(!EditionCandidate(seed))return new List<MatchItem>();
+            if(OpenEdition(seed))return new List<MatchItem>{seed};
+            var found=await NeoFamily(seed,t).ConfigureAwait(false);
+            return new[]{seed}.Concat(found).GroupBy(EditionId).Select(g=>g.First()).ToList();
         }
 
         internal static string QueryIsbn(string q) => EditionIsbn(Regex.Replace(Data.NormalizeText(q, NormalizationForm.FormKC),

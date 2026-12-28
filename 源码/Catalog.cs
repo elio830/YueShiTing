@@ -609,10 +609,10 @@ namespace Journal
                 if(!expanded && done!=editions)fresh.AddRange(found.Where(m=>m.Key!=null && !m.Key.StartsWith("/local/")));
                 if(editions==null && (kind==null || kind=="书籍") &&
                     PublicOptions.Enabled("neodb.social") && (done==neoSearch || expanded) &&
-                    FamilySeed(found,q) is MatchItem seed){
+                    FamilySeed(found,q,searchReport.Value?.BookHint) is MatchItem seed){
                     var copy=Data.Copy(seed);
                     family=copy.NeoWork;
-                    editions=BookFamily(copy,t);
+                    editions=NeoFamily(copy,t,searchReport.Value?.FirstEditions);
                     lookups.Add(editions);
                 }
                 foreach(var m in found) Merge(m);

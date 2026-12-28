@@ -275,6 +275,9 @@ namespace Journal
         {
             var t = Next();
             thumbnails.Clear();
+            editionHint=k=="书籍" ? seed : null;
+            editionTerm=null;
+            editionFilter=""; editionPage=0;
             ChoosingBook=false;
             heading.Text=k=="书籍" ? "选书的版本" : "平台口碑";
             query = (q ?? "").Trim();
@@ -301,7 +304,7 @@ namespace Journal
                 return;
             }
 
-            status.Text = reference!=null ? "正在按条目编号核对作品…" : k=="书籍" ? "正在查询图书目录…" : "正在按名称匹配作品…";
+            status.Text = reference!=null ? "正在按条目编号核对作品…" : k=="书籍" ? "正在查询图书目录，可先选已有版本…" : "正在按名称匹配作品…";
             var available = new List<MatchItem>();
             try
             {
@@ -313,16 +316,13 @@ namespace Journal
                 if (debounce > 0)
                     await Task.Delay(debounce, t);
                 var title = query;
-                var local = await Task.Run(() => Catalog.LocalSearch(title, k, token:t), t);
+                var local = await Task.Run(() => {
+                    var hits=Catalog.LocalSearch(title,k,token:t);
+                    if(reference!=null || k!=null && k!="书籍")return hits;
+                    return Catalog.WithCachedEditions(hits,title,seed,t);
+                },t);
                 t.ThrowIfCancellationRequested();
-                if (t.IsCancellationRequested) return;
-                local = FilterMusic(local);
-                if(!online && reference==null)
-                {
-                    var anchor=Catalog.FamilySeed(local,title) ?? local.FirstOrDefault(m=>Catalog.DoubanBook(m) && Data.Filled(m.BookWork) && Catalog.SearchRank(title,m)>=4);
-                    if(anchor!=null)
-                        local=local.Concat(Catalog.CachedEditions(anchor)).GroupBy(m=>m.Key).Select(g=>g.First()).ToList();
-                }
+                local=FilterMusic(local);
                 available = local;
                 if (online && local.Count > 0)
                 {
@@ -330,24 +330,41 @@ namespace Journal
                     Candidates(local,true);
                 }
                 bool resultsDone = false;
-                var report = new SearchReport();
-                var list = online ? await Catalog.Search(title, k, t, (Action<List<MatchItem>>)(first =>
+                void ShowFirst(List<MatchItem> first)
+                {
                     Dispatcher.BeginInvoke(new Action(() =>
                     {
                         if (t.IsCancellationRequested || resultsDone || !Working) return;
                         var ready = FilterMusic(first);
                         if (ready.Count==0) return;
+                        if(k=="书籍" && reference==null)ready=Catalog.KeepEditionChoices(ready,available);
                         available = ready;
-                        status.Text = "已有在线匹配，可先选择；正在合并更多目录…";
-                        body.Children.Clear(); Candidates(ready,true);
-                    }))), report) : local;
+                        status.Text = "已有在线匹配，可先选择。正在合并更多目录…";
+                        RefreshCandidates(ready,true);
+                    }));
+                }
+                var report = new SearchReport { BookHint=editionHint };
+                if(k=="书籍" && reference==null)report.FirstEditions=ShowFirst;
+                var list = online ? await Catalog.Search(title, k, t, ShowFirst, report) : local;
                 resultsDone = true;
                 if (t.IsCancellationRequested)
                     return;
                 list = FilterMusic(list);
-                if(seed!=null && Accepts(seed)){ if(!list.Any(m=>m.Key==seed.Key))list.Add(seed);
+                if(reference==null && k=="书籍")
+                {
+                    list=Catalog.KeepEditionChoices(list,local);
+                    if(online && seed!=null && list.Count(Catalog.EditionCandidate)<6)
+                    {
+                        available=list;
+                        status.Text="正在核对 Open Library 出版版本…";
+                        RefreshCandidates(list,true);
+                        list=await Catalog.ExtraEditions(list,seed,title,t);
+                        t.ThrowIfCancellationRequested();
+                        list=FilterMusic(list);
+                    }
+                }
+                if(reference==null && seed!=null && Accepts(seed)){ if(!list.Any(m=>m.Key==seed.Key))list.Add(seed);
                     list=list.OrderByDescending(m=>!Catalog.DirectoryOnly(m) && m.Who!=null && Catalog.CreatorKeys(m.Who).Intersect(Catalog.CreatorKeys(who)).Any()).ToList(); }
-                body.Children.Clear();
                 var best = options || reference!=null ? null : Catalog.Auto(list, query, who);
                 if(best?.Kind=="书籍")best=null;
                 if (best != null)
@@ -364,30 +381,27 @@ namespace Journal
                         (Catalog.LocalLinkOnly(reference) ? "此链接只查本地目录和导入榜单，未找到对应条目。" :
                             online ? "可用来源里没有核对到这个编号。" : "本地目录里没有这个编号。")+"试试作品名加创作者。";
                 if(Data.Filled(report.Note))status.Text+="\n"+report.Note;
-                if(seed!=null)status.Text="正在为「"+who+"」的作品选版本。请核对作者与版本；原作目录也保留在候选中。";
+                if(reference==null && seed!=null)status.Text="请核对作品与创作者，原目录条目也保留在候选中。";
                 if(list.Any(Catalog.EditionCandidate) && (kind=="书籍" || list.First().Kind=="书籍"))
                 {
                     heading.Text="选书的版本";
-                    status.Text = Catalog.QueryIsbn(query)!=null ? "已按 ISBN 匹配，请核对封面和出版信息。" :
-                        "按封面选你读过的那一版。也可以在作品名称里输入 ISBN。";
-                    if(online && !list.Any(m=>Data.Filled(m.BookWork)) && report.Note.Contains("豆瓣"))
-                        status.Text+="\n豆瓣目录暂时没读全，已保留查到的条目。";
+                    status.Text=EditionStatus(list.Where(Catalog.EditionCandidate));
+                    if(Data.Filled(report.Note))status.Text+="\n"+report.Note+"已保留其他可用版本。";
                 }
-                else if(kind=="书籍" && list.Count>0)
-                    status.Text="请核对书名与作者。也可手动关联豆瓣读书条目。"+report.Note;
-                Candidates(list);
-
-                Buttons(Small("重新查找", () => Search(query, kind, creator, true)));
+                else if(reference==null && kind=="书籍" && list.Count>0)
+                    status.Text="请核对书名与作者。未找到具体版次时仍可记录作品。"+report.Note;
+                RefreshCandidates(list,false);
+                SearchAgain(seed);
             }
             catch (Exception ex)
             {
                 if (t.IsCancellationRequested)
                     return;
                 Working = false;
-                if(seed!=null && Accepts(seed) && !available.Any(m=>m.Key==seed.Key)) available.Add(seed);
-                body.Children.Clear(); Candidates(available);
+                if(reference==null && seed!=null && Accepts(seed) && !available.Any(m=>m.Key==seed.Key)) available.Add(seed);
+                RefreshCandidates(available,false);
                 status.Text = "暂未匹配：" + ex.Message;
-                Buttons(Small("重试", () => Search(query, kind, creator)));
+                SearchAgain(seed);
             }
         }
 
@@ -396,7 +410,7 @@ namespace Journal
             ChoosingBook=false;
             var target=body;
             var editions=list.Where(Catalog.EditionCandidate).GroupBy(Catalog.EditionId).Select(g=>g.First()).ToList();
-            if(editions.Count>0)
+            if(editions.Count>0 || kind=="书籍" && (!pending && editionHint!=null || Data.Filled(editionFilter)))
             {
                 var other=list.Where(m=>!Catalog.EditionCandidate(m)).ToList();
                 var first=other.Where(m=>m.Kind!="书籍" && Catalog.SearchRank(query,m)>=8).ToList();
@@ -421,7 +435,7 @@ namespace Journal
                 string source=(Catalog.SearchRank(query,m)==1?"近似名称 · 请核对  /  ":"")+Catalog.SourceLabel(m);
                 b.Content = Ends(V(ChineseTitles.Label(Pick.From(m), online, 15, Ink), T(string.Join(" · ", new[]{m.Line, source}.Where(Data.Filled)), 12, Muted)), T("选择  ›", 12, Rust, true));
                 target.Children.Add(Gap(b, 0, 0, 0, 5));
-                if(online && Data.Filled(m.Ol) && !m.Key.StartsWith("/edition/") && PublicOptions.Enabled("openlibrary.org"))target.Children.Add(Gap(Small("查看出版版本与封面",()=>EditionPage(m,0)),0,0,0,9));
+                if(online && Catalog.HasOpenWork(m) && PublicOptions.Enabled("openlibrary.org"))target.Children.Add(Gap(Small("查看出版版本与封面",()=>EditionPage(m,0)),0,0,0,9));
             }
         }
 
@@ -459,7 +473,13 @@ namespace Journal
         }
 
 
-        public void Select(MatchItem m)=>SelectItem(m,false);
+        public void Select(MatchItem m)
+        {
+            if(ChoosingBook && editionHint!=null && Catalog.QueryIsbn(query)!=null && !Catalog.RelatedBook(editionHint,m) &&
+                !Confirm(owner,"这个 ISBN 查到的资料与原书不完全匹配。\n原书  《"+editionHint.Name+"》 "+editionHint.Who+
+                    "\n查到  《"+m.Name+"》 "+m.Who+"\n仍要将这个版本用于原书吗？"))return;
+            SelectItem(m,false);
+        }
 
         // Refreshing a suggested edition never confirms it on the reader's behalf.
         async void SelectItem(MatchItem m,bool reference)
@@ -581,8 +601,7 @@ namespace Journal
             var g = Columns("Auto", "*");
             At(g, Gap(artwork, 0, 0, 14, 0), 0);
             string identity = scores.Any(r => r.Site == "MusicBrainz") ? "MusicBrainz · 音乐资料" :
-                Catalog.DoubanBook(m) ? "豆瓣读书  /  已选版本" :
-                Catalog.EditionCandidate(m) ? "NeoDB  /  已选版本" :
+                Catalog.EditionCandidate(m) ? Catalog.EditionSource(m)+"  /  已选版本" :
                 Catalog.DirectoryOnly(m) ? "目录条目  /  未确认平台版本" : "MATCHED RECORD   /   已匹配";
             At(g, V(Eyebrow(identity, Rust), Gap(ChineseTitles.Label(Pick.From(m), online, 19, Ink), 0, 3, 0, 3), T(m.Line, 12, Muted)), 1);
             body.Children.Add(Gap(g, 0, 0, 0, 8));

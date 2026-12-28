@@ -30,6 +30,7 @@ namespace Journal
             if(x!=null && y!=null && x!=y)return false;
             var left=EditionIsbn(a.Isbn);var right=EditionIsbn(b.Isbn);
             if(left!=null && right!=null && left!=right)return false;
+            if(OpenEdition(a) && OpenEdition(b))return a.Key==b.Key;
             if(x!=null && x==y)return true;
             if(NeoKey(a.Key,"书籍") && a.Key==b.Key)return true;
             return left!=null && left==right &&

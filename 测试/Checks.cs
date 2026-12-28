@@ -90,6 +90,115 @@ namespace Journal {
             }
         }
 
+        static void CheckEditionPaths()
+        {
+            var hint=new MatchItem{Kind="书籍",Name="水边",Year="1982",Who="南竹"};
+            var neo=Catalog.FromNeo(Catalog.Parse(@"{'type':'Edition','url':'/book/abcdefghijklmnop','title':'水边',
+                'parent_uuid':'abcdefghijklmnqr','author':['南竹'],'pub_year':2018,'isbn':'9787020125562',
+                'pub_house':'城南出版社','cover_image_url':'https://neodb.social/m/book/abc.jpg',
+                'external_resources':[{'url':'https://book.douban.com/subject/7138103/'}]}".Replace('\'','"')));
+            Require(neo!=null && neo.NeoWork=="abcdefghijklmnqr" && Catalog.LibraryItemCopy(neo).NeoWork==neo.NeoWork &&
+                Catalog.EditionCandidate(neo) && Catalog.EditionSource(neo)=="NeoDB" && Catalog.NeoBookImage(neo) &&
+                Catalog.DoubanBook(neo),"书籍保留原目录的同作编号、来源及封面，即使附有跨站编号");
+            var other=Data.Copy(neo);
+            other.Key="/book/aaaaaaaaaaaaaaaa";other.Who="北川";other.Year="1982";other.NeoWork="qqqqqqqqqqqqqqqq";
+            other.CommunityVotes=10000;other.Douban=null;other.Isbn=null;
+            var same=Data.Copy(neo);
+            same.Key="/book/bbbbbbbbbbbbbbbb";same.Year="1982";same.Isbn=null;same.Douban=null;
+            var rows=new List<MatchItem>{other,neo,same};
+            Require(Catalog.FamilySeed(rows,"水边",hint)?.Who=="南竹" &&
+                Catalog.OrderEditions(rows,"水边",null,hint).SequenceEqual(new[]{same,neo,other}),
+                "优先原作者和榜上年份，同名其他作者即使更热门也不抢位");
+            Require(Catalog.OrderEditions(rows,"水边","2018",hint).First()==neo &&
+                Catalog.OrderEditions(rows,"水边",null,neo).First()==neo,"显式年份和已选版本优先");
+            var dup=Data.Copy(neo);dup.Publisher="旧缓存";dup.Pic=null;
+            var kept=Catalog.KeepEditionChoices(new List<MatchItem>{neo},new[]{dup,other,same,same});
+            Require(kept.SequenceEqual(new[]{neo,other,same}) && kept[0].Publisher=="城南出版社" &&
+                Catalog.KeepEditionChoices(new List<MatchItem>(),rows).Count==3,"目录返回不完整时补齐缓存，不用旧记录覆盖同条新信息");
+            var work=new MatchItem{Kind="书籍",Name="水边",Key="/ol/OL552W",Ol="OL552W",Who="南竹、东石"};
+            var wrong=Data.Copy(work);wrong.Who="北川";wrong.Ol="OL553W";wrong.Key="/ol/OL553W";
+            var part=Data.Copy(work);part.Name="水边外传";part.Ol="OL554W";part.Key="/ol/OL554W";
+            var books=new[]{part,wrong,work,work};
+            Require(Catalog.OpenEditionSeeds(books,hint,"水边").SequenceEqual(new[]{work}) &&
+                !Catalog.OpenEditionSeeds(books,hint,"9787020002207").Any() &&
+                !Catalog.OpenEditionSeeds(books,null,"水边").Any(),"只补查同名同作者的原作，ISBN 搜索与普通检索不额外展开");
+            var raw=Catalog.Parse(@"{'key':'/books/OL871M','works':[{'key':'/works/OL552W'}],'title':'水边',
+                'isbn_13':['9787020002207'],'publish_date':'1982','publishers':['星辰社'],'covers':[310]}".Replace('\'','"'));
+            var edition=Catalog.Edition(raw,work);
+            Require(Catalog.OpenEdition(edition) && Catalog.EditionCandidate(edition) &&
+                Catalog.EditionSource(edition)=="Open Library" && !Catalog.HasOpenWork(edition) &&
+                Catalog.Edition(raw,wrong)==null && Catalog.Edition(raw,work,"9787020125562")==null,
+                "出版版本不能跨原作或 ISBN 混入，也不会循环展开展示");
+            var another=Data.Copy(edition);another.Key="/edition/OL872M";
+            Require(!Catalog.SameBookEdition(edition,another) && Catalog.SameBookEdition(edition,Data.Copy(edition)) &&
+                Catalog.RelatedBook(edition,another),"同原作同号的不同出版页仍保留各自版次");
+            Require(Catalog.RelatedBook(hint,neo) && !Catalog.RelatedBook(hint,other) &&
+                !Catalog.RelatedBook(hint,part) && Catalog.RelatedBook(neo,same),"输入 ISBN 换版时核对原书，区分同名异书和不同作品");
+            Require(Catalog.QueryIsbn("ISBN 7-02-000220-X")=="9787020002207" &&
+                Catalog.QueryIsbn("978-7-02-000220-7")=="9787020002207" && Catalog.QueryIsbn("9787020002209")==null,
+                "ISBN-10 和 ISBN-13 可带连字符，校验位错误不外查");
+        }
+
+        static void CheckScoreSlices()
+        {
+            Work Item(string role, string name, decimal? score, int id, decimal? community = null)
+            {
+                var w = new Work { Kind = role, Date = "2025-07-15", Title = "样书" + id, Creator = name, Score = score };
+                if (community.HasValue)
+                {
+                    var source = role == "书籍" ? "book" : "movie";
+                    var subject = "https://" + source + ".douban.com/subject/" + id + "/";
+                    w.External = new Snapshot { Item = new MatchItem { Key = "/douban/" + source + "/" + id,
+                        Douban = subject, Kind = role, Name = w.Title, Form = role == "书籍" ? "书籍" : "电影" },
+                        Scores = new List<Rating> { new Rating { Site="豆瓣", Url=subject, Scale=10,
+                            Value=community.Value, Votes=20, Date="2025-01-01" } } };
+                }
+                return w;
+            }
+            var book = Item("书籍", "海棠", 9, 7102101, 8);
+            book.Experiences = new List<Experience>();
+            book.Experiences.Add(new Experience { Score = 1m, Date = "2024" });
+            book.Experiences.Add(new Experience { Score = 0m, Date = "2025-05" });
+            var entries = TrailEntry.Read(new[] { book, Item("书籍", "海棠", 7, 7102102),
+                Item("书籍", "林间", 9.8m, 7102103), Item("书籍", "风铃", 8m, 7102104),
+                Item("书籍", "潮汐", 0, 7102105), Item("书籍", "无分", null, 7102106),
+                Item("书籍", "溪流", 7.9m, 7102107), Item("影视", "Charles Chaplin", 5m, 7102108, 8),
+                Item("音乐", "Coldplay", null, 7102109) });
+            var s = new TrailSummary(entries, true, 2025, null);
+            var books = s.ScoresFor("书籍");
+            Require(books.Rated == 7 && books.Count == 8 && books.Median == 7.9m && books.RatedWorks == 6 &&
+                books.Points[0] == 2 && books.Bands[4] == 3 && books.Average == 41.7m / 7 &&
+                s.ScoresByKind.Sum(c => c.Rated) == s.Rated && s.ScoresFor("音乐").Average == null,
+                "分项保留年内历次打分，零分、未打分和跨年复读互不混用");
+            Require(s.Comparisons.Single().MeanDifference == -1 && books.Comparisons.Single().MeanDifference == 1 &&
+                s.ScoresFor("影视").Comparisons.Single().MeanDifference == -3 && !s.ScoresFor("音乐").Comparisons.Any() &&
+                TrailFilter.Compare("豆瓣","书籍").Apply(s).Single().Score == 9 &&
+                TrailFilter.Compare("豆瓣","影视").Apply(s).Single().Score == 5,
+                "同一平台在不同类别独立算分差，分项明细每部作品取最后一次打分");
+            Require(TrailFilter.Band(4,"书籍").Apply(s).Length == 3 &&
+                TrailFilter.Point(5,"影视").Apply(s).Length == 1 && TrailFilter.Point(5,"书籍").Apply(s).Length == 0 &&
+                TrailFilter.Unrated("音乐").Apply(s).Single().Kind == "音乐" &&
+                TrailFilter.Unrated("书籍").Apply(s).Single().Kind == "书籍", "分数段、细分、未评分明细只显示所选类别");
+            Require(s.Favorites("书籍",false).Select(x => x.Name).SequenceEqual(new[]{"林间","海棠","风铃","溪流","潮汐"}) &&
+                s.Favorites("书籍",true).Count() == 6 && s.Favorites("书籍",false).Skip(1).First().Mean == 8m &&
+                s.Favorites("影视",false).Single().Name == "查理·卓别林", "创作者直接按均分，再按已评分作品数，0分入榜，未评分仅按接触量计入");
+            var poster = YearPoster.Choices(s).Single(x => x.Creators);
+            var named = System.Net.WebUtility.HtmlDecode(ReportDocument.Html(s,true));
+            Require(poster.Rows[0].Name == "林间" && poster.Rows[0].Caption == "9.80" && named.Contains("分项评分") &&
+                named.Contains("海棠（均分8.00，2部已评分）") && !named.Contains("8分及以上") &&
+                !System.Net.WebUtility.HtmlDecode(ReportDocument.Html(s,false)).Contains("查理·卓别林"),
+                "年报与海报共用作品均分，默认汇总保持匿名");
+            foreach (var kind in Data.Kinds)
+            {
+                var part = s.ScoresFor(kind);
+                var whole = new TrailSummary(entries, true, 2025, kind);
+                Require(part.Count == whole.Entries.Length && part.Average == whole.Average && part.Median == whole.Median &&
+                    part.Bands.SequenceEqual(whole.Bands) && part.Points.SequenceEqual(whole.Points) && part.RatedWorks == whole.RatedWorks &&
+                    part.Comparisons.Select(c => c.MeanDifference).SequenceEqual(whole.Comparisons.Select(c => c.MeanDifference)),
+                    "局部评分卡和整页类别筛选一致 · " + kind);
+            }
+        }
+
         static void CheckCreatorLabels()
         {
             Work Entry(string kind,string creator,decimal score=9m) => new Work {
@@ -188,7 +297,7 @@ namespace Journal {
                 Entry("音乐","披头士乐队",8m)
             }),true,2026,null);
             var pink=pair.Creators.Single(g=>g.Name=="Pink Floyd");
-            Require(pair.Creators.Length==2 && pink.Works==2 && pink.High==1 && pink.Mean==8m &&
+            Require(pair.Creators.Length==2 && pink.Works==2 && pink.RatedWorks==2 && pink.Mean==8m &&
                 pink.Spellings.Length==3 && TrailFilter.Credits("音乐","Pink Floyd").Apply(pair).Length==2 &&
                 pair.Favorites("音乐",true).All(g=>g.Works==2),
                 "双语同署去重，合作者分开，按显示名回查原记录");
@@ -197,6 +306,8 @@ namespace Journal {
         static void CheckTrails()
         {
             CheckCreatorLabels();
+            CheckEditionPaths();
+            CheckScoreSlices();
             int Parsed(string s) => TrailDate.Experienced(s).SortKey;
             Require(Parsed("2024年")==20240000 && Parsed("2024")==20240000 && Parsed("2024 年 ３ 月")==20240300 &&
                 Parsed(" ２０２４ ／ ２ ／ ２９ ")==20240229 && Parsed("2024.02.29")==20240229 &&
@@ -313,7 +424,7 @@ namespace Journal {
             var joined=new TrailSummary(signatureRows,false,0,null);
             var split=new TrailSummary(signatureRows,false,0,null,joinCredits:false);
             var authorGroup=joined.Creators.First();
-            Require(authorGroup.Works==3 && authorGroup.High==2 && authorGroup.Rows.Length==3 &&
+            Require(authorGroup.Works==3 && authorGroup.RatedWorks==3 && authorGroup.Mean==8m && authorGroup.Rows.Length==3 &&
                 authorGroup.Spellings.Length==3 && joined.Creators.Length==2 && split.Creators.Length==4 &&
                 joined.WorkCount==split.WorkCount && signatureRows[1].Work.Creator=="Mario Vargas Llosa",
                 "同一原名与本名可合并，双语同署只计一次，短称分开，可恢复原始署名");

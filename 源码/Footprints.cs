@@ -187,7 +187,6 @@ namespace Journal
         internal readonly TrailEntry[] Rows;
         internal int Works { get; }
         internal decimal? Mean { get; }
-        internal int High { get; }
         internal int RatedWorks { get; }
         internal TrailGroup(string name, string kind, IEnumerable<TrailEntry> rows, string[] spellings = null)
         {
@@ -198,7 +197,6 @@ namespace Journal
             var scores = works.Select(g => g.LastOrDefault(x => x.Score.HasValue)?.Score).Where(n => n.HasValue).ToArray();
             Mean = scores.Average();
             RatedWorks = scores.Length;
-            High = scores.Count(n => n >= 8m);
         }
     }
 
@@ -264,6 +262,30 @@ namespace Journal
             return verified ? site : null;
         }
 
+        void Add(TrailEntry x, Rating rating, bool manual)
+        {
+            Rows.Add(x);
+            Ratings[x.Work.Id] = rating;
+            if (manual) Manual.Add(x.Work.Id);
+            var diff = Difference(x);
+            total += diff;
+            distance += Math.Abs(diff);
+            if (diff > 0) Higher++;
+            if (diff < 0) Lower++;
+        }
+
+        // Partition already verified ratings without resolving links a second time.
+        internal TrailComparison ForKind(string kind, CancellationToken token)
+        {
+            var result = new TrailComparison(Site);
+            foreach (var x in Rows)
+            {
+                token.ThrowIfCancellationRequested();
+                if (x.Kind == kind) result.Add(x, Ratings[x.Work.Id], Manual.Contains(x.Work.Id));
+            }
+            return result;
+        }
+
         internal static TrailComparison[] From(IEnumerable<TrailEntry> entries, string today, CancellationToken token = default)
         {
             var groups = new Dictionary<string, TrailComparison>();
@@ -284,14 +306,7 @@ namespace Journal
                     var latest = site.OrderByDescending(r => r.Date, StringComparer.Ordinal).First();
                     if (site.Any(r => r.Date == latest.Date && r.Value != latest.Value)) continue;
                     if (!groups.TryGetValue(site.Key, out var group)) groups[site.Key] = group = new TrailComparison(site.Key);
-                    group.Rows.Add(x);
-                    group.Ratings[x.Work.Id] = latest;
-                    if (latest.Selected || x.Work.Ratings.Contains(latest)) group.Manual.Add(x.Work.Id);
-                    var diff = group.Difference(x);
-                    group.total += diff;
-                    group.distance += Math.Abs(diff);
-                    if (diff > 0) group.Higher++;
-                    if (diff < 0) group.Lower++;
+                    group.Add(x, latest, latest.Selected || x.Work.Ratings.Contains(latest));
                 }
             }
             return groups.Values.OrderByDescending(g => g.Rows.Count).ThenBy(g => g.Site, StringComparer.Ordinal).ToArray();
@@ -330,6 +345,50 @@ namespace Journal
         }
     }
 
+    // Counts use every rating in range. Platform comparisons use the latest
+    // scored entry per work. No extra creator, timeline or calendar indexes.
+    internal sealed class TrailScores
+    {
+        internal readonly int[] Bands = new int[5], Points = new int[11];
+        internal readonly string Kind;
+        internal readonly int Count, Rated, RatedWorks;
+        internal readonly decimal? Average, Median;
+        internal readonly TrailComparison[] Comparisons;
+
+        internal TrailScores(string kind, TrailEntry[] entries, TrailEntry[] scored,
+            TrailComparison[] comparisons, CancellationToken token)
+        {
+            Kind = kind;
+            var histogram = new int[101];
+            decimal total = 0;
+            foreach (var x in entries)
+            {
+                token.ThrowIfCancellationRequested();
+                if (kind != null && x.Kind != kind) continue;
+                Count++;
+                if (!x.Score.HasValue) continue;
+                Bands[x.Band]++;
+                Points[x.Point]++;
+                total += x.Score.Value;
+                histogram[(int)(x.Score.Value * 10)]++;
+                Rated++;
+            }
+            if (Rated > 0)
+            {
+                Average = total / Rated;
+                decimal RankedScore(int rank)
+                {
+                    for (int i = 0; i < histogram.Length; i++)
+                        if ((rank -= histogram[i]) < 0) return i / 10m;
+                    throw new InvalidOperationException();
+                }
+                Median = (RankedScore((Rated - 1) / 2) + RankedScore(Rated / 2)) / 2;
+            }
+            RatedWorks = kind == null ? scored.Length : scored.Count(x => x.Kind == kind);
+            Comparisons = comparisons;
+        }
+    }
+
     internal sealed class TrailSummary
     {
         internal const int All = 0, Undated = -1;
@@ -337,17 +396,26 @@ namespace Journal
         internal readonly bool ByExperience, JoinCredits;
         internal readonly string Kind;
         internal readonly int Year;
-        internal readonly int[] Years, KindCounts, Bands;
-        internal readonly int[] Points = new int[11];
+        internal readonly int[] Years, KindCounts;
+        internal int[] Bands => Scores.Bands;
+        internal int[] Points => Scores.Points;
         internal static string PointName(int i) => i == 10 ? "10" : $"{i}–{i}.9";
         internal readonly TrailYear[] Timeline;
         internal readonly TrailEntry[] Entries, Highlights, HighlightsByKind;
         internal readonly TrailGroup[] Creators, Forms, Stages;
-        internal readonly TrailComparison[] Comparisons;
         internal readonly Dictionary<DateTime, int> Days;
-        internal readonly int WorkCount, AgainCount, WithText, Rated, MonthCount, ExactCount, LongestStreak;
-        internal readonly int PreviousCount, PreviousWorks, Unplaced, RatedWorks;
-        internal readonly decimal? Average, Median, PreviousAverage;
+        internal readonly int WorkCount, AgainCount, WithText, MonthCount, ExactCount, LongestStreak;
+        internal readonly int PreviousCount, PreviousWorks, Unplaced;
+        internal readonly decimal? PreviousAverage;
+        internal readonly TrailScores Scores;
+        internal readonly TrailScores[] ScoresByKind;
+        internal TrailScores ScoresFor(string kind) => kind == null || Kind != null ? Scores :
+            ScoresByKind.First(x => x.Kind == kind);
+        internal int Rated => Scores.Rated;
+        internal int RatedWorks => Scores.RatedWorks;
+        internal decimal? Average => Scores.Average;
+        internal decimal? Median => Scores.Median;
+        internal TrailComparison[] Comparisons => Scores.Comparisons;
         internal string Basis => ByExperience ? "体验时间" : "记录时间";
         internal string Period => YearText(Year);
         internal static string YearText(int year) => year == All ? "全部时间" : year == Undated ? "未定年份" : year + "年";
@@ -355,8 +423,8 @@ namespace Journal
         internal IEnumerable<TrailGroup> Favorites(string kind, bool byCount)
         {
             var groups = Creators.Where(g => g.Kind == kind);
-            return byCount ? groups : groups.Where(g => g.High > 0)
-                .OrderByDescending(g => g.High).ThenByDescending(g => g.Mean).ThenByDescending(g => g.RatedWorks)
+            return byCount ? groups : groups.Where(g => g.RatedWorks > 0)
+                .OrderByDescending(g => g.Mean).ThenByDescending(g => g.RatedWorks)
                 .ThenBy(g => g.Name, StringComparer.Ordinal);
         }
 
@@ -395,8 +463,6 @@ namespace Journal
             var previousWorks = new HashSet<Work>();
             decimal previousTotal = 0;
             int previousRated = 0;
-            var histogram = new int[101];
-            Bands = new int[5];
             foreach (var x in all)
             {
                 token.ThrowIfCancellationRequested();
@@ -415,13 +481,6 @@ namespace Journal
                 chosen.Add(x);
                 if (x.Again) AgainCount++;
                 if (x.HasText) WithText++;
-                if (x.Score.HasValue)
-                {
-                    Bands[x.Band]++;
-                    Points[x.Point]++;
-                    histogram[(int)(x.Score.Value * 10)]++;
-                    Rated++;
-                }
                 if (date.Month > 0) MonthCount++;
                 if (!date.Exact) continue;
                 ExactCount++;
@@ -432,19 +491,8 @@ namespace Journal
             Entries = chosen.ToArray();
             KindCounts = kinds.Select(s => s.Count).ToArray();
             WorkCount = kind == null ? KindCounts.Sum() : KindCounts[Array.IndexOf(Data.Kinds, kind)];
-            Average = Entries.Average(x => x.Score);
             PreviousWorks = previousWorks.Count;
             if (previousRated > 0) PreviousAverage = previousTotal / previousRated;
-            if (Rated > 0)
-            {
-                decimal RankedScore(int rank)
-                {
-                    for (int i = 0; i <= 100; i++)
-                        if ((rank -= histogram[i]) < 0) return i / 10m;
-                    throw new InvalidOperationException();
-                }
-                Median = (RankedScore((Rated - 1) / 2) + RankedScore(Rated / 2)) / 2;
-            }
             Days = days;
             int streak = 0;
             DateTime? previous = null;
@@ -499,8 +547,12 @@ namespace Journal
                 .ThenByDescending(x => Date(x).SortKey).ThenBy(x => x.Work.Title, StringComparer.Ordinal).Take(count).ToArray();
             Highlights = Best(scored, 3);
             HighlightsByKind = Data.Kinds.SelectMany(k => Best(scored.Where(x => x.Kind == k), 1)).ToArray();
-            RatedWorks = scored.Length;
-            Comparisons = TrailComparison.From(scored, Data.Today, token);
+            var comparisons = TrailComparison.From(scored, Data.Today, token);
+            Scores = new TrailScores(kind, Entries, scored, comparisons, token);
+            ScoresByKind = kind != null ? new[] { Scores } : Data.Kinds.Select(k =>
+                new TrailScores(k, Entries, scored, comparisons.Select(c => c.ForKind(k, token))
+                    .Where(c => c.Rows.Count > 0).OrderByDescending(c => c.Rows.Count)
+                    .ThenBy(c => c.Site, StringComparer.Ordinal).ToArray(), token)).ToArray();
         }
 
         static TrailGroup[] Ranked(IEnumerable<TrailGroup> source) => source

@@ -14,6 +14,9 @@ namespace Journal
     sealed class SearchReport
     {
         readonly object gate=new object();
+        // Local ranking only. Never send an imported author, notes or shelf to another source.
+        internal MatchItem BookHint;
+        internal Action<List<MatchItem>> FirstEditions;
         readonly HashSet<string> good=new HashSet<string>();
         readonly Dictionary<string,string> issues=new Dictionary<string,string>();
         readonly List<string> errors=new List<string>();

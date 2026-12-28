@@ -227,12 +227,12 @@ namespace Journal
                         {
                             editions.ChooseBook(m);
                         }
-                        else editions.Search(Catalog.LookupTitle(Data.Filled(pick.Local)?pick.Local:pick.Title),"书籍",pick.By,true);
+                        else editions.Search(Catalog.LookupTitle(Data.Filled(pick.Local)?pick.Local:pick.Title),"书籍",pick.By,true,seed:Catalog.ChartSeed(pick));
                     }
                     choice.Visibility=Visibility.Visible;
                     choice.BringIntoView();
                 });
-                var summary=V(T(Catalog.DoubanBook(m) ? "豆瓣读书 · "+m.Line : Catalog.EditionCandidate(m) ? "NeoDB · "+m.Line : "请核对作品名称和作者",12,Muted));
+                var summary=V(T(Catalog.EditionCandidate(m) ? Catalog.EditionSource(m)+" · "+m.Line : "请核对作品名称和作者",12,Muted));
                 header=Ends(summary,choose);
                 if(Catalog.EditionCandidate(m))
                 {
@@ -1021,7 +1021,7 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                     if (t.IsCancellationRequested) return;
                     foreach (var x in own) if (!a.Any(y=>SameChartRecord(x,y,false))) a.Add(x);
                     RowsPage("作品搜索 · " + label, (k ?? "全部类别") + " · 核对同名作品的年份、类型和创作者。", a,
-                        () => SearchPage(), 0, searchTerm:q, creatorHint:person,
+                        leave, 0, searchTerm:q, creatorHint:person,
                         searchRefresh: net ? (Func<CancellationToken,Action<List<MatchItem>>,Task<List<MatchItem>>>)((ct, first) => Catalog.Search(q,k,ct,first,report)) : null, searchReport:report, searchCategory:k ?? "全部");
                     return;
                 }
@@ -1395,10 +1395,15 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
 
             DockTop(p, top);
             var within = Name(Box(position?.Filter ?? ""), "榜内搜索");
+            Button beyond=null;
             if (set != null)
             {
                 within.Width = 210;
-                DockTop(p, Wrap(T("榜内搜索 · 作品名或创作者", 12, Muted), within));
+                beyond=Small("搜榜外作品",null);
+                beyond.ToolTip="用当前关键词搜索同类作品和其他版本（Ctrl+Enter），返回时保留榜内筛选";
+                beyond.IsEnabled=ValidSearchLength(within.Text.Trim());
+                within.TextChanged+=(o,e)=>beyond.IsEnabled=ValidSearchLength(within.Text.Trim());
+                DockTop(p, Wrap(T("榜内搜索 · 作品名或创作者", 12, Muted), within,Gap(beyond,6)));
             }
             var hide = new CheckBox
             {
@@ -1492,6 +1497,29 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                 hide.IsChecked=position.Hide;
                 sourceStatus.Text=position.Status;
                 if (Data.Filled(position.Status)) sourceStatus.Visibility=Visibility.Visible;
+            }
+            if(beyond!=null)
+            {
+                void SearchOutside()
+                {
+                    var input=within.Text.Trim();
+                    if(!ValidSearchLength(input))return;
+                    var state=new ResultPosition{ Filter=within.Text, Kind=Val(kindBox), Music=Val(musicForm),
+                        Sort=Val(orderBy), Hide=hide.IsChecked==true, Page=num, Offset=sc.VerticalOffset };
+                    string previousText=searchText, previousMode=searchMode, previousKind=searchKind;
+                    string medium=Data.Kinds.Contains(state.Kind) ? state.Kind :
+                        Data.Kinds.Contains(set.Kind) ? set.Kind : null;
+                    searchText=input; searchMode="作品"; searchKind=medium ?? "全部";
+                    FindResults(input,"作品",medium,false,()=>{
+                        searchText=previousText; searchMode=previousMode; searchKind=previousKind;
+                        RowsPage(title,sub,all,back,tab,set,position:state);
+                    });
+                }
+                beyond.Click+=(o,e)=>SearchOutside();
+                within.PreviewKeyDown+=(o,e)=>{
+                    if(e.Key==Key.Enter && Keyboard.Modifiers==ModifierKeys.Control && beyond.IsEnabled)
+                    { e.Handled=true; SearchOutside(); }
+                };
             }
             void Explore(string name, string medium, double offset, Pick row=null)
             {
@@ -1635,31 +1663,60 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
 
                 return canFetch && !previewsDone.Contains(PickKey(x)) ? "等待核对平台评分…" : "暂无可核验评分";
             };
-            async Task load(Pick x)
+            // Auto previews share a rate-limited catalog with the chooser.
+            // Yield to the selected book. Leaving the list must not enqueue all
+            // eight visible rows ahead of it. Explicit batch jobs keep their own token.
+            CancellationTokenSource previews=null;
+            void PauseListRatings()
+            {
+                var prior=previews;
+                previews=null;
+                if(prior!=null){prior.Cancel();prior.Dispose();}
+            }
+            async Task AutoRate(Pick item)
+            {
+                if(!canFetch || t.IsCancellationRequested || page.Content!=p)return;
+                if(previews==null)previews=CancellationTokenSource.CreateLinkedTokenSource(t);
+                var token=previews.Token;
+                try
+                {
+                    await Task.Delay(450,token);
+                    if(!token.IsCancellationRequested && page.Content==p && !bulk && CurrentRow(item)!=null)
+                        await load(item,token);
+                }
+                catch(OperationCanceledException) when(token.IsCancellationRequested){}
+            }
+            p.Unloaded+=(o,e)=>PauseListRatings();
+            p.Loaded+=(o,e)=>{
+                if(previews==null && !bulk && !t.IsCancellationRequested)
+                    foreach(var item in visible.Keys.ToList())
+                        if(!previewsDone.Contains(PickKey(item))) _=AutoRate(item);
+            };
+            async Task load(Pick x,CancellationToken request)
             {
                 var key = PickKey(x);
                 if (!canFetch || Catalog.ProjectStatus(x)!=null || previewsDone.Contains(key) || !busy.Add(key))
                     return;
                 try
                 {
-                    await active.WaitAsync(t);
+                    await active.WaitAsync(request);
                     try
                     {
-                        if (!bulk && CurrentRow(x)==null) return;
-                        await Quick(x, t, resolve);
+                        if (!bulk && (CurrentRow(x)==null || page.Content!=p)) return;
+                        await Quick(x, request, resolve);
                         failedPreviews.Remove(key);
-                        await Task.Delay(280, t);
+                        await Task.Delay(280, request);
                     }
                     finally
                     {
                         active.Release();
                     }
                 }
-                catch { if(!t.IsCancellationRequested)failedPreviews.Add(key); }
+                catch { if(!request.IsCancellationRequested)failedPreviews.Add(key); }
                 finally
                 {
                     busy.Remove(key);
-                    if (!t.IsCancellationRequested && CurrentRow(x) is Pick current)
+                    if (!request.IsCancellationRequested && CurrentRow(x) is Pick current)
                     {
                         visible[current].Text = rateLine(x);
                         visible[current].Visibility = Data.Filled(visible[current].Text)?Visibility.Visible:Visibility.Collapsed;
@@ -1670,13 +1727,13 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                             titles[current].Text = known;
                     }
 
-                    if (!t.IsCancellationRequested && !bulk && !ByYear() && orderBy.SelectedIndex > 0 && !pendingDraw && previewsDone.Contains(key))
+                    if (!request.IsCancellationRequested && !bulk && !ByYear() && orderBy.SelectedIndex > 0 && !pendingDraw && previewsDone.Contains(key))
                     {
                         pendingDraw = true;
                         _ = Dispatcher.BeginInvoke(new Action(() =>
                         {
                             pendingDraw = false;
-                            if (!t.IsCancellationRequested)
+                            if (!request.IsCancellationRequested)
                                 draw();
                         }));
                     }
@@ -1822,6 +1879,7 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                         Action<string> explore = null;
                         if (searchTerm!=null && Data.Filled(x.By))
                             explore = name => Explore(name,x.Kind,offset,x);
+                        PauseListRatings();
                         Preview(x, () => RestoreList(x, offset), set, creator?.LocalOnly==true, explore);
                     });
                     rowButtons[x] = info;
@@ -1878,6 +1936,7 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                     void Record()
                     {
                         var offset = sc.VerticalOffset;
+                        PauseListRatings();
                         RecordDiscovered(x, null, () => RestoreList(x, offset), set);
                     }
                     if (w != null)
@@ -1908,7 +1967,7 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                     foreach (var x in shown)
                         if (!previewsDone.Contains(PickKey(x)))
                         {
-                            var ignored = load(x);
+                            _ = AutoRate(x);
                         }
             };
             within.TextChanged += (o,e) => FirstPage();
@@ -2043,7 +2102,7 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                         await Task.Delay(70);
                     if (t.IsCancellationRequested)
                         return;
-                    await load(x);
+                    await load(x,t);
                     if (t.IsCancellationRequested)
                         return;
                     prog.Text = "正在补查 " + (++done) + " / " + items.Count + "，离开本页会停止。";
@@ -2252,7 +2311,7 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
             Snapshot remembered=null;
             var lens = new Lens(this, canFetch, snap => { RememberPreview(x, snap, recorded); remembered=snap; ShowSelectedCover(snap); });
             if(x.Kind=="书籍")lens.MatchChanged+=m=>{
-                if(m==null || m.Douban==x.Item?.Douban)return;
+                if(m==null || Catalog.SameBookEdition(m,x.Item))return;
                 coverImage.Visibility=Visibility.Collapsed;
                 scores.Visibility=Visibility.Collapsed;
             };
@@ -2315,7 +2374,7 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
             async Task load()
             {
                 if(project!=null) { status.Text="BFI 将本作收录于希区柯克未完成项目。"; return; }
-                if(canFetch) _=loadCover();
+                if(canFetch && !(x.Kind=="书籍" && set!=null && x.Item==null)) _=loadCover();
                 try
                 {
                     var stored = Experienced(x)?.External;
@@ -2326,6 +2385,17 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                         ShowSelectedCover(stored);
                         lens.Bind(x.Display,x.Kind,x.By,stored);
                         if(!lens.Working && recorded?.External==stored)remembered=lens.Current;
+                        return;
+                    }
+                    // A background score look-up can return a reference edition.
+                    // Opening the list must still let the reader choose their printing.
+                    if(canFetch && x.Kind=="书籍" && set!=null && recorded==null &&
+                        (x.Item==null || Catalog.BookWorkDirectory(x.Item)))
+                    {
+                        var seed=Catalog.ChartSeed(x);
+                        lens.Visibility=Visibility.Visible;
+                        status.Visibility=Visibility.Collapsed;
+                        lens.Search(Catalog.LookupTitle(Data.Filled(x.Local)?x.Local:x.Title),"书籍",x.By,true,seed:seed);
                         return;
                     }
                     matched.TryGetValue(PickKey(x), out var m);

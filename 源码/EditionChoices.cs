@@ -12,12 +12,54 @@ namespace Journal
 {
     partial class Lens
     {
+        MatchItem editionHint;
+        string editionFilter = "";
+        int editionPage;
+
+        TextBox editionTerm;
+
+        // A later directory can finish while the reader is typing in the first results.
+        void RefreshCandidates(List<MatchItem> items,bool pending)
+        {
+            bool focused=editionTerm?.IsKeyboardFocusWithin==true;
+            int start=editionTerm?.SelectionStart??0, length=editionTerm?.SelectionLength??0;
+            editionTerm=null;
+            body.Children.Clear();
+            Candidates(items,pending);
+            var term=editionTerm;
+            if(!focused || term==null)return;
+            term.Loaded+=(o,e)=>{
+                if(editionTerm!=term || !term.IsVisible)return;
+                term.Focus();
+                term.Select(start,length);
+            };
+        }
+
+        string EditionStatus(IEnumerable<MatchItem> items)
+        {
+            if(Catalog.QueryIsbn(query)!=null)return "按 ISBN 核对书名、作者和出版信息。";
+            var year=editionHint?.Year;
+            if(Data.Filled(year) && !items.Any(m=>m.Year==year && Catalog.QueryExact(m,query)))
+                return $"原条目标注{year}年，当前未找到同名同年版。请核对出版社或用 ISBN 查找。";
+            return "按封面、出版社和年份选版，也可以直接查 ISBN。";
+        }
+
+        void SearchAgain(MatchItem seed)
+        {
+            if(seed?.Kind=="书籍" && Catalog.QueryIsbn(query)!=null)
+                Buttons(Small("返回书名检索",()=>Search(Catalog.LookupTitle(FirstText(seed.ChineseName,seed.Name)),
+                    seed.Kind,seed.Who,true,seed:seed)),Small("重新查找",()=>Search(query,kind,creator,true,seed:seed)));
+            else Buttons(Small("重新查找",()=>Search(query,kind,creator,true,seed:seed)));
+        }
+
         // Starting from the selected subject also works for homonyms and ISBN searches.
         internal void SwitchEdition()=>ChooseBook(Current?.Item);
         internal bool ChoosingBook { get; private set; }
         internal async void ChooseBook(MatchItem selected)
         {
-            if(!Catalog.EditionCandidate(selected)){ Search(query,kind,creator,true);return; }
+            if(!Catalog.EditionCandidate(selected)){ Search(query,kind,creator,true,seed:selected?.Kind=="书籍"?selected:null);return; }
+            editionHint=selected;
+            editionFilter=""; editionPage=0;
             var t=Next();
             ChoosingBook=true;
             status.Text="正在查找这本书的其他版本…";
@@ -39,7 +81,7 @@ namespace Journal
             heading.Text="选书的版本";
             query=title; kind="书籍";
             Picked=null;Current=null;
-            status.Text="按封面选择你读过的版本。";
+            status.Text=EditionStatus(rows);
             body.Children.Clear();
             EditionChoices(rows,false);
             Buttons(Small("按书名重搜",()=>Search(title,"书籍",selected.Who,true,seed:selected)));
@@ -90,7 +132,9 @@ namespace Journal
             var cover=new Image{Stretch=Stretch.Uniform};
             art.Children.Add(cover);
             At(grid,art,0);
-            var detail=V(Ends(T(m.Name,14,Ink,true),Gap(T("选择  ›",12,Rust,true),5)),
+            var source=Catalog.EditionSource(m);
+            if(Data.Filled(editionHint?.Year) && editionHint.Year==m.Year)source+=" · 同年";
+            var detail=V(Ends(T(m.Name,14,Ink,true),Gap(T(source+"  ›",12,Rust,true),5)),
                 Gap(T(Data.Filled(label)?label:"出版信息待核对",13,Green,true),0,3));
             if(Data.Filled(author))detail.Children.Add(Gap(T(author,12,Muted),0,3));
             if(Data.Filled(m.Isbn))detail.Children.Add(Gap(T("ISBN "+m.Isbn,11,Muted),0,3));
@@ -115,23 +159,56 @@ namespace Journal
             return button;
         }
 
+        // The list filters locally. Only explicit submission of a valid ISBN starts a new lookup.
+        FrameworkElement EditionInput(TextBox term)
+        {
+            term.MaxLength=100;
+            term.ToolTip="空格组合作者、出版社、译者、年份。输入完整 ISBN 可按回车查询。";
+            var placeholder=T("筛选作者、出版社、译者、年份或 ISBN",12,Muted);
+            placeholder.VerticalAlignment=VerticalAlignment.Center;
+            placeholder.Margin=new Thickness(10,0,4,0);
+            placeholder.TextWrapping=TextWrapping.NoWrap;
+            placeholder.TextTrimming=TextTrimming.CharacterEllipsis;
+            placeholder.IsHitTestVisible=false;
+            var filter=new Grid();
+            filter.Children.Add(term);filter.Children.Add(placeholder);
+            var clear=Small("清空",()=>{term.Clear();term.Focus();});
+            var find=Small("查 ISBN",()=>{
+                var isbn=Catalog.QueryIsbn(term.Text);
+                if(isbn!=null)Search(isbn,"书籍",creator,true,seed:editionHint);
+            });
+            find.ToolTip="输入完整的 ISBN-10 或 ISBN-13，按编号查询这个版本。";
+            ToolTipService.SetShowOnDisabled(find,true);
+            void Update()
+            {
+                editionFilter=term.Text;
+                placeholder.Visibility=term.Text==""?Visibility.Visible:Visibility.Collapsed;
+                clear.Visibility=term.Text==""?Visibility.Collapsed:Visibility.Visible;
+                find.IsEnabled=Catalog.QueryIsbn(term.Text)!=null;
+            }
+            term.TextChanged+=(o,e)=>Update();
+            term.PreviewKeyDown+=(o,e)=>{
+                if(e.Key==System.Windows.Input.Key.Enter && find.IsEnabled)
+                {
+                    e.Handled=true;
+                    find.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,find));
+                }
+            };
+            Update();
+            return Ends(filter,H(Gap(clear,5),Gap(find,5)));
+        }
+
         void EditionChoices(List<MatchItem> editions,bool pending,StackPanel otherSources=null)
         {
             ChoosingBook=true;
             var count=T("",13,Green,true);
-            var term=Name(Box(),"筛选豆瓣版本");
-            term.MaxLength=80;
-            term.ToolTip="输入作者、出版社、译者、年份或 ISBN，可用空格组合";
-            var placeholder=T("筛选作者、出版社、译者、年份或 ISBN",12,Muted);
-            placeholder.Margin=new Thickness(10,0,0,0);
-            placeholder.IsHitTestVisible=false;
-            var filter=new Grid();
-            filter.Children.Add(term);filter.Children.Add(placeholder);
+            var term=Name(Box(editionFilter),"筛选出版版本");
             var head=Columns("*","Auto");
             At(head,count,0);
-            int page=0;
+            int page=editionPage;
             var rows=V();
-            bool filtering=!pending && editions.Count>1;
+            bool filtering=!pending || editions.Count>1 || editionHint!=null || Data.Filled(editionFilter);
+            editionTerm=filtering ? term : null;
             var previousPage=Small("‹",null);
             var nextPage=Small("›",null);
             var number=T("",12,Muted);
@@ -140,35 +217,33 @@ namespace Journal
             var nav=H(previousPage,Gap(number,7,0,7),nextPage);
             At(head,nav,1);
             body.Children.Add(Gap(head,0,0,0,6));
-            if(filtering)body.Children.Add(Gap(filter,0,0,0,7));
+            if(filtering)body.Children.Add(Gap(EditionInput(term),0,0,0,7));
             body.Children.Add(rows);
             var orderByTitle=Catalog.QueryTitle(Catalog.LookupTitle(query),out var year);
-            var ordered=Catalog.OrderEditions(editions,orderByTitle,year);
-            bool near=editions.All(m=>Catalog.SearchRank(query,m)==1);
+            var ordered=Catalog.OrderEditions(editions,orderByTitle,year,editionHint);
+            bool near=editions.Count>0 && Catalog.ReferenceKey(query)==null && editions.All(m=>Catalog.SearchRank(query,m)==1);
             void DrawPage()
             {
                 var search=new SearchText(term.Text);
+                var isbn=Catalog.QueryIsbn(term.Text);
                 if(otherSources!=null)otherSources.Visibility=search.Key=="" ? Visibility.Visible : Visibility.Collapsed;
-                placeholder.Visibility=term.Text==""?Visibility.Visible:Visibility.Collapsed;
-                var hits=search.Key=="" ? ordered : ordered.Where(m=>search.Matches(m.Name,m.Who,m.Publisher,m.Year,m.Translator,m.Isbn,m.Binding)).ToList();
+                var hits=search.Key=="" ? ordered : ordered.Where(m=>isbn!=null ? Catalog.EditionIsbn(m.Isbn)==isbn :
+                    search.Matches(m.Name,m.ChineseName,m.Original,m.Who,m.Publisher,m.Year,m.Translator,
+                        m.Isbn,m.Binding,Catalog.EditionSource(m))).ToList();
                 var pages=Math.Max(1,(hits.Count+EditionPageSize-1)/EditionPageSize);
                 page=Math.Max(0,Math.Min(pages-1,page));
-                count.Text=(near?"近似名称 · ":"")+"出版版本  ·  "+hits.Count+" 条"+(hits.Any(m=>Catalog.NeoKey(m.Key,"书籍"))?"  ·  版本资料来自 NeoDB":"");
-                nav.Visibility=pages>1 && !pending?Visibility.Visible:Visibility.Collapsed;
+                editionPage=page;
+                count.Text=(near?"近似名称 · ":"")+"出版版本  ·  "+(search.Key=="" ? hits.Count.ToString() : hits.Count+" / "+ordered.Count)+" 条";
+                nav.Visibility=pages>1?Visibility.Visible:Visibility.Collapsed;
                 previousPage.IsEnabled=page>0;nextPage.IsEnabled=page+1<pages;
                 number.Text=(page+1)+" / "+pages;
                 rows.Children.Clear();
-                string last=null;
                 foreach(var m in hits.Skip(page*EditionPageSize).Take(EditionPageSize)){
-                    var group=Catalog.FamilyId(m);
-                    if(group!=last && hits.Any(x=>Catalog.FamilyId(x)!=group)){
-                        var first=ordered.First(x=>Catalog.FamilyId(x)==group);
-                        rows.Children.Add(Gap(T(first.Name+" · "+(Data.Filled(first.Who)?first.Who:"作者待核对"),12,Muted,true),0,3,0,5));
-                    }
-                    last=group;
                     rows.Children.Add(Gap(EditionButton(m),0,0,0,6));
                 }
-                if(hits.Count==0)rows.Children.Add(Gap(T("没有符合条件的版本，试试少填几个字。",12,Muted),0,5,0,10));
+                if(hits.Count==0)rows.Children.Add(Gap(T(isbn!=null ? "当前列表没有这个 ISBN，点击“查 ISBN”继续查找。" :
+                    ordered.Count==0 ? "可输入完整 ISBN 查找版本，或选择下方其他条目。" :
+                    "没有符合条件的版本，试试少填几个字。",12,Muted),0,5,0,10));
                 if(!pending && pages>1)
                 {
                     var back=Small("上一页",()=>{page--;DrawPage();head.BringIntoView();});

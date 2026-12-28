@@ -60,8 +60,8 @@ namespace Journal
                     s.HighlightsByKind.Select(x => (x.Kind, x.Work.Title, Data.ScoreText(x.Score))).ToArray()));
             var groups = Data.Kinds.SelectMany(k => s.Favorites(k, false).Take(s.Kind == null ? 1 : 3)).ToArray();
             if (groups.Length > 0)
-                choices.Add(new Listing("偏爱创作者", s.Kind == null ? "每类一位，按8分及以上作品数" : "按8分及以上作品数",
-                    groups.Select((g, i) => (s.Kind == null ? g.Kind : "0" + (i + 1), g.Name, g.High + " 部")).ToArray(), true));
+                choices.Add(new Listing("偏爱创作者", s.Kind == null ? "每类一位 · 按作品均分" : "按作品均分",
+                    groups.Select((g, i) => (s.Kind == null ? g.Kind : "0" + (i + 1), g.Name, YearReview.Number(g.Mean))).ToArray(), true));
             if (s.Comparisons.Any()) choices.Add(Comparison(s));
             return choices.ToArray();
         }

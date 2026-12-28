@@ -37,9 +37,12 @@ namespace Journal {
         if(author!=null)try{m.Who=S(await Get("https://openlibrary.org/authors/"+author+".json",t).ConfigureAwait(false),"name");}catch{t.ThrowIfCancellationRequested();}
         return new List<MatchItem>{m};
     }
-    internal static async Task<List<MatchItem>> Editions(MatchItem parent,int offset,CancellationToken t){
+    internal static async Task<List<MatchItem>> Editions(MatchItem parent,int offset,CancellationToken t,Action<bool> more=null){
         Data.Check(Is(parent.Ol,@"^OL[1-9]\d*W$"),"缺少原作编号。");
         var r=await DirectoryJson("https://openlibrary.org/works/"+parent.Ol+"/editions.json?limit=20&offset="+offset,t,10).ConfigureAwait(false);
+        int count=Arr(r,"entries").Count();
+        int? total=Count(S(r,"size"));
+        more?.Invoke(count>0 && (total.HasValue ? offset+20<total.Value : count==20));
         return Rows(r,"entries").Select(x=>Edition(x,parent)).Where(x=>x!=null).ToList();
     }
     static async Task<List<MatchItem>> MusicMatches(string query,CancellationToken t){
@@ -57,25 +60,30 @@ namespace Journal {
  }
  partial class Lens {
     async void EditionPage(MatchItem parent,int offset){
-        var token=Next();Working=true;status.Text="正在查询出版版本…";
+        var token=Next();
+        ChoosingBook=true;
+        status.Text="正在查询出版版本…";
+        var back=Small("返回搜索",()=>Search(query,kind,creator,true,seed:editionHint));
+        Buttons(back);
+        body.Children.Clear();
         try{
-            var items=await Catalog.Editions(parent,offset,token); if(token.IsCancellationRequested)return;
-            body.Children.Clear();heading.Text="选择出版版本";status.Text=items.Count==0?"本页没有可核对的版本。":"按出版社、年份或 ISBN 核对。封面可能缺失。";
-            body.Children.Add(Desk.Wrap(Small("返回搜索",()=>Search(query,kind,creator,true)),Small("上一页",()=>EditionPage(parent,Math.Max(0,offset-20))),Small("下一页",()=>EditionPage(parent,offset+20))));
-            var term=Box();term.ToolTip="筛选本页书名、出版社、年份、译者或 ISBN";body.Children.Add(Gap(term,0,5));
-            var box=V();body.Children.Add(box);
-            foreach(var row in items){
-                var button=Btn(row.Name,()=>Select(row));button.Content=V(T(row.Name,15,Ink,true),T(row.Line,12,Muted));button.HorizontalContentAlignment=HorizontalAlignment.Stretch;
-                var panel=Columns("Auto","*");At(panel,button,1);box.Children.Add(Gap(panel,0,3));
-                term.TextChanged+=(o,e)=>panel.Visibility=(row.Name+" "+row.Line).IndexOf(term.Text.Trim(),StringComparison.OrdinalIgnoreCase)>=0?Visibility.Visible:Visibility.Collapsed;
-                if(Data.Filled(row.Pic)){
-                    var preview=Small("看封面",null);At(panel,preview,0);
-                    preview.Click+=async(o,e)=>{preview.IsEnabled=false;try{var pic=await Catalog.BookThumbnail(row,true,token); if(token.IsCancellationRequested)return;
-                        if(pic==null){preview.Content="无封面";return;}preview.Content=Pictures.Safe(pic,120)==null?(object)"无封面":new Image{Source=Pictures.Safe(pic,120),Height=84,Width=62};
-                    }catch{preview.Content="未加载";}finally{preview.IsEnabled=true;}};
-                }
-            }
-        }catch(Exception ex){if(!token.IsCancellationRequested)status.Text="版本查询未完成。"+ex.Message;}finally{if(!token.IsCancellationRequested)Working=false;}
+            bool more=false;
+            var items=await Catalog.Editions(parent,offset,token,value=>more=value);
+            if(token.IsCancellationRequested)return;
+            heading.Text="选书的版本";
+            var before=Small("上一组",()=>EditionPage(parent,offset-20));
+            var after=Small("下一组",()=>EditionPage(parent,offset+20));
+            before.IsEnabled=offset>0;after.IsEnabled=more;
+            status.Text="Open Library  ·  第 "+(offset/20+1)+" 组  ·  每组最多20条，筛选范围为本组。";
+            if(offset>0 || more)body.Children.Add(Gap(Desk.Wrap(before,after),0,0,0,6));
+            editionPage=0;editionFilter="";
+            if(items.Count>0)EditionChoices(items,false);
+            else body.Children.Add(T("本组没有可核对的版本，可返回搜索选择其他条目。",12,Muted));
+        }catch(Exception ex){
+            if(token.IsCancellationRequested)return;
+            status.Text="版本查询未完成。"+ex.Message;
+            body.Children.Add(Small("重试",()=>EditionPage(parent,offset)));
+        }finally{if(!token.IsCancellationRequested)Working=false;}
     }
     internal FrameworkElement ExternalChoices(MatchItem m){
         var q=Uri.EscapeDataString(m.Name??"");var links=new List<FrameworkElement>();
