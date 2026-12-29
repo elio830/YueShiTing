@@ -291,7 +291,6 @@ namespace Journal
                     apply();
                     if (existing == null)
                     {
-                        work.RecordedAt = Experience.Now;
                         work.ChartLookupQueued = online && NeedsChartLookup(work);
                     }
                     var selected = editions?.Current ?? latest?.Invoke() ?? snapshot;
@@ -331,6 +330,8 @@ namespace Journal
                     if (existing == null && !separate && !EntryMatch.Prepare(this, candidate, out chosen,
                         selected?.Item == null ? null : Pick.From(selected.Item))) return;
                     if (chosen.Id != work.Id) selected = null;
+                    // A new entry is dated when confirmed, including a session left open overnight.
+                    if (existing == null || again) chosen.RecordedAt = Experience.Now;
                     SaveWork(chosen, false, selected);
                     draft.Saved(this);
                     if(changedEdition && selected!=null && Catalog.EditionCandidate(selected.Item))

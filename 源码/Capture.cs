@@ -203,13 +203,13 @@ namespace Journal
                         Score = string.IsNullOrWhiteSpace(score.Text) ? (decimal? )null : Data.Number(score.Text, "我的评分"),
                         Impression = impression.Text.Trim(),
                         Notes = notes.Text.Trim(),
-                        RecordedAt = Experience.Now,
                         Attachments = attachments.Value(),
                         External = m == null || lens.Current == null ? null : Data.Copy(lens.Current)
                     };
                     Data.Check(m==null || !WorkTypes.ConflictingForms(k,w.Form,WorkTypes.FromMatch(m)), "所选版本与细分类不符，请换一个版本。");
                     Data.Validate(w);
                     if (!EntryMatch.Prepare(window, w, out var chosen)) return;
+                    chosen.RecordedAt = Experience.Now;
                     // A batch of entries should not rebuild and look up a detail
                     // page hidden behind this dialog after every single save.
                     if (another && desk != null && save == (Action<Work>)desk.SaveWork)
@@ -261,9 +261,9 @@ namespace Journal
             foreach (var input in new Control[] { title, kind, form, stageCreator, score, date, impression, notes })
                 input.TabIndex = tab++;
             var time = Field("体验时间（可留空）", date);
-            date.ToolTip = "可留空，也可写“高中时”或“2023年”。";
             var personal = V(draft.Bar, stageCreatorField, Pair(Field("我的评分（0–10）", score), time),
-                EntryRating.For(score), Field("一句话短评", impression), reflection, attachments);
+                Pair(EntryRating.For(score), EntryDate.UnderField(date)),
+                Field("一句话短评", impression), reflection, attachments);
             window.SizeChanged += (s,e) =>
             {
                 intro.Visibility = window.ActualHeight < 575 ? Visibility.Collapsed : Visibility.Visible;

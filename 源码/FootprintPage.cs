@@ -43,7 +43,7 @@ namespace Journal
             FindResults(name, "创作者", role, !fullName, back);
         }
 
-        void OpenFootprints(bool resume, bool portrait = false)
+        void OpenFootprints(bool resume, bool portrait = false, bool? experience = null)
         {
             appearancePage = false;
             StopDiscovery();
@@ -57,6 +57,7 @@ namespace Journal
             {
                 trailState.ResetSelection();
                 trailState.Portrait = portrait;
+                if (experience.HasValue) trailState.SwitchBasis(experience.Value);
                 trailState.CreatorText = "";
                 trailState.CreatorPage = 0;
             }
@@ -87,6 +88,23 @@ namespace Journal
         internal int Polarity, StagePage, GroupMode, GroupPage, CreatorPage;
         internal TrailArea Scope;
         internal int Year, Page, Calendar;
+        // Backfilled entries can have entirely different ranges on the two timelines.
+        // Retain each timeline's year filter and the year shown in its calendar.
+        (int year, int calendar)? otherPeriod;
+        internal bool SwitchBasis(bool experience)
+        {
+            if (Experience == experience) return false;
+            var previous = (Year, Calendar);
+            if (otherPeriod.HasValue) (Year, Calendar) = otherPeriod.Value;
+            else
+            {
+                if (Year == TrailSummary.Undated) Year = TrailSummary.All;
+                Calendar = 0;
+            }
+            otherPeriod = previous;
+            Experience = experience;
+            return true;
+        }
         internal string Kind, Search = "";
         internal TrailFilter Filter;
         internal double Scroll;
@@ -146,7 +164,7 @@ namespace Journal
             new TrailFilter(name, s => s.Portrait.Value.Groups(mode).FirstOrDefault(g =>
                 g.Name == name && g.Kind == kind)?.Rows ?? Array.Empty<TrailEntry>(), scoreKind: kind, perWork: true);
         internal static TrailFilter Stage(string name) => new TrailFilter(name, s =>
-            s.Entries.Where(x => x.When == name && x.Experienced.Year == 0));
+            s.Entries.Where(x => x.When == name && x.SearchDate.Year == 0));
         internal static TrailFilter Month(int year, int month) => new TrailFilter(year + "年" + month + "月", s =>
             s.Entries.Where(x => s.Date(x).Year == year && s.Date(x).Month == month));
         internal static TrailFilter Day(DateTime day) => new TrailFilter(day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), s =>
@@ -354,10 +372,11 @@ namespace Journal
         static string Shade(string kind) => kind == "书籍" ? Night ? "#74BEA1" : "#327867" :
             kind == "影视" ? Night ? "#E7A576" : "#C57649" : Night ? "#91B2D2" : "#6486AF";
 
-        void Refilter()
+        void Refilter(bool keepCalendar = false)
         {
             state.ResetSelection();
-            state.Calendar = state.GroupPage = state.StagePage = state.CreatorPage = 0;
+            if (!keepCalendar) state.Calendar = 0;
+            state.GroupPage = state.StagePage = state.CreatorPage = 0;
             state.CreatorText = "";
             Refresh();
         }
@@ -366,7 +385,7 @@ namespace Journal
         {
             var basis = Name(Combo(new[] { "按记录时间", "按体验时间" }, state.Experience ? "按体验时间" : "按记录时间"), "足迹时间依据");
             basis.MinWidth = 120;
-            basis.ToolTip = "按记录时间使用写下手记的日期，按体验时间使用你填的年、月、日。两者互不补填。";
+            basis.ToolTip = "记录足迹按写下手记的日期统计。体验足迹只统计用日期按钮或按 yyyy-MM-dd 填写的有效日期。";
             var years = summary.Years;
             var year = Name(Combo(years.Select(TrailSummary.YearText).ToArray(), summary.Period), "足迹年份");
             year.MinWidth = 106;
@@ -379,14 +398,15 @@ namespace Journal
                     catch (Exception ex) { Warn(owner, ex); }
             }, true);
             report.IsEnabled = canReport;
-            report.ToolTip = canReport ? "阅读年度回顾，制作分享海报" : "请先补充年份或切换时间依据";
+            report.ToolTip = canReport ? "阅读年度回顾，制作分享海报" : summary.ByExperience ? "请先填写完整的体验日期" : "请先补充记录日期";
             ToolTipService.SetShowOnDisabled(report, true);
-            var top = PairAt(HeadingText("我的足迹", 29), H(basis, Gap(year, 7), Gap(report, 8)), 510, sizeToRight:true);
+            // The two timelines have dedicated tabs. Only the portrait needs a basis picker.
+            basis.Visibility = state.Portrait ? Visibility.Visible : Visibility.Collapsed;
+            var top = PairAt(HeadingText("我的足迹", 29), H(basis, Gap(year, 7), Gap(report, 8)), state.Portrait ? 510 : 390, sizeToRight:true);
             basis.SelectionChanged += (o, e) =>
             {
                 if (basis.SelectedIndex < 0 || stopped) return;
-                state.Experience = basis.SelectedIndex == 1;
-                Refilter();
+                if (state.SwitchBasis(basis.SelectedIndex == 1)) Refilter(keepCalendar: true);
             };
             year.SelectionChanged += (o, e) =>
             {
@@ -417,16 +437,20 @@ namespace Journal
                 tabs.Children.Add(Gap(tab, 0, 0, 3));
             }
             var sections = H();
-            void Section(string label, bool portrait)
+            void Section(string label, bool? experience, string help)
             {
-                bool selected = state.Portrait == portrait;
+                bool selected = experience.HasValue ? !state.Portrait && state.Experience == experience.Value : state.Portrait;
                 var button = Btn(label, () =>
                 {
-                    if (stopped || state.Portrait == portrait) return;
+                    if (stopped) return;
+                    bool portrait = !experience.HasValue;
+                    bool changed = !portrait && state.SwitchBasis(experience.Value);
+                    if (!changed && state.Portrait == portrait) return;
                     state.Portrait = portrait;
-                    state.ResetSelection();
-                    Refresh();
+                    if (changed) Refilter(keepCalendar: true);
+                    else { state.ResetSelection(); Refresh(); }
                 });
+                button.ToolTip = help;
                 button.Background = Brushes.Transparent;
                 button.Foreground = B(selected ? GreenText : Muted);
                 button.FontSize = 14;
@@ -436,21 +460,22 @@ namespace Journal
                 sections.Children.Add(Gap(new Border {
                     Child = button, BorderThickness = new Thickness(0, 0, 0, 2),
                     BorderBrush = selected ? B(GreenText) : Brushes.Transparent
-                }, 0, 0, 22));
+                }, 0, 0, 18));
             }
-            Section("足迹概览", false);
-            Section("审美画像", true);
+            Section("记录足迹", false, "按每次写下手记的日期统计，包括后来补记的作品。");
+            Section("体验足迹", true, "只统计用日期按钮或按 yyyy-MM-dd 填写的有效体验日期。");
+            Section("审美画像", null, "查看作品年代、类型和你偏爱的创作者。");
             var line = new Grid();
             line.Children.Add(new Border { Background = B(UI.Line), Height = 1, VerticalAlignment = VerticalAlignment.Bottom });
             line.Children.Add(sections);
-            var sub = PairAt(line, tabs, 505, sizeToRight: true);
+            var sub = PairAt(line, tabs, 594, sizeToRight: true);
             sub.SizeChanged += (o, e) =>
             {
-                bool narrow = e.NewSize.Width < 585;
+                bool narrow = e.NewSize.Width < 655;
                 foreach (Button tab in tabs.Children)
                 {
                     tab.Padding = new Thickness(narrow ? 5 : 8, 4, narrow ? 5 : 8, 4);
-                    ((StackPanel)tab.Content).Children[1].Visibility = e.NewSize.Width < 360 || (e.NewSize.Width >= 505 && e.NewSize.Width < 566) ? Visibility.Collapsed : Visibility.Visible;
+                    ((StackPanel)tab.Content).Children[1].Visibility = e.NewSize.Width < 360 || (e.NewSize.Width >= 594 && e.NewSize.Width < 650) ? Visibility.Collapsed : Visibility.Visible;
                 }
             };
             return V(top, Gap(sub, 0, 12, 0, 12));
@@ -469,12 +494,19 @@ namespace Journal
             if (summary.Entries.Length == 0)
             {
                 var empty = index.Count == 0;
-                string help = empty ? "每次写下的书影音手记都会在这里留下足迹。" :
+                bool needsDate = !empty && summary.ByExperience && summary.Years.Length == 1;
+                string help = needsDate ? "写手记时点“今天”等日期按钮，或填写完整日期（如 2026-12-29）。其他写法保留在记录足迹里。" :
+                    empty ? "每次写下的书影音手记都会在这里留下足迹。" :
                     "当前范围没有记录。可以换一个年份或查看全部类别。";
-                var action = empty ? Btn("记一部作品", add, true) :
+                var action = needsDate ? Btn("查看记录足迹", () =>
+                {
+                    state.Portrait = false;
+                    state.SwitchBasis(false);
+                    Refilter(keepCalendar: true);
+                }, true) : empty ? Btn("记一部作品", add, true) :
                     Btn("查看全部足迹", () => { state.Kind = null; state.Year = 0; Refilter(); }, true);
                 action.HorizontalAlignment = HorizontalAlignment.Left;
-                body.Children.Add(Card(V(HeadingText(empty ? "从第一部作品开始" : "暂时没有足迹", 22),
+                body.Children.Add(Card(V(HeadingText(needsDate ? "还没有完整的体验日期" : empty ? "从第一部作品开始" : "暂时没有足迹", 22),
                     Gap(T(help, 14, Muted), 0, 10), Gap(action, 0, 18)), Rail, 24, null));
                 return;
             }
@@ -485,7 +517,8 @@ namespace Journal
                 return;
             }
             body.Children.Add(Hero());
-            if (summary.Year != TrailSummary.Undated) body.Children.Add(Gap(Rhythm(), 0, 14));
+            if (summary.Year != TrailSummary.Undated)
+                body.Children.Add(Gap(Rhythm(), 0, 14));
             if (state.Scroll>0)
             {
                 // Returning from a detail: preserve the full extent before restoring the offset.
@@ -516,7 +549,7 @@ namespace Journal
                 body.Children.Add(Gap(Card(Stages()), 0, 14));
             var explain = T("统计只在本机进行。作品按作品库条目去重，体验包含历史手记与当前记录。"
                 + "个人均分按每次已评分的体验计算，0分有效，未评分不参与。"
-                + "按体验时间支持年、年月和完整日期。只有精确到日的记录进入日历。", 12, Muted);
+                + "体验足迹只统计用日期按钮或按 yyyy-MM-dd 填写的有效日期。", 12, Muted);
             body.Children.Add(Gap(explain, 4, 14, 8, 8));
             RestoreScroll(generation);
         }
@@ -553,7 +586,7 @@ namespace Journal
                 return V(number, Gap(T(name, 13, Night ? "#C6D7CF" : "#4F554F"), 0, 3));
             }
             stats.Children.Add(Metric("作品数", s.WorkCount.ToString(), Ink));
-            stats.Children.Add(Metric("体验次数", s.Entries.Length.ToString(), Ink));
+            stats.Children.Add(Metric(s.ByExperience ? "体验次数" : "记录次数", s.Entries.Length.ToString(), Ink));
             stats.Children.Add(Metric("我的均分", Mean(s.Average), Rust));
             words.Children.Add(stats);
             var links = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Left };
@@ -566,7 +599,7 @@ namespace Journal
             if (s.AgainCount > 0) Chip($"再记 {s.AgainCount} 次", new TrailFilter("再记一次", v => v.Entries.Where(x => x.Again)));
             if (s.WithText > 0) Chip($"短评与感想 {s.WithText} 次", TrailFilter.Writing);
             if (s.Rated > 0 && s.Rated < s.Entries.Length) Chip($"已评分 {s.Rated} 次", new TrailFilter("已评分", v => v.Entries.Where(x => x.Score.HasValue)));
-            if (s.Year <= 0 && s.Unplaced > 0)
+            if (!s.ByExperience && s.Year <= 0 && s.Unplaced > 0)
                 Chip($"未定年份 {s.Unplaced} 次", TrailFilter.Undated);
             if (links.Children.Count > 0) words.Children.Add(Gap(links, -3, 11));
             words.VerticalAlignment = VerticalAlignment.Center;

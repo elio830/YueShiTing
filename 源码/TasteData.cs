@@ -30,7 +30,7 @@ namespace Journal
                 Compatible(WorkTypes.FromMatch(item.Item)) && (saved == null || saved.Same(Pick.From(item.Item)))) year = item.Item.Year;
             if (!Data.Filled(year)) return 0;
             if (year.Length == 4 && int.TryParse(year, NumberStyles.None, CultureInfo.InvariantCulture, out int n)) return n >= 1000 ? n : 0;
-            var parsed = TrailDate.Experienced(year);
+            var parsed = TrailDate.Flexible(year);
             return parsed.Year >= 1000 ? parsed.Year : 0;
         }
 

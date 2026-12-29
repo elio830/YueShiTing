@@ -115,6 +115,11 @@ namespace Journal
                 Item("私人选集","建清单、挑作品和调整顺序",()=>Organize("私人选集"));
                 Item("最近删除","恢复误删的作品与手记",()=>Organize("最近删除"));
                 Item("我的足迹","年度报告、统计、个人评分和海报",ShowFootprints);
+                if (q != null)
+                {
+                    Item("记录足迹","按手记日期查看月度记录和日历",()=>OpenFootprints(false, experience:false));
+                    Item("体验足迹","按实际体验日期查看月度足迹和日历",()=>OpenFootprints(false, experience:true));
+                }
                 Item("审美画像","我的足迹 · 高分作品、年代与偏爱的创作者",ShowTaste);
                 Item("榜单与选集","发现、收藏和导入榜单",Discovery);
                 Item("构成我的九部","制作九宫格",ShowNine);

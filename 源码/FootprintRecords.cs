@@ -32,14 +32,14 @@ namespace Journal
             this.area = area;
             text = query.Trim();
             terms = text.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
-            if (area == TrailArea.RecordTime || area == TrailArea.ExperienceTime) date = TrailDate.Experienced(text);
+            if (area == TrailArea.RecordTime || area == TrailArea.ExperienceTime) date = TrailDate.Flexible(text);
         }
 
         internal bool Matches(TrailEntry x)
         {
             if (area == TrailArea.RecordTime || area == TrailArea.ExperienceTime)
             {
-                var actual = x.Date(area == TrailArea.ExperienceTime);
+                var actual = area == TrailArea.ExperienceTime ? x.SearchDate : x.Recorded;
                 if (date.Year > 0) return actual.Year == date.Year &&
                     (date.Month == 0 || date.Month == actual.Month) && (date.Day == 0 || date.Day == actual.Day);
                 if (text == "未定年份") return actual.Year == 0;
@@ -215,7 +215,7 @@ namespace Journal
                 previous.Visibility = next.Visibility = max == 0 ? Visibility.Collapsed : Visibility.Visible;
                 previous.IsEnabled = state.Page > 0;
                 next.IsEnabled = state.Page < max;
-                pager.Text = showing.Length + (site == null && !state.HighOnly && !filter.PerWork ? " 次体验" : " 部作品") +
+                pager.Text = showing.Length + (site == null && !state.HighOnly && !filter.PerWork ? (summary.ByExperience ? " 次体验" : " 条记录") : " 部作品") +
                     (max == 0 ? "" : $"  ·  {state.Page + 1} / {max + 1} 页");
                 body.Children.Clear();
                 if (site != null)

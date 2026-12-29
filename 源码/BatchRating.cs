@@ -82,14 +82,14 @@ namespace Journal
             return !Edition(a) || !Edition(b) || Catalog.ChartLink(a, b);
         }
 
-        static Work NewChartWork(Pick pick, Snapshot snapshot)
+        static Work NewChartWork(Pick pick, Snapshot snapshot, string recordedAt = null)
         {
             snapshot = snapshot ?? EmbeddedChartSnapshot(pick);
             var source = Data.Copy(pick);
             if (snapshot != null) source.Item = snapshot.Item;
             return new Work
             {
-                Kind = pick.Kind, Creator = pick.By, Form = pick.Form, Date = "", RecordedAt = Experience.Now,
+                Kind = pick.Kind, Creator = pick.By, Form = pick.Form, Date = "", RecordedAt = recordedAt ?? Experience.Now,
                 Title = pick.Kind != "音乐" && (!ChineseTitles.Chinese(pick.Local) || pick.ReferenceTitle) ? pick.Title : pick.Display,
                 External = snapshot, Discovered = source
             };
@@ -121,6 +121,7 @@ namespace Journal
         {
             var next = lib.Next();
             var recorded = new RecordedWorks(next.Works);
+            var recordedAt = Experience.Now;
             int added = 0, updated = 0, queued = 0;
             foreach (var entry in selected)
             {
@@ -129,7 +130,7 @@ namespace Journal
                 var existing = recorded.Find(pick);
                 if (existing == null)
                 {
-                    var work = NewChartWork(pick, BatchSnapshot(pick));
+                    var work = NewChartWork(pick, BatchSnapshot(pick), recordedAt);
                     work.Score = value;
                     work.Date = date;
                     if (Data.Link(set.Url))
@@ -200,7 +201,7 @@ namespace Journal
             var date = Name(Box(), "批量体验时间（可留空）");
             date.Width = 160;
             DockTop(panel, Wrap(T("作品名或创作者", 13), search, chosen));
-            DockTop(panel, Gap(Wrap(T("新增记录的体验时间", 13), date, T("如高中时、2023年 · 可留空", 12, Muted)), 0, 4));
+            DockTop(panel, Gap(Wrap(T("新增记录的体验时间（可留空）", 13), date, EntryDate.Shortcuts(date)), 0, 4));
             var selectPage = Small("勾选本页", null);
             selectPage.HorizontalAlignment = HorizontalAlignment.Left;
             var prev = Small("上一页", null);

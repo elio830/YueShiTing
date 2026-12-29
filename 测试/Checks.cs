@@ -177,8 +177,8 @@ namespace Journal {
             }
             var book = Item("书籍", "海棠", 9, 7102101, 8);
             book.Experiences = new List<Experience>();
-            book.Experiences.Add(new Experience { Score = 1m, Date = "2024" });
-            book.Experiences.Add(new Experience { Score = 0m, Date = "2025-05" });
+            book.Experiences.Add(new Experience { Score = 1m, Date = "2024-04-01" });
+            book.Experiences.Add(new Experience { Score = 0m, Date = "2025-05-01" });
             var entries = TrailEntry.Read(new[] { book, Item("书籍", "海棠", 7, 7102102),
                 Item("书籍", "林间", 9.8m, 7102103), Item("书籍", "风铃", 8m, 7102104),
                 Item("书籍", "潮汐", 0, 7102105), Item("书籍", "无分", null, 7102106),
@@ -227,7 +227,7 @@ namespace Journal {
                 int i=0;
                 Work Item(string name,decimal? score,decimal? previous=null) => new Work {
                     Kind=kind, Creator=name, Title="样例"+(++i), Date="2026-02-05", Score=score,
-                    Experiences=previous.HasValue ? new List<Experience>{new Experience{Score=previous,Date="2026-01"}} : null };
+                    Experiences=previous.HasValue ? new List<Experience>{new Experience{Score=previous,Date="2026-01-01"}} : null };
                 var records=new[]{Item("甲",10m),Item("乙",8.6m),Item("乙",8.7m,9.9m),Item("丙",8.5m,10m),
                     Item("丁",8.4m),Item("戊",null),Item("己",null,8.6m),Item("己",0m,10m)};
                 var view=new TrailSummary(TrailEntry.Read(records),true,2026,kind);
@@ -251,8 +251,8 @@ namespace Journal {
                 Require(!low.Favorites(kind,false).Any() && low.Favorites(kind,true).Count()==2 &&
                     YearPoster.Choices(low).All(x=>!x.Creators),kind+"零高分时不生成空白创作者海报");
             }
-            var repeated=new Work{Title="跨年",Kind="书籍",Creator="样例作家",Date="2026",Score=8.5m,
-                Experiences=new List<Experience>{new Experience{Date="2025",Score=9.0m}}};
+            var repeated=new Work{Title="跨年",Kind="书籍",Creator="样例作家",Date="2026-04-01",Score=8.5m,
+                Experiences=new List<Experience>{new Experience{Date="2025-04-01",Score=9.0m}}};
             var dates=TrailEntry.Read(new[]{repeated});
             Require(new TrailSummary(dates,true,2025,null).HighWorks==1 &&
                 new TrailSummary(dates,true,2026,null).HighWorks==0 &&
@@ -286,7 +286,7 @@ namespace Journal {
                 !Catalog.LookupNames(by,"书籍").Contains(Catalog.PersonKey("查尔斯·罗宾逊")) &&
                 Read("王尔德（Gustave Flaubert）").Single().Person==null,"跨语言补查按作者匹配，冲突的中英文不认定为一人");
             var w=new Work{Kind="书籍",Title="示例",Creator="  ",Discovered=new Pick{By=" ",Item=new MatchItem{Who=" "}},
-                External=new Snapshot{Item=new MatchItem{Who=by}},Score=9m,Date="2026"};
+                External=new Snapshot{Item=new MatchItem{Who=by}},Score=9m,Date="2026-04-01"};
             Require(Catalog.WrittenCredit(w)==by && new TrailSummary(TrailEntry.Read(new[]{w}),true,2026,null)
                 .Creators.Single().Name==author,"空书目字段继续查保存的平台作者，检索与足迹使用相同来源");
             w.Discovered.Item.Who="福楼拜"; w.Discovered.By="王尔德"; w.Creator="自填作者";
@@ -306,7 +306,7 @@ namespace Journal {
                 Cards(other,hint).Count==2 && Cards(hint).Count==1,"多个真实编号或缺少可靠对应时保持独立候选");
             hint.DirectCredits.Add(new Pick{Kind="书籍",Title="书目乙",By="王尔德 译"});
             Require(Cards(person,hint).Count==2,"候选中有不匹配署名时不整批并入");
-            var collab=new Work{Kind="书籍",Title="合著",Creator=pair+"、Oscar Wilde",Score=8.6m,Date="2026"};
+            var collab=new Work{Kind="书籍",Title="合著",Creator=pair+"、Oscar Wilde",Score=8.6m,Date="2026-04-01"};
             var authors=new TrailSummary(TrailEntry.Read(new[]{collab}),true,2026,null);
             Require(authors.Creators.Length==2 && authors.Creators.All(g=>g.HighWorks==1) &&
                 authors.HighWorks==1 && collab.Creator==pair+"、Oscar Wilde","高分合著各记一次，重复署名不重复计数");
@@ -665,13 +665,13 @@ namespace Journal {
             var book = new Work { Title="纸风车", Kind="书籍", Form="小说", Creator="王尔德", Score=null,
                 RecordedOn="2026-05-01", Date="大二", Discovered=new Pick{Kind="书籍",Title="纸风车",By="王尔德",Year="1996"},
                 Experiences=new List<Experience>{
-                    new Experience{Date="2022",RecordedOn="2024-10-11",Score=8.5m},
-                    new Experience{Date="2023",RecordedOn="2025-09-15",Score=9.2m,Impression="星光"} }};
+                    new Experience{Date="2022-04-01",RecordedOn="2024-10-11",Score=8.5m},
+                    new Experience{Date="2023-04-01",RecordedOn="2025-09-15",Score=9.2m,Impression="星光"} }};
             var film = new Work { Title="相框",Kind="影视",Form="电影",Creator="王家卫",Score=8.5m,
-                RecordedOn="2025-09-15", Date="2023年3月",
+                RecordedOn="2025-09-15", Date="2023-03-01",
                 Discovered=new Pick{Kind="影视",Title="相框",By="王家卫",Year="1997"} };
             var album = new Work { Title="蓝调",Kind="音乐",Form="专辑",Creator="Pink Floyd",Score=8.6m,
-                RecordedOn="2026-02-10", Date="2024" };
+                RecordedOn="2026-02-10", Date="2024-04-01" };
             var works = new[]{book,film,album};
             var events = TrailEntry.Read(works);
             var summary = new TrailSummary(events,false,0,null);
@@ -693,7 +693,8 @@ namespace Journal {
                 pick.Apply(byExperience,true).Single().Score==9.2m && pick.Apply(byRecord).Single().Score==null,
                 "年份和类别共同生效，时段外的评分不会串进来");
             Require(TrailFilter.Writing.Apply(summary).Single().Ordinal==1 &&
-                TrailFilter.Undated.Apply(new TrailSummary(events,true,0,null)).Single().When=="大二",
+                TrailFilter.Stage("大二").Apply(summary).Single().When=="大二" &&
+                !TrailFilter.Undated.Apply(new TrailSummary(events,true,0,null)).Any(),
                 "仅回看写过短评的那次记录，文字阶段未强行推断年份");
             foreach (bool experience in new[]{false,true})
                 foreach (int year in new[]{0,-1,2023,2024,2025,2026})
@@ -731,18 +732,76 @@ namespace Journal {
                 "在创作者档案里过滤已记录、待体验和重复项目");
         }
 
+        static void CheckMonthlyTrails()
+        {
+            var book = new Work { Kind="书籍",Title="春风两次",Date="2024-02-28",RecordedOn="2027-01-01",
+                Experiences = new List<Experience>{new Experience { Date="2024-02-29",RecordedOn="2026-12-31" }} };
+            var film = new Work { Kind="影视",Title="月光",Date="大三上",RecordedOn="2027-01-01" };
+            var album = new Work { Kind="音乐",Title="夏日",Date="",RecordedOn="2027-01-02" };
+            var year = new Work { Kind="书籍",Title="归途",Date="2025年",RecordedOn="2026-12-31" };
+            var entries = TrailEntry.Read(new[] { book,film,album,year });
+            var recorded = new TrailSummary(entries,false,0,null);
+            var experienced = new TrailSummary(entries,true,0,null);
+            var feb = experienced.Timeline.Single(t=>t.Year==2024);
+            Require(feb.ByExperience && feb.WorkCount==1 && feb.Months[1]==2 && feb.Exact==2 &&
+                feb.Days.Count==2 && feb.Days[new DateTime(2024,2,29)]==1 && feb.Frequency(2)=="2次体验",
+                "同作两次完整日期的体验都计入二月，闰日日历仅计当天");
+            Require(recorded.Timeline.First().Frequency(3)=="3条记录" &&
+                TrailFilter.Month(2026,12).Apply(recorded).Length==2 &&
+                TrailFilter.Month(2027,1).Apply(recorded).Length==3 &&
+                !TrailFilter.Month(2027,1).Apply(experienced).Any() &&
+                TrailFilter.Month(2024,2).Apply(experienced).Length==2 &&
+                !TrailFilter.Month(2024,2).Apply(recorded).Any(),"跨年补记时两个视图按各自的月份查找");
+            Require(TrailFilter.Day(new DateTime(2024,2,29)).Apply(experienced).Single().Ordinal==0 &&
+                TrailFilter.Day(new DateTime(2027,1,1)).Apply(recorded).Length==2,
+                "点日历只命中属于该视图该日的体验");
+            Require(experienced.Years.SequenceEqual(new[]{0,2024}) && experienced.Entries.Length==2 &&
+                experienced.KindCounts.SequenceEqual(new[]{1,0,0}) && !experienced.Stages.Any() &&
+                experienced.MonthCount==2 && experienced.Unplaced==0 && experienced.ExactCount==2 &&
+                recorded.Stages.Single().Name=="大三上" && recorded.Entries.Length==5,
+                "阶段、留空和只写年份的手记只保留在记录足迹");
+            string[] invalid = { null,"","高中时","今天","2024","2024-02","2024年2月29日","2024.02.29",
+                "2024/02/29","2024-2-29","2024-02-9","２０２４-０２-２９","2024-02-29T12:00","2024-02-29 ",
+                "2024-02-29\\0","2023-02-29","2024-02-30","1900-02-29","2024-13-01","0000-01-01" };
+            foreach (var text in invalid)
+                Require(!TrailDate.Experienced(text).Exact,"非标准体验日期不参与统计 "+text);
+            var excluded = invalid.Select((text,i) => new Work {Title="无精确日期"+i,Kind="音乐",Creator="样例",
+                Date=text,Score=10m,RecordedOn="2024-02-29"}).ToArray();
+            var partial = TrailEntry.Read(excluded);
+            var noDates = new TrailSummary(partial,true,0,null);
+            Require(noDates.Entries.Length==0 && noDates.WorkCount==0 && !noDates.Years.Skip(1).Any() &&
+                noDates.Average==null && noDates.Creators.Length==0 && noDates.Timeline.Length==0 &&
+                noDates.Portrait.Value.Mix.Sum()==0 && new TrailSummary(partial,false,0,null).Entries.Length==invalid.Length,
+                "无有效体验日期时没有年份、创作者或评分，不回填记录日期");
+            var mixed = new Work { Title="重复体验",Kind="书籍",Date="2024/02/29",Score=10m,
+                Experiences=new List<Experience> {
+                    new Experience{Date="2023年",Score=9m}, new Experience{Date="2023-12-31",Score=0m},
+                    new Experience{Date="2024-02-29",Score=7m} } };
+            var scoped = new TrailSummary(TrailEntry.Read(new[]{mixed}),true,2024,null);
+            Require(scoped.Rated==1 && scoped.Average==7m && scoped.HighWorks==0 && scoped.PreviousCount==1 &&
+                scoped.PreviousAverage==0m && scoped.Highlights.Single().Ordinal==2 && mixed.Date=="2024/02/29",
+                "按每次体验独立过滤，混写日期不覆盖最近有效评分，也不影响上一年对照");
+            var state=new TrailState { Year=2027, Calendar=2027, Kind="书籍" };
+            state.SwitchBasis(true);
+            state.Year=2024; state.Calendar=2024;
+            Require(state.SwitchBasis(false) && state.Year==2027 && state.Calendar==2027 && !state.SwitchBasis(false)
+                && state.SwitchBasis(true) && state.Year==2024 && state.Calendar==2024 && state.Kind=="书籍",
+                "切换视图分别记住两个年份，保留作品类别");
+        }
+
         static void CheckTrails()
         {
+            CheckMonthlyTrails();
             CheckCreatorLabels();
             CheckBookSignatures();
             CheckHighCredits();
             CheckCreditSources();
             CheckEditionPaths();
             CheckScoreSlices();
-            int Parsed(string s) => TrailDate.Experienced(s).SortKey;
+            int Parsed(string s) => TrailDate.Flexible(s).SortKey;
             Require(Parsed("2024年")==20240000 && Parsed("2024")==20240000 && Parsed("2024 年 ３ 月")==20240300 &&
                 Parsed(" ２０２４ ／ ２ ／ ２９ ")==20240229 && Parsed("2024.02.29")==20240229 &&
-                Parsed("2024年2月29日")==20240229 && Parsed("2000-02-29")==20000229, "足迹保留日期原有精度和闰日");
+                Parsed("2024年2月29日")==20240229 && Parsed("2000-02-29")==20000229, "检索继续识别不同精度的日期和闰日");
             Require(new[]{"",null,"不记得","大三上","2023-2-29","1900/2/29","2024/0","2024/12/0","2025年12月32日",
                 "2023-2024","20241","2024年1月2日至3日","2024.2/9","2 024","2019年冬","0000","9999年13月"}
                 .All(t=>Parsed(t)==0), "无效日期与人生阶段不猜测年份");
@@ -771,12 +830,12 @@ namespace Journal {
             Require(y.WorkCount==3 && y.KindCounts.SequenceEqual(new[]{2,1,0}) && y.Entries.Length==4 &&
                 y.PreviousCount==1 && y.LongestStreak==3 && y.AgainCount==2 && y.Days.Count==3, "年度记录与去年计数互相独立");
             var x = new TrailSummary(entries,true,2024,null);
-            Require(x.Entries.Length==4 && x.MonthCount==3 && x.ExactCount==2 && x.Days.Count==2 &&
-                x.LongestStreak==2 && x.Highlights.Length==2 && x.Highlights[0].Work==b && x.Highlights[1].Score==6.5m,
-                "按体验筛选时没有日期回填，年、月、日逐级计数，高分取筛选内最近一次评分");
-            var u = new TrailSummary(entries,true,-1,null);
-            Require(u.Entries.Length==2 && u.Days.Count==0 && u.Stages.Any(g=>g.Name=="大三上") &&
-                u.Creators.Any(g=>g.Name=="AC/DC"),"文字体验时间单独列出，保留组合名称");
+            Require(x.Entries.Length==2 && x.MonthCount==2 && x.ExactCount==2 && x.Days.Count==2 &&
+                x.LongestStreak==2 && x.Highlights.Length==1 && x.Highlights[0].Work==b &&
+                x.KindCounts.SequenceEqual(new[]{1,1,0}) && x.Average==8m,
+                "按体验筛选时不回填，仅完整日期进入统计、评分和日历");
+            Require(all.Stages.Any(g=>g.Name=="大三上") && all.Creators.Any(g=>g.Name=="AC/DC") &&
+                !x.Years.Contains(TrailSummary.Undated),"记录足迹保留文字体验时间和组合名称");
             var books = new TrailSummary(entries,false,0,"书籍");
             Require(books.WorkCount==2 && books.Average==5.5m && books.Creators.Single(g=>g.Name=="乙").Works==2 &&
                 books.Creators.Single(g=>g.Name=="甲").Rows.Length==3 && all.Creators.Count(g=>g.Name=="甲")==2,
@@ -806,7 +865,7 @@ namespace Journal {
                 empty.Median==null && empty.PreviousAverage==null, "偶数和奇数中位数、分数细分、上一年零分");
             Require(Catalog.CreditNames("甲/乙、丙、乙").SequenceEqual(new[]{"甲","乙","丙"}) &&
                 Catalog.CreditNames("AC/DC；Simon & Garfunkel ; Kubrick, Stanley").Length==3 &&
-                u.Favorites("音乐",false).Count()==0 && u.Favorites("音乐",true).Count()==1,
+                all.Favorites("音乐",false).Count()==0 && all.Favorites("音乐",true).Count()==1,
                 "创作者拆分与作品库一致，未评分不标为偏爱");
             b.External.ReferenceEdition=false;
             b.Ratings.Add(Score("imdb","https://imdb.com/title/tt1234567",9,10,"2024-12-16"));
@@ -896,7 +955,7 @@ namespace Journal {
             localFilter.Prepare(2,250);
             Require(localFilter.Matches(new SearchText("纸船"),localTitle) && !localFilter.Matches(new SearchText("示例社"),localTitle),
                 "目录信息更新后筛选索引同步失效");
-            var cartoon=new Work{Kind="影视",Form="动漫",Title="茶屋",Score=8,Date="2024",
+            var cartoon=new Work{Kind="影视",Form="动漫",Title="茶屋",Score=8,Date="2024-09-01",
                 External=new Snapshot{Item=new MatchItem{Kind="影视",Form="动漫",Name="茶屋",Key="/bgm/901003",Bgm="901003"}}};
             string bgm="https://bgm.tv/subject/901003";
             var bgSaved=Score("Bangumi 番组计划",bgm,9,10,"2025-04-02");
@@ -923,7 +982,7 @@ namespace Journal {
             }
             Require(!CompareRelease("album")&&!CompareRelease("comp")&&CompareRelease("single"),
                 "旧资料卡缺少细分类时，单曲也不会混入专辑和合集的评分");
-            var bad = new Work{Kind="书籍",Creator="舟\ud800者\uffff",Title="旧书",Date="2003年",Score=8};
+            var bad = new Work{Kind="书籍",Creator="舟\ud800者\uffff",Title="旧书",Date="2003-11-01",Score=8};
             var legacyData=new TrailSummary(TrailEntry.Read(new[]{bad}),true,2003,null);
             Require(legacyData.WorkCount==1 && legacyData.Creators.Length==1 && Catalog.LookupCredit(bad.Creator)==null &&
                 Catalog.SearchKey(bad.Creator).Length>0 && bad.Creator=="舟\ud800者\uffff" && Data.DisplayText("𠮷野")== "𠮷野",
@@ -1062,10 +1121,10 @@ namespace Journal {
                 keyboard.Move(59,System.Windows.Input.Key.Home)==0 && keyboard.Move(0,System.Windows.Input.Key.End)==365 &&
                 keyboard.Move(365,System.Windows.Input.Key.Right)==365,"日历对辅助功能可见，键盘可跨空日期定位闰日及年末");
             var ranked=new TrailSummary(TrailEntry.Read(new[]{
-                new Work{Kind="书籍",Title="海棠",Date="2001",Creator="岚如",Score=9.6m},
-                new Work{Kind="书籍",Title="月色",Date="2001",Creator="岚如",Score=9.5m},
-                new Work{Kind="影视",Title="河谷",Date="2001",Creator="米兰",Score=8.8m},
-                new Work{Kind="音乐",Title="时针",Date="2001",Creator="渡舟",Score=8.7m}
+                new Work{Kind="书籍",Title="海棠",Date="2001-04-05",Creator="岚如",Score=9.6m},
+                new Work{Kind="书籍",Title="月色",Date="2001-04-05",Creator="岚如",Score=9.5m},
+                new Work{Kind="影视",Title="河谷",Date="2001-04-05",Creator="米兰",Score=8.8m},
+                new Work{Kind="音乐",Title="时针",Date="2001-04-05",Creator="渡舟",Score=8.7m}
             }),true,2001,null);
             var choices=YearPoster.Choices(ranked);
             Require(!YearPoster.Choices(timeline).Any() && choices.Length==3 &&
@@ -1074,7 +1133,7 @@ namespace Journal {
                 choices.First(g=>g.Heading=="各类最高分").Rows.Select(v=>v.Name).SequenceEqual(new[]{"海棠","河谷","时针"}),
                 "年度个人榜、分类最高分和创作者榜彼此独立，无评分时只显示统计");
             Work RatedMovie(string id, decimal score, decimal community) => new Work{
-                Title="不公开的试映"+id, Creator="虚构影人", Date="2002", Kind="影视", Form="电影", Score=score,
+                Title="不公开的试映"+id, Creator="虚构影人", Date="2002-05-06", Kind="影视", Form="电影", Score=score,
                 External=new Snapshot{Item=new MatchItem{Key="/imdb/"+id,Imdb=id,Kind="影视",Name="短片",Form="电影"},
                     Scores=new List<Rating>{new Rating{Site="IMDb",Value=community,Scale=10,Votes=33,
                         Date="2002-12-01",Url="https://www.imdb.com/title/"+id+"/"}}}};
@@ -1577,7 +1636,15 @@ namespace Journal {
             WaitForLibrary(root,()=>{ Layout(765);return Elements<Button>(root).Any(b=>AutomationProperties.GetName(b).StartsWith("查看足迹 · ")); });
             Click("‹  返回画像");
             WaitForLibrary(root,()=>{ Layout(765);return Distribution()!=null; });
-            Click("足迹概览");
+            Click("记录足迹");
+            bool Selected(string name) => Elements<Button>(root).Any(b=>AutomationProperties.GetName(b)==name &&
+                AutomationProperties.GetItemStatus(b)=="已选择");
+            WaitForLibrary(root,()=>{ Layout(765);return Selected("记录足迹"); });
+            Click("体验足迹");
+            WaitForLibrary(root,()=>{ Layout(765);return Selected("体验足迹"); });
+            Require(!Selected("记录足迹") && !Selected("审美画像"), "体验足迹单独切换");
+            Click("记录足迹");
+            WaitForLibrary(root,()=>{ Layout(765);return Selected("记录足迹"); });
             Layout(765);
             Click("全部作品");
             Layout(765);

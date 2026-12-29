@@ -21,6 +21,10 @@ namespace Journal
 
     static class Forms
     {
+        static FrameworkElement RecordTime(Work work, bool adding) => UI.T(adding
+            ? "记录时间以保存时为准。"
+            : "这次记录时间：" + Experience.When(work.RecordedAt ?? work.RecordedOn), 12, UI.Muted);
+
         internal static void SetTypes(ComboBox box, string kind, string value)
         {
             var options = new[]{WorkTypes.Auto}.Concat(WorkTypes.Options(kind)).ToList();
@@ -50,8 +54,10 @@ namespace Journal
                 w.Form = UI.Val(form)==WorkTypes.Auto ? null : UI.Val(form);
                 Data.Validate(w);
             };
+            bool adding = context.StartsWith("again/") || context.StartsWith("discovery/");
             var fields = UI.V(draft.Bar, UI.Field("体验时间（可留空，如高中时、2023年）", experienceDate),
-                UI.T("这次记录时间：" + Experience.When(w.RecordedAt ?? w.RecordedOn),12,UI.Muted),
+                EntryDate.UnderField(experienceDate, adding ? null : w),
+                RecordTime(w, adding),
                 UI.Pair(UI.Field("我的评分（0.0–10.0，可留空）", score), UI.Field("细分类", form)),
                 EntryRating.For(score), UI.Field("一句话短评", impression), UI.Field(JournalMedia.Reflection(w.Kind), notes), attachments);
             fields.Loaded += (o, e) => score.Focus();
@@ -64,9 +70,10 @@ namespace Journal
             var fields = ExperienceFields(owner, w, out var apply, out var draft, context,
                 context.StartsWith("again/") ? "再记一次" : context.StartsWith("history/") ? "历史手记" : "写手记");
             Editor ed = null;
-            ed = new Editor(owner, "写手记", w.Title + "   ·   " + w.Kind + "   ·   体验时间：" + Experience.TimeLabel(w.Date), () =>
+            ed = new Editor(owner, "写手记", w.Title + "   ·   " + w.Kind, () =>
             {
                 apply();
+                if (context.StartsWith("again/")) w.RecordedAt = Experience.Now;
                 save(w);
                 draft.Saved(ed);
             }, 700);
@@ -119,6 +126,7 @@ namespace Journal
                 {
                     if (!EntryMatch.Prepare(ed, v, out var confirmed)) return;
                     v = confirmed;
+                    v.RecordedAt = Experience.Now;
                 }
                 done(v);
                 draft.Saved(ed);
@@ -146,13 +154,12 @@ namespace Journal
                 });
             draft.Attach(ed);
             ed.Fields.Children.Add(draft.Bar);
-            ed.Fields.Children.Add(UI.T("这次记录时间：" + Experience.When(w.RecordedAt ?? w.RecordedOn),12,UI.Muted));
+            ed.Fields.Children.Add(RecordTime(w, add));
             ed.Fields.Children.Add(UI.Field("作品名称 *", title));
             ed.Fields.Children.Add(UI.Pair(UI.Field("类别", kind), formLabel));
             ed.Fields.Children.Add(creatorLabel);
-            date.ToolTip = "可留空，也可写“高中时”或“2023年”。";
             ed.Fields.Children.Add(UI.Pair(UI.Field("我的评分（0.0–10.0）", score), UI.Field("体验时间（可留空）", date)));
-            ed.Fields.Children.Add(EntryRating.For(score));
+            ed.Fields.Children.Add(UI.Pair(EntryRating.For(score), EntryDate.UnderField(date, add ? null : w)));
             ed.Fields.Children.Add(UI.Field("一句话短评", impression));
             ed.Fields.Children.Add(reflection);
             ed.Fields.Children.Add(attachments);

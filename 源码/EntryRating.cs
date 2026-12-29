@@ -14,7 +14,7 @@ namespace Journal
     {
         internal static FrameworkElement For(TextBox score)
         {
-            var image = new Image { Width = 135, Height = 24, Stretch = Stretch.Fill };
+            var image = new Image { Height = 24, Stretch = Stretch.Uniform };
             var hits = new UniformGrid { Rows = 1, Columns = 10 };
             var stars = new Grid { Width = 135, Height = 30, VerticalAlignment = VerticalAlignment.Center };
             stars.Children.Add(image);
@@ -66,13 +66,20 @@ namespace Journal
             Show();
             var clear = Name(Small("清空", () => Set(null)), "清空评分");
             clear.ToolTip = "清空后按未评分保存";
-            var bar = Desk.Wrap(stars, Name(Small("−0.1", () => Step(-0.1m)), "评分减0.1"),
-                Name(Small("+0.1", () => Step(0.1m)), "评分加0.1"), clear);
-            foreach (FrameworkElement item in bar.Children)
+            var controls = H(Name(Small("−0.1", () => Step(-0.1m)), "评分减0.1"),
+                Gap(Name(Small("+0.1", () => Step(0.1m)), "评分加0.1"), 3), Gap(clear, 3));
+            foreach (Button button in controls.Children) button.Padding = new Thickness(4, 5, 4, 5);
+            var bar = Desk.Wrap(stars, controls);
+            stars.Margin = new Thickness(0, 2, 4, 2);
+            controls.Margin = new Thickness(0, 2, 0, 2);
+            // Fit the date shortcuts in the other column. On a narrow window,
+            // wrap the three controls as a unit and keep the star targets usable.
+            bar.SizeChanged += (s,e) =>
             {
-                item.Margin = new Thickness(0, 2, 4, 2);
-                if (item is Button button) button.Padding = new Thickness(6, 5, 6, 5);
-            }
+                var width = Math.Floor(e.NewSize.Width) - stars.Margin.Right;
+                var room = width - Math.Ceiling(controls.DesiredSize.Width);
+                stars.Width = Math.Max(0, Math.Min(135, room >= 85 ? room : width));
+            };
             return Gap(bar, 0, -6, 0, 8);
         }
     }

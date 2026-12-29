@@ -19,10 +19,11 @@ namespace Journal
         {
             var years = summary.Timeline;
             var content = V();
+            bool experience = summary.ByExperience;
             if (years.Length == 0)
             {
-                content.Children.Add(T("还没有明确的年份", 17, Ink, true));
-                content.Children.Add(Gap(T("可以切换顶部时间依据，或在作品详情里补充体验年份。现有内容仍计入全部时间。", 13, Muted), 0, 9));
+                content.Children.Add(T("还没有明确的记录日期", 17, Ink, true));
+                content.Children.Add(Gap(T("这些手记保留在全部时间里。有完整体验日期的作品可以在“体验足迹”中查看。", 13, Muted), 0, 8));
                 return Card(content);
             }
             var panel = new ContentControl();
@@ -31,7 +32,7 @@ namespace Journal
             picker.Visibility = years.Length > 1 ? Visibility.Visible : Visibility.Collapsed;
             picker.MinWidth = 98;
             picker.MaxDropDownHeight = 300;
-            var heading = T("年度足迹", 17, Ink, true);
+            var heading = T("", 17, Ink, true);
             var note = Line("", 12, Muted);
             var only = Small("只看这一年", () => { state.Year = year.Year; Refilter(); });
             only.Visibility = summary.Year == TrailSummary.All && (years.Length > 1 || summary.Unplaced > 0) ?
@@ -49,15 +50,16 @@ namespace Journal
             void Show()
             {
                 state.Calendar = year.Year;
-                heading.Text = year.Year + "年 · 月度足迹";
-                string total = $"{year.WorkCount} 部作品，{year.Count} 次体验";
-                note.Text = total + (year.Days.Count > 0 ? $"，有足迹的日子共 {year.Days.Count} 天" : "");
-                note.ToolTip = total;
+                heading.Text = year.Year + (experience ? "年 · 月度体验足迹" : "年 · 月度记录足迹");
+                string total = $"{year.WorkCount}部作品  ·  " + year.Frequency(year.Count);
+                note.Text = total + $"  ·  共{year.Days.Count}天";
+                note.ToolTip = experience ? "只统计用日期按钮或按 yyyy-MM-dd 填写的有效体验日期。" :
+                    "以每次写下手记的日期为准，补记也算在写下的当天。";
                 var chart = V();
                 if (year.KnownMonth > 0) chart.Children.Add(Months(year));
                 if (year.Days.Count > 0)
                 {
-                    string usual = $"足迹日历  ·  {year.Exact} 次有完整日期";
+                    string usual = experience ? $"体验日历  ·  {year.Exact}次体验" : $"记录日历  ·  {year.Exact}条记录";
                     var tip = Line(usual, 12, Muted);
                     var calendar = new FootprintCalendar(year, text =>
                     {
@@ -66,12 +68,6 @@ namespace Journal
                     }, day => Inspect(TrailFilter.Day(day)));
                     chart.Children.Add(Gap(Ends(tip, calendar.Legend()), 0, 12, 0, 6));
                     chart.Children.Add(calendar);
-                }
-                if (year.Exact != year.Count)
-                {
-                    string msg = year.KnownMonth == 0 ? "这些体验只填写了年份，未分配到具体月份。" :
-                        $"有 {year.Count - year.KnownMonth} 次只记到年，{year.KnownMonth - year.Exact} 次只记到月。";
-                    chart.Children.Add(Gap(T(msg, 12, Muted), 0, 8));
                 }
                 panel.Content = chart;
             }
@@ -87,11 +83,11 @@ namespace Journal
                 var archive = new WrapPanel();
                 foreach (var y in years.Take(12))
                 {
-                    var jump = Small($"{y.Year} 年 · {y.Count} 次", () => { state.Year = y.Year; Refilter(); });
+                    var jump = Small($"{y.Year}年 · {y.Frequency(y.Count)}", () => { state.Year = y.Year; Refilter(); });
                     jump.ToolTip = $"只看{y.Year}年 · {y.WorkCount} 部作品";
                     archive.Children.Add(Gap(jump, 0, 7, 7));
                 }
-                var expand = new Expander { Header = years.Length > 12 ? "近12个有记录的年份" : "历年体验次数", Content = archive };
+                var expand = new Expander { Header = years.Length > 12 ? "近12个有足迹的年份" : experience ? "历年体验次数" : "历年记录次数", Content = archive };
                 content.Children.Add(Gap(expand, 0, 10));
             }
             return Card(content);
@@ -123,7 +119,7 @@ namespace Journal
                 number.Height = 18;
                 if (count > 999) number.FontSize = count > 99999 ? 9 : 10;
                 number.TextAlignment = TextAlignment.Center;
-                string label = $"{year.Year}年{month}月 · {count}次体验";
+                string label = $"{year.Year}年{month}月 · {year.Frequency(count)}";
                 var area = new Grid { Height = 94 };
                 var stack = V(number, plot);
                 stack.VerticalAlignment = VerticalAlignment.Bottom;
@@ -173,8 +169,8 @@ namespace Journal
             days = DateTime.IsLeapYear(year.Year) ? 366 : 365;
             weeks = (start + days + 6) / 7;
             keyboard = year.Days.Count == 0 ? 0 : (year.Days.Keys.Min() - first).Days;
-            scale = (Night ? new[] { "#2B3C38", "#395C50", "#4B8671", "#76B497", "#B6DEC2" } :
-                new[] { "#EDF0E9", "#CEE3D2", "#91C0A6", "#4C9277", "#225C4D" }).Select(B).ToArray();
+            scale = (Night ? new[] { "#2B3C38", "#4C7B68", "#64A085", "#89C4A5", "#B6E5CA" } :
+                new[] { "#EDF0E9", "#9ACAB1", "#60A48B", "#38806A", "#174E41" }).Select(B).ToArray();
             focus = new Pen(B(Rust), 1.6);
             labels = new[] { "一", "三", "五", "日" }.Select(s => new FormattedText(s,
                 CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, new Typeface("Microsoft YaHei UI"), 10,
@@ -239,7 +235,7 @@ namespace Journal
         {
             int index = hover >= 0 ? hover : IsKeyboardFocused ? keyboard : -1;
             string text = index < 0 ? null : first.AddDays(index).ToString("yyyy年M月d日", CultureInfo.InvariantCulture) +
-                "  ·  " + Count(index) + " 次体验";
+                "  ·  " + year.Frequency(Count(index));
             describe(text);
             Cursor = hover >= 0 && Count(hover) > 0 ? Cursors.Hand : Cursors.Arrow;
             AutomationProperties.SetName(this, text ?? year.Year + "年足迹日历");

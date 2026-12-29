@@ -7,7 +7,7 @@ using System.Threading;
 
 namespace Journal
 {
-    // A year or a month is useful on its own. Never invent January 1 for an imprecise date.
+    // Only a canonical day qualifies for statistics. Text and partial dates remain searchable.
     internal readonly struct TrailDate
     {
         internal readonly int Year, Month, Day;
@@ -32,11 +32,19 @@ namespace Journal
             return default;
         }
 
+        internal static TrailDate Experienced(string value)
+        {
+            if (value == null || value.Length != 10 ||
+                !DateTime.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day))
+                return default;
+            return new TrailDate(day.Year, day.Month, day.Day);
+        }
+
         static readonly Regex datePattern = new Regex(
             @"^(?<y>[0-9]{4})(?:年(?:(?<m>[0-9]{1,2})月(?:(?<d>[0-9]{1,2})[日号]?)?)?|(?<s>[-/.])(?<m>[0-9]{1,2})(?:\k<s>(?<d>[0-9]{1,2}))?)?$",
             RegexOptions.CultureInvariant);
         static readonly Regex gaps = new Regex(@"\s+");
-        internal static TrailDate Experienced(string value)
+        internal static TrailDate Flexible(string value)
         {
             if (!Data.Filled(value) || value.Length > 100) return default;
             var text = value.Trim();
@@ -61,7 +69,7 @@ namespace Journal
         internal readonly Work Work;
         internal readonly int Ordinal;
         internal readonly decimal? Score;
-        internal readonly TrailDate Recorded, Experienced;
+        internal readonly TrailDate Recorded, Experienced, SearchDate;
         internal readonly string When, Writing, Impression;
         internal readonly IReadOnlyList<JournalAttachment> Media;
         internal readonly bool HasText;
@@ -73,7 +81,8 @@ namespace Journal
             Score = entry.Score;
             When = entry.Date?.Trim();
             Recorded = TrailDate.Recorded(entry.RecordedAt, entry.RecordedOn);
-            Experienced = TrailDate.Experienced(When);
+            Experienced = TrailDate.Experienced(entry.Date);
+            SearchDate = Experienced.Exact ? Experienced : TrailDate.Flexible(When);
             Writing = entry.Notes;
             Impression = entry.Impression;
             Media = entry.Attachments;
@@ -248,6 +257,8 @@ namespace Journal
     {
         internal readonly int Year;
         internal readonly int Count, WorkCount, KnownMonth, Exact;
+        internal readonly bool ByExperience;
+        internal string Frequency(int n) => ByExperience ? $"{n}次体验" : $"{n}条记录";
         internal readonly int[,] Counts = new int[12, 3];
         internal readonly int[] Months = new int[12];
         internal readonly Dictionary<DateTime, int> Days = new Dictionary<DateTime, int>();
@@ -255,6 +266,7 @@ namespace Journal
         internal TrailYear(int year, IEnumerable<TrailEntry> rows, bool experience)
         {
             Year = year;
+            ByExperience = experience;
             var works = new HashSet<Work>();
             foreach (var row in rows)
             {
@@ -376,7 +388,9 @@ namespace Journal
             ByExperience = experience;
             JoinCredits = joinCredits;
             Kind = kind;
-            var years = all.Select(x => Date(x).Year).Distinct().OrderByDescending(y => y)
+            // Scope the source before building year options, comparisons, per-kind totals and reports.
+            var scope = experience ? all.Where(x => x.Experienced.Exact) : all;
+            var years = scope.Select(x => Date(x).Year).Distinct().OrderByDescending(y => y)
                 .Select(y => y == 0 ? Undated : y).ToList();
             years.Insert(0, All);
             Years = years.ToArray();
@@ -388,7 +402,7 @@ namespace Journal
             var previousWorks = new HashSet<Work>();
             decimal previousTotal = 0;
             int previousRated = 0;
-            foreach (var x in all)
+            foreach (var x in scope)
             {
                 token.ThrowIfCancellationRequested();
                 var date = Date(x);
@@ -434,7 +448,7 @@ namespace Journal
             Creators = GroupCreators(perWork, joinCredits, token);
             Forms = Ranked(Entries.GroupBy(x => new { x.Kind, Name = Form(x.Work) }).Select(g =>
                 new TrailGroup(g.Key.Name, g.Key.Kind, g)));
-            Stages = Entries.Where(x => x.Experienced.Year == 0 && Data.Filled(x.When))
+            Stages = Entries.Where(x => x.SearchDate.Year == 0 && Data.Filled(x.When))
                 .GroupBy(x => x.When).Select(g => new TrailGroup(g.Key, null, g))
                 .OrderByDescending(g => g.Rows.Length).ThenBy(g => g.Name, StringComparer.Ordinal).ToArray();
             token.ThrowIfCancellationRequested();
