@@ -117,7 +117,7 @@ namespace Journal
         }
 
         static MatchItem ListCandidate(Pick p) =>
-            WithListLink(p, p.Item == null ? LocalItem(p) : Data.Copy(p.Item));
+            WithListLink(p, p.Item == null ? LocalItem(p) : LibraryItemCopy(p.Item));
 
         internal static bool ConflictingKeys(string a, string b, string kind)
         {

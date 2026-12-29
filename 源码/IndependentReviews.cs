@@ -28,7 +28,10 @@ namespace Journal
             var category=m.Kind=="书籍"?"book":m.Kind=="音乐"?"music":"movie";
             var data=await Get(Neo+"/api/catalog/search?category="+category+"&query="+E(m.Name),t).ConfigureAwait(false);
             var rows=Rows(data).Select(r=>new {row=r,item=FromNeo(r)}).Where(x=>x.item!=null).ToList();
-            var linked=rows.Select(x=>x.item).FirstOrDefault(x=>SameCatalogEdition(m,x));
+            var matches=rows.Select(x=>x.item).Where(x=>SameCatalogEdition(m,x))
+                .GroupBy(x=>x.Key).Select(g=>g.First()).Take(2).ToList();
+            if(matches.Count>1)return;
+            var linked=matches.SingleOrDefault();
             bool related=linked==null;
             if (related)
             {

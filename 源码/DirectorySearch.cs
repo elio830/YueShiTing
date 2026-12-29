@@ -25,13 +25,66 @@ namespace Journal
             using(var b=CancellationTokenSource.CreateLinkedTokenSource(parent)) { b.CancelAfter(TimeSpan.FromSeconds(seconds));
                 return await Partial(()=>run(b.Token),parent).ConfigureAwait(false); }
         }
+        static readonly char[] nameSeparators={' ','.','\t','\u00a0','\u3000'};
+        static readonly char[] givenSeparators=nameSeparators.Concat(new[]{'-'}).ToArray();
+        // Never match "K. Kurosawa" on the K inside the surname itself. Only a
+        // spelled-out surname and the ordered initials of the given names count.
+        // A suggestion scores below 4 so online name checks remain available.
+        static int InitialRank(SearchText query,CreatorHit hit,NameTerms terms)
+        {
+            string family=query.InitialSurname;
+            if(Array.IndexOf(terms.Keys,query.Key)>=0)return 8;
+            bool alias=Array.IndexOf(terms.Keys,family)>=0;
+            // Do not initialize fuzzy spelling indexes just to test initials.
+            bool possible=alias;
+            foreach(var key in terms.Keys)
+            {
+                if(key.Length<=family.Length)continue;
+                if(key.StartsWith(family,StringComparison.Ordinal) || key.EndsWith(family,StringComparison.Ordinal) ||
+                    SearchText.LatinSpelling(key).EndsWith(family,StringComparison.Ordinal)){possible=true;break;}
+            }
+            if(!possible)return 0;
+            int count=query.Key.Length-family.Length;
+            bool Matches(string name,bool original)
+            {
+                int split=name.LastIndexOfAny(nameSeparators);
+                if(split<=0)return false;
+                string last=PersonKey(name.Substring(split+1));
+                if(last!=family && SearchText.LatinSpelling(last)!=family &&
+                    // A verified alternative surname can differ by a spelling
+                    // variant, e.g. Dostoevsky and Dostoyevsky.
+                    !(alias && original && new SearchText(family).Near(last)>0))return false;
+                var words=name.Substring(0,split).Split(givenSeparators,StringSplitOptions.RemoveEmptyEntries);
+                if(words.Length<count)return false;
+                for(int i=0;i<count;i++)if(PersonKey(words[i]).FirstOrDefault()!=query.Key[i])return false;
+                return true;
+            }
+            foreach(var raw in hit.Names())
+            {
+                var name=UnlabelledName(raw);
+                int comma=name.IndexOf(',');
+                if(comma>0 && name.IndexOf(',',comma+1)<0)
+                    name=name.Substring(comma+1)+" "+name.Substring(0,comma);
+                if(Matches(name,raw==hit.Original))return 3;
+                if(raw==hit.Original && PublishedDirectorSpelling(hit)!=null)
+                {
+                    int first=name.IndexOf(' ');
+                    if(first>0 && Matches(name.Substring(first+1)+" "+name.Substring(0,first),false))return 3;
+                }
+            }
+            return 0;
+        }
         internal static int PersonRank(SearchText query,CreatorHit h)
         {
             if(query.Key.Length==0)return 0;
             var terms=CreatorNames(h);
+            if(query.InitialSurname!=null && (h.Kind=="影视" || h.Kind=="书籍"))
+                return InitialRank(query,h,terms);
             int rank=2*query.Rank(terms.Keys);
-            if(rank<8 && terms.Hints.Length>0)rank=Math.Max(rank,Math.Min(7,2*query.Rank(terms.Hints)));
-            return rank>0?rank:query.Near(terms.Parts);
+            if(rank==8)return rank;
+            var suggestions=terms.Suggestions.Value;
+            if(suggestions.Hints.Length>0)rank=Math.Max(rank,Math.Min(7,2*query.Rank(suggestions.Hints)));
+            return rank>0?rank:query.Near(suggestions.Parts);
         }
         // Preserve original spellings for people whose page has no English or Chinese label.
         static async Task<List<Json>> PersonEntities(IEnumerable<string> ids,string language,CancellationToken token)
@@ -213,10 +266,17 @@ namespace Journal
             if(text.Reference!=null)return ReferenceMatch(text.Reference,m)?12:0;
             var titles=Titles(m).Select(SearchText.TitleKey).ToArray();
             if(Array.IndexOf(titles,text.Key)>=0 && (!text.HasCredit || Titles(m).Any(text.LiteralTitle)))return 8;
+            return ScoreTerms(text,m,titles,WorkCreators(m),SearchHints(m.SearchAliases,titles));
+        }
+        static string[] WorkCreators(MatchItem m)
+        {
             var creators=LookupNames(m.Who,m.Kind,true);
-            if(m.Kind=="书籍")creators=creators.Concat(new[]{m.Publisher,m.Translator}.Where(Data.Filled).Select(SearchKey)).ToArray();
+            return m.Kind=="书籍" ? creators.Concat(new[]{m.Publisher,m.Translator}.Where(Data.Filled).Select(SearchKey)).ToArray() : creators;
+        }
+        static int ScoreTerms(SearchText text,MatchItem m,string[] titles,string[] creators,string[] hints)
+        {
             if(text.HasCredit && Titles(m).Any(name=>text.SpacedQuote(name,creators)))return 8;
-            return text.WorkRank(titles,creators,SearchHints(m.SearchAliases,titles));
+            return text.WorkRank(titles,creators,hints);
         }
         static async Task<List<MatchItem>> NeoPage(string q,string kind,string category,CancellationToken t,int seconds)
         {

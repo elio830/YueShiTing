@@ -186,5 +186,24 @@ namespace Journal
             }
             return found.ToArray();
         }
+
+        // Called through the same serialized worker as Find. Keep at most six
+        // candidates per rank and preserve the existing order within each rank.
+        internal (int Count,Work[] Rows) Shortlist(string text,CancellationToken token)
+        {
+            var hits=Find(null,text,0,WorkTypes.All,token);
+            const int limit=6;
+            var ranks=new List<Work>[] {new List<Work>(),new List<Work>(),new List<Work>(),new List<Work>()};
+            var key=Key(text);
+            foreach(var work in hits)
+            {
+                token.ThrowIfCancellationRequested();
+                var title=Key(work.Title);
+                int rank=title==key ? 0 : title.StartsWith(key,StringComparison.Ordinal)?1:title.Contains(key)?2:3;
+                if(ranks[rank].Count<limit)ranks[rank].Add(work);
+                if(ranks[0].Count==limit)break;
+            }
+            return (hits.Length,ranks.SelectMany(bucket=>bucket).Take(limit).ToArray());
+        }
     }
 }

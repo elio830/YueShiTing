@@ -135,9 +135,9 @@ namespace Journal
         internal static bool LocalLinkOnly(string key) => key.StartsWith("/rym/") ||
             key.StartsWith("/ebook/") || key.StartsWith("/apple/") || key.StartsWith("/song/");
 
-        static async Task<List<MatchItem>> ResolveReference(string key,string kind,CancellationToken t)
+        static async Task<List<MatchItem>> ResolveReference(string key,string kind,CancellationToken t,Action<List<MatchItem>> firstOnline,List<MatchItem> local)
         {
-            var result=await Task.Run(()=>LocalReference(key,kind,t),t).ConfigureAwait(false);
+            var result=local ?? await Task.Run(()=>LocalReference(key,kind,t),t).ConfigureAwait(false);
             t.ThrowIfCancellationRequested();
             if(key=="" || PublicOptions.Offline || result.Count>0 && !key.StartsWith("/isbn/"))return result;
             var parts=key.Split('/');
@@ -165,7 +165,7 @@ namespace Journal
             else if((parts[1]=="mb" || parts[1]=="recording") && Accept("音乐"))Source("musicbrainz.org",ct=>DirectItem(ct));
             else if(Data.Kinds.Any(k=>Accept(k) && NeoKey(key,k)))Source("neodb.social",ct=>DirectItem(ct));
 
-            // The URL, tracking parameters and fragments never leave this process. Only typed IDs and validated store regions reach the existing catalog APIs.
+            // The URL, tracking parameters and fragments never leave this process. Only typed IDs reach the existing catalog APIs.
             async Task<List<MatchItem>> DirectItem(CancellationToken token)
             {
                 MatchItem m;
@@ -186,6 +186,26 @@ namespace Journal
                 if(m==null || !Accept(m.Kind) || !ReferenceMatch(key,m))return new List<MatchItem>();
                 m.Validate(m.Kind);
                 return new List<MatchItem>{m};
+            }
+            // An ISBN or IMDb ID must match exactly before it can appear. Show the
+            // first verified hits while slower sources finish, keeping source priority
+            // and deduplication identical for the final result and the saved page.
+            if(firstOnline!=null && jobs.Count>1)
+            {
+                var pending=new List<Task<List<MatchItem>>>(jobs);
+                var preview=result.Select(CopyCandidate).ToList();
+                while(pending.Count>1)
+                {
+                    var done=await Task.WhenAny(pending).ConfigureAwait(false);
+                    pending.Remove(done);
+                    var rows=await done.ConfigureAwait(false);
+                    t.ThrowIfCancellationRequested();
+                    int count=preview.Count;
+                    foreach(var m in rows)
+                        if(Accept(m.Kind) && ReferenceMatch(key,m) && !preview.Any(old=>SameResult(old,m)))
+                            preview.Add(CopyCandidate(m));
+                    if(preview.Count!=count)firstOnline(preview.Select(CopyCandidate).ToList());
+                }
             }
             foreach(var m in (await Task.WhenAll(jobs).ConfigureAwait(false)).SelectMany(items=>items))
                 if(Accept(m.Kind) && ReferenceMatch(key,m) && !result.Any(old=>SameResult(old,m)))result.Add(m);

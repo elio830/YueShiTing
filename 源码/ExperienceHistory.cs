@@ -11,12 +11,7 @@ namespace Journal
     {
         internal FrameworkElement CompactStars(decimal? score)
         {
-            var row = new ContentPresenter
-            {
-                Content = Row.Stars(score),
-                ContentTemplate = (DataTemplate)FindResource("RatingStars")
-            };
-            return new Viewbox { Width = 78, Height = 14, Child = row, IsHitTestVisible = false };
+            return new Image { Width=78, Height=14, Source=CardArtwork.Rating(score), IsHitTestVisible=false };
         }
 
         // Decode attachments for one page of earlier records at a time. Keep edit

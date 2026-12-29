@@ -37,7 +37,19 @@ namespace Journal
         };
         internal static string ColorFor(string color) => Night && nightColors.TryGetValue(color,out var dark) ? dark : color;
 
-        public static Brush B(string c) => (Brush)new BrushConverter().ConvertFromString(ColorFor(c));
+        static readonly Dictionary<string,Brush> brushes = new Dictionary<string,Brush>();
+        public static Brush B(string c)
+        {
+            string color = ColorFor(c);
+            lock (brushes)
+            {
+                if (brushes.TryGetValue(color,out var brush)) return brush;
+                brush = (Brush)new BrushConverter().ConvertFromString(color);
+                brush.Freeze();
+                if (brushes.Count<256) brushes.Add(color,brush);
+                return brush;
+            }
+        }
 
         public static void Resources(Application app, bool night = false)
         {
@@ -279,9 +291,7 @@ namespace Journal
             return brush;
         }
 
-        public static FrameworkElement Icon(string name, string color, double size = 19)
-        {
-            var paths = new System.Collections.Generic.Dictionary<string, string>
+        static readonly Dictionary<string,string> paths = new Dictionary<string,string>
             {
                 {
                     "all",
@@ -324,9 +334,18 @@ namespace Journal
                     "M16,16 L22,22 M18,10 A8,8 0 1 1 2,10 A8,8 0 1 1 18,10"
                 }
             };
+        static readonly Dictionary<string,Geometry> icons = new Dictionary<string,Geometry>();
+        public static FrameworkElement Icon(string name, string color, double size = 19)
+        {
+            if (!icons.TryGetValue(name,out var data))
+            {
+                data = Geometry.Parse(paths[name]);
+                data.Freeze();
+                icons.Add(name,data);
+            }
             return new Path
             {
-                Data = Geometry.Parse(paths[name]),
+                Data = data,
                 Stroke = B(color),
                 StrokeThickness = 1.6,
                 StrokeStartLineCap = PenLineCap.Round,

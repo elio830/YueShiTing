@@ -56,6 +56,32 @@ namespace Journal
             return false;
         }
 
+        // Show the matching part of the note, even when a short review exists.
+        internal static string Excerpt(TrailEntry entry, string input)
+        {
+            string text = Data.Filled(entry.Impression) ? entry.Impression : entry.Writing;
+            if (!Data.Filled(text)) return "";
+            int hit = 0;
+            if (Data.Filled(input))
+            {
+                string term = input.Split((char[])null, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+                if (Data.Filled(term))
+                {
+                    foreach (var field in new[] { entry.Impression, entry.Writing })
+                    {
+                        int i = field?.IndexOf(term, StringComparison.OrdinalIgnoreCase) ?? -1;
+                        if (i >= 0) { text = field; hit = i; break; }
+                    }
+                }
+            }
+            int start = Math.Max(0, hit - 10);
+            if (start > 0 && char.IsLowSurrogate(text[start])) start--;
+            int end = Math.Min(text.Length, start + 120);
+            if (end < text.Length && char.IsHighSurrogate(text[end - 1])) end--;
+            return (start > 0 ? "…" : "") + text.Substring(start, end - start).Replace('\r', ' ').Replace('\n', ' ')
+                + (end < text.Length ? "…" : "");
+        }
+
         bool ContainsAll(string a, string b = null, string c = null)
         {
             bool Has(string field, string word) => field?.IndexOf(word, StringComparison.OrdinalIgnoreCase) >= 0;
@@ -105,10 +131,11 @@ namespace Journal
             {
                 state.ResetSelection();
                 state.Scroll = scroll.VerticalOffset;
+                state.HighOnly = state.Portrait && filter.CreatorKind != null && !state.ByTotal;
             }
             state.Filter = filter;
             body.Children.Clear();
-            var back = Small("‹  返回足迹", Overview);
+            var back = Small(state.Portrait ? "‹  返回画像" : "‹  返回足迹", Overview);
             back.HorizontalAlignment = HorizontalAlignment.Left;
             var label = Line(filter.Title, 23, Ink, true);
             var actions = H();
@@ -144,9 +171,9 @@ namespace Journal
             At(paging, previous, 0); At(paging, pager, 1); At(paging, next, 2);
             FrameworkElement context = info;
             var creator = filter.Creator(summary);
-            if (creator != null)
+            if (creator != null || filter.PerWork)
             {
-                var high = Name(new CheckBox { Content = $"只看高分作品（{creator.HighWorks}）",
+                var high = Name(new CheckBox { Content = creator != null ? $"只看高分作品（{creator.HighWorks}）" : "只看高分作品",
                     IsChecked = state.HighOnly, Foreground = B(Ink), FontSize = 13,
                     ToolTip = $"每部只显示所选时段内最后一次打分超过{TrailEntry.CutoffText}分的记录。" }, "只看高分作品");
                 void ApplyHighOnly(object sender, RoutedEventArgs args)
@@ -185,9 +212,10 @@ namespace Journal
                 const int step = 10;
                 int max = Math.Max(0, (showing.Length - 1) / step);
                 state.Page = Math.Max(0, Math.Min(state.Page, max));
+                previous.Visibility = next.Visibility = max == 0 ? Visibility.Collapsed : Visibility.Visible;
                 previous.IsEnabled = state.Page > 0;
                 next.IsEnabled = state.Page < max;
-                pager.Text = showing.Length + (site == null && !state.HighOnly ? " 次体验" : " 部作品") +
+                pager.Text = showing.Length + (site == null && !state.HighOnly && !filter.PerWork ? " 次体验" : " 部作品") +
                     (max == 0 ? "" : $"  ·  {state.Page + 1} / {max + 1} 页");
                 body.Children.Clear();
                 if (site != null)
@@ -203,6 +231,11 @@ namespace Journal
                     var when = "体验于 " + (Data.Filled(row.When) ? row.When : "未填写") +
                         "   ·   记录于 " + row.Recorded.Label;
                     var title = V(bold, Gap(Line(detail, 12, Muted), 0, 3), Gap(Line(when, 12, Muted), 0, 3));
+                    if (filter == TrailFilter.Writing || state.Scope == TrailArea.Writing && Data.Filled(value.Text))
+                    {
+                        var excerpt = TrailQuery.Excerpt(row, state.Scope == TrailArea.Writing ? value.Text : null);
+                        if (Data.Filled(excerpt)) title.Children.Add(Gap(Line(excerpt, 13, GreenText), 0, 5));
+                    }
                     string score = Data.ScoreText(row.Score);
                     var scoreText = T(score, row.Score.HasValue ? 19 : 13, row.Score.HasValue ? Rust : Muted, true);
                     scoreText.HorizontalAlignment = HorizontalAlignment.Right;
@@ -250,7 +283,17 @@ namespace Journal
                     previous.IsEnabled = next.IsEnabled = false;
                     body.IsEnabled = false;
                     pager.Text = "正在筛选…";
+                    if (filter == TrailFilter.Search && text.Length == 0)
+                    {
+                        // Do not populate a second copy of the unfiltered library.
+                        body.Children.Clear();
+                        body.IsEnabled = true;
+                        previous.Visibility = next.Visibility = Visibility.Collapsed;
+                        pager.Text = "输入关键词，查找所选范围内的历次体验";
+                        return;
+                    }
                     if (typing && text.Length > 0) await Task.Delay(30, token);
+                    if (token.IsCancellationRequested || query != value || stopped) return;
                     var source = rows;
                     if (source == null)
                     {

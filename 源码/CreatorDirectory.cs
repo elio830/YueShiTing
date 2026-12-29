@@ -167,8 +167,17 @@ namespace Journal
                 KeepAliases(saved,other);
                 if(!Data.Filled(saved.Year) && Data.Filled(other.Year))saved.Year=other.Year;
             }
-            string Stable(Pick p)=>Guid.TryParseExact(p.Item?.MusicGroup,"D",out var groupId)?
-                "https://musicbrainz.org/release-group/"+groupId.ToString("D"):First(p.Item?.Key,Is(p.Url,@"^https://(?:musicbrainz\.org/(release-group|recording)/[0-9a-f-]{36}|www\.wikidata\.org/wiki/Q[1-9]\d{0,12})$")?p.Url:null);
+            bool Recording(string key)=>key!=null && (key.StartsWith("/song/",StringComparison.Ordinal) ||
+                key.StartsWith("/recording/",StringComparison.Ordinal));
+            string Stable(Pick p)
+            {
+                // Use the same validated subject as list lookup. A general chart
+                // URL is never an ID. A song has its own ID even on a shared album.
+                var subject=p.SubjectKey();
+                if(p.Track && Recording(subject))return subject;
+                if(Guid.TryParseExact(p.Item?.MusicGroup,"D",out var group) && group!=Guid.Empty)return "/mb/"+group.ToString("D");
+                return subject ?? p.Item?.Key ?? "";
+            }
             foreach(var p in source)
             {
                 var id=Stable(p);
@@ -181,10 +190,8 @@ namespace Journal
                 if(id.Length!=0)ids[id]=p;
                 var key=(p.Album?"专辑":p.Form)+"|"+SearchKey(p.Title);
                 if(!names.TryGetValue(key,out var group))names[key]=group=new List<Pick>();
-                bool Recording(Pick item)=>item.Item?.Key?.StartsWith("/song/")==true ||
-                    item.Url?.StartsWith("https://musicbrainz.org/recording/",StringComparison.Ordinal)==true;
                 var other=group.FirstOrDefault(x=>(id.Length==0 || Stable(x).Length==0) &&
-                    (!p.Track || Recording(x)==Recording(p)) &&
+                    (!p.Track || Recording(x.SubjectKey())==Recording(p.SubjectKey())) &&
                     (!Data.Filled(x.Year) || !Data.Filled(p.Year) || x.Year==p.Year));
                 if(other==null){group.Add(p);rows.Add(p);}
                 else if(id.Length!=0)
@@ -222,7 +229,12 @@ namespace Journal
                 }
                 bool SameBook(Pick a,Pick b)
                 {
-                    var x=a.Item;var y=b.Item;
+                    // A chart can store only the subject URL. Distinct editions
+                    // must survive even if their title, author and year all match.
+                    var left=a.SubjectKey();var right=b.SubjectKey();
+                    if(ConflictingKeys(left,right,"书籍"))return false;
+                    var x=a.Item ?? (left==null?null:ListCandidate(a));
+                    var y=b.Item ?? (right==null?null:ListCandidate(b));
                     bool Edition(MatchItem m)=>m!=null && (m.Key?.StartsWith("/edition/")==true ||
                         DoubanBook(m) || NeoKey(m.Key,"书籍") || Data.Filled(m.Isbn));
                     bool Work(MatchItem m)=>m?.Key?.StartsWith("/ol/")==true || m?.Key?.StartsWith("/wd/")==true;
@@ -241,6 +253,7 @@ namespace Journal
                 }
                 IEnumerable<string> BookKeys(Pick p)
                 {
+                    if(p.SubjectKey() is string subject)yield return "id:"+subject;
                     if(Data.Filled(p.Item?.Wikidata))yield return "wd:"+p.Item.Wikidata;
                     if(Data.Filled(p.Item?.Ol))yield return "ol:"+p.Item.Ol;
                     foreach(var title in TitlesFor(p))yield return "n:"+title;
@@ -273,6 +286,7 @@ namespace Journal
             var seen=new Dictionary<string,List<Pick>>();
             IEnumerable<string> FilmKeys(Pick p)
             {
+                if(p.SubjectKey() is string subject)yield return "id:"+subject;
                 if(Data.Filled(p.Imdb))yield return "i:"+p.Imdb;
                 if(Data.Filled(p.Item?.Wikidata))yield return "w:"+p.Item.Wikidata;
                 if(Data.Filled(p.Url) && p.Url.StartsWith("https://www.wikidata.org/wiki/Q"))yield return "w:"+p.Url.Substring(p.Url.LastIndexOf('/')+1);
@@ -281,7 +295,8 @@ namespace Journal
             }
             bool SameFilm(Pick x,Pick y)
             {
-                if(WorkTypes.ConflictingForms(x.Kind,x.Form,y.Form))return false;
+                if(WorkTypes.ConflictingForms(x.Kind,x.Form,y.Form) ||
+                    ConflictingKeys(x.SubjectKey(),y.SubjectKey(),"影视"))return false;
                 if(x.Item!=null && y.Item!=null && LinkConflict(x.Item,y.Item))return false;
                 string Wiki(Pick p)=>First(p.Item?.Wikidata,
                     p.Url?.StartsWith("https://www.wikidata.org/wiki/Q",StringComparison.Ordinal)==true ?

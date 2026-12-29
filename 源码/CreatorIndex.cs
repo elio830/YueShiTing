@@ -2,16 +2,28 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using System.Text.RegularExpressions;
 
 namespace Journal
 {
     static partial class Catalog
     {
-        // Build surname fragments only for suggestions. They must never bind a work to a person.
+        // Only the complete names can certify identity. Defer fragments and
+        // spelling hints until a user actually searches this category of people.
         sealed class NameTerms
         {
-            internal readonly string[] Keys,Parts,Hints;
+            internal readonly string[] Keys;
+            internal readonly Lazy<NameHints> Suggestions;
+            internal NameTerms(CreatorHit h)
+            {
+                Keys=h.Names().Select(PersonKey).Where(Data.Filled).Distinct().ToArray();
+                Suggestions=new Lazy<NameHints>(()=>new NameHints(h,Keys));
+            }
+        }
+        sealed class NameHints
+        {
+            internal readonly string[] Parts,Hints;
             // Retrieval hints are intentionally absent from Keys, which also certify identity.
             static IEnumerable<string> Spellings(CreatorHit h,string[] keys)
             {
@@ -22,6 +34,8 @@ namespace Journal
                 }
                 if(ChineseTitles.Chinese(h.Name) && Data.Filled(h.Original) && !ChineseTitles.Chinese(h.Original))
                     yield return PersonKey(h.Name+h.Original);
+                var reversed=PublishedDirectorSpelling(h);
+                if(reversed!=null)yield return reversed;
                 foreach(var name in h.Names().Where(n=>n.Contains(",")))
                 {
                     var halves=name.Split(',');
@@ -29,11 +43,10 @@ namespace Journal
                         yield return PersonKey(halves[1]+halves[0]);
                 }
             }
-            internal NameTerms(CreatorHit h)
+            internal NameHints(CreatorHit h,string[] keys)
             {
-                Keys=h.Names().Select(PersonKey).Where(Data.Filled).Distinct().ToArray();
-                Hints=Spellings(h,Keys).Distinct().ToArray();
-                Parts=Keys.Concat(h.Names().SelectMany(n=>Regex.Split(n,@"[\s·・•‧]+"))
+                Hints=Spellings(h,keys).Distinct().ToArray();
+                Parts=keys.Concat(h.Names().SelectMany(n=>Regex.Split(n,@"[\s·・•‧]+"))
                     .Where(n=>n.Length>=3).Select(PersonKey)).Distinct().ToArray();
             }
         }
@@ -48,6 +61,19 @@ namespace Journal
                 (h,id)=>new {Key=h.Kind+"|"+id,Hit=h}).ToLookup(x=>x.Key,x=>x.Hit));
         static readonly Lazy<ILookup<string,CreatorHit>> creatorAliases = new Lazy<ILookup<string,CreatorHit>>(() =>
             AllKnownCreators().SelectMany(h=>CreatorNames(h).Keys,(h,key)=>new {Key=key, Hit=h}).ToLookup(x=>x.Key,x=>x.Hit));
+
+        // These Lazy values are shared by detail, search and statistics. Initializing
+        // them on the dispatcher used to stall the first detail view for a whole frame burst.
+        internal static void PrepareDetailIndexes()
+        {
+            try
+            {
+                _ = creatorAliases.Value;
+                _ = creatorIds.Value;
+                _ = chartEntries.Value;
+            }
+            catch (Exception ex) { System.Diagnostics.Trace.TraceWarning("目录预读失败 " + ex.GetType().Name); }
+        }
 
         static CreatorHit UniqueCreator(IEnumerable<CreatorHit> matches)
         {
@@ -79,10 +105,15 @@ namespace Journal
             return hit;
         }
 
-        internal static bool MatchesCreator(CreatorHit h,string raw)
+        internal static bool MatchesCreator(CreatorHit h,string raw)=>
+            h!=null && MatchesCredits(h,Byline(raw,h.Kind));
+
+        // Discovery and the journal can share parsed bylines. Even when the
+        // caller already has the parts, retain the same identity safeguards.
+        internal static bool MatchesCredits(CreatorHit h,IEnumerable<CreatorCredit> credits)
         {
-            if(h==null || h.Ambiguous && !h.LocalOnly)return false;
-            foreach(var credit in Byline(raw,h.Kind))
+            if(h==null || credits==null || h.Ambiguous && !h.LocalOnly)return false;
+            foreach(var credit in credits)
             {
                 var keys=credit.Keys;
                 var known=SignedCreator(h.Kind,credit);
@@ -96,16 +127,15 @@ namespace Journal
         // Raw metadata and source IDs stay local; this index never initiates a lookup.
         sealed class LocalSignatures
         {
-            internal readonly object Version;
             internal readonly Dictionary<string,CreatorHit> People=new Dictionary<string,CreatorHit>();
             readonly Dictionary<string,List<Pick>> works=new Dictionary<string,List<Pick>>();
 
-            internal LocalSignatures(object version,IEnumerable<Pick> rows,string caption)
+            internal LocalSignatures(IEnumerable<Pick> rows,string caption,CancellationToken token=default)
             {
-                Version=version;
                 var parsed=new Dictionary<string,List<CreatorHit>>();
                 foreach(var p in rows.Where(p=>Data.Filled(p.By)))
                 {
+                    token.ThrowIfCancellationRequested();
                     string raw=p.Kind+"|"+p.By;
                     if(!parsed.TryGetValue(raw,out var signers))
                     {
@@ -140,26 +170,52 @@ namespace Journal
                 return works.TryGetValue(PageKey(h),out var rows)?rows:Enumerable.Empty<Pick>();
             }
         }
-        static readonly Lazy<LocalSignatures> archiveSignatures=new Lazy<LocalSignatures>(()=>new LocalSignatures(null,
+        static readonly Lazy<LocalSignatures> archiveSignatures=new Lazy<LocalSignatures>(()=>new LocalSignatures(
             RymStudy.Value.Concat(RymChart.Value).GroupBy(g=>g.Key,StringComparer.OrdinalIgnoreCase)
             .Select(g=>g.First().First()).Select(a=>new Pick{Kind="音乐",Form="音乐专辑",By=a[0],Title=a[1],Year=a[2]}),"专辑索引"));
-        static LocalSignatures chartSignatures,cacheSignatures;
-        static readonly object signatureLock=new object();
-        static LocalSignatures CurrentSignatures(ref LocalSignatures current,object version,IEnumerable<Pick> rows,string caption)
+        // A film lookup need not parse book or music bylines. A later mixed
+        // search replaces the smaller indexes and keeps the original tie order.
+        sealed class SignatureCache
         {
-            lock(signatureLock)
+            readonly Dictionary<string,LocalSignatures> selected=new Dictionary<string,LocalSignatures>();
+            LocalSignatures all;
+            object version;
+            internal LocalSignatures Current(string kind,object source,IEnumerable<Pick> rows,string caption,CancellationToken token)
             {
-                if(current==null || !ReferenceEquals(version,current.Version))current=new LocalSignatures(version,rows,caption);
-                return current;
+                lock(selected)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if(!ReferenceEquals(version,source))
+                    {
+                        version=source;
+                        selected.Clear();
+                        all=null;
+                    }
+                    if(all!=null)return all;
+                    if(kind==null)
+                    {
+                        all=new LocalSignatures(rows,caption,token);
+                        selected.Clear();
+                        return all;
+                    }
+                    if(!selected.TryGetValue(kind,out var index))
+                        selected[kind]=index=new LocalSignatures(rows,caption,token);
+                    return index;
+                }
             }
         }
-        static IEnumerable<LocalSignatures> SignatureIndexes(string kind)
+        static readonly SignatureCache chartSignatures=new SignatureCache(), cacheSignatures=new SignatureCache();
+        static IEnumerable<LocalSignatures> SignatureIndexes(string kind,CancellationToken token=default)
         {
+            if(kind!=null && !Data.Kinds.Contains(kind))yield break;
+            token.ThrowIfCancellationRequested();
             var imported=Shelves.Imported;
-            yield return CurrentSignatures(ref chartSignatures,imported,Shelves.Builtin.Concat(imported).SelectMany(s=>s.Rows.Select(r=>r.Value)),"本地榜单");
+            var rows=Shelves.Builtin.Concat(imported).SelectMany(s=>s.Rows.Select(r=>r.Value));
+            yield return chartSignatures.Current(kind,imported,rows.Where(p=>kind==null || p.Kind==kind),"本地榜单",token);
+            token.ThrowIfCancellationRequested();
             if(kind==null || kind=="音乐")yield return archiveSignatures.Value;
-            var cached=RecalledSearch(publicOnly:true);
-            yield return CurrentSignatures(ref cacheSignatures,cached,cached.Select(Pick.From),"作品检索缓存");
+            var cached=RecalledSearch(token,publicOnly:true);
+            yield return cacheSignatures.Current(kind,cached,cached.Where(m=>kind==null || m.Kind==kind).Select(Pick.From),"作品检索缓存",token);
         }
 
         static IEnumerable<Pick> AvailableCredits(CreatorHit h)
@@ -193,16 +249,19 @@ namespace Journal
         // a provisional page, a public cache page and the local journal merge.
         static List<Pick> CopyCredits(IEnumerable<Pick> source)
         {
-            var originals=source.Distinct().ToList();
-            var rows=Data.Copy(originals);
-            for(int i=0;i<rows.Count;i++)
-            {
-                if(originals[i].Initial!=null)rows[i].Initial=Data.Copy(originals[i].Initial);
-                rows[i].DirectoryAliases=originals[i].DirectoryAliases?.ToArray();
-                rows[i].ImportedScore=originals[i].ImportedScore;
-                rows[i].ImportedSource=originals[i].ImportedSource;
-            }
-            return rows;
+            // Copy the public data directly. Serializing large directories on each
+            // navigation also allocated a JSON buffer and a second object graph.
+            return source.Distinct().Select(p=>new Pick {
+                Title=p.Title, Kind=p.Kind, Form=p.Form, By=p.By, Year=p.Year, Local=p.Local,
+                Imdb=p.Imdb, Url=p.Url, ReferenceTitle=p.ReferenceTitle, PublishedLocalTitle=p.PublishedLocalTitle,
+                Item=p.Item==null ? null : LibraryItemCopy(p.Item),
+                DirectoryAliases=(string[])p.DirectoryAliases?.Clone(), ImportedScore=p.ImportedScore,
+                ImportedSource=p.ImportedSource, Initial=p.Initial==null ? null : new Rating {
+                    Site=p.Initial.Site, Url=p.Initial.Url, Date=p.Initial.Date, Value=p.Initial.Value,
+                    Scale=p.Initial.Scale, Via=p.Initial.Via, Edition=p.Initial.Edition, Votes=p.Initial.Votes,
+                    Selected=p.Initial.Selected
+                }
+            }).ToList();
         }
 
         internal static List<Pick> LocalCredits(CreatorHit h)=>

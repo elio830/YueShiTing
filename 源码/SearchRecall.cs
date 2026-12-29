@@ -16,8 +16,29 @@ namespace Journal
         readonly object gate=new object();
         // Local ranking only. Never send an imported author, notes or shelf to another source.
         internal MatchItem BookHint;
+
+        // One search owns this seed. Only reuse the identical, unmodified title request.
+        // Explicit years and alternate spellings still run their own lookup.
+        // An ID lookup only reuses rows matched from the exact same input.
+        string localTerm, localKind;
+        List<MatchItem> localRows;
+        internal void Seed(string term,string kind,List<MatchItem> rows)
+        {
+            // A preview can be filtered, edited or cleared while an online request
+            // is waiting for its debounce gate. Preserve the exact local snapshot.
+            localTerm=term; localKind=kind; localRows=rows?.Select(Catalog.CopyCandidate).ToList();
+        }
+        internal List<MatchItem> LocalCopy(string term,string kind)
+        {
+            if(term!=localTerm || kind!=localKind || localRows==null)return null;
+            return localRows.Select(Catalog.CopyCandidate).ToList();
+        }
         internal Action<List<MatchItem>> FirstEditions;
-        readonly HashSet<string> good=new HashSet<string>();
+        readonly HashSet<string> good=new HashSet<string>(), reused=new HashSet<string>();
+        // Successful HTTP responses and in-memory replays are distinct. A live response
+        // takes precedence if a source supplied both during the same search.
+        internal string Responded {get{lock(gate)return string.Join("、",good.OrderBy(x=>x));}}
+        internal string Reused {get{lock(gate)return string.Join("、",reused.Except(good).OrderBy(x=>x));}}
         readonly Dictionary<string,string> issues=new Dictionary<string,string>();
         readonly List<string> errors=new List<string>();
         static string Site(string url)
@@ -29,7 +50,20 @@ namespace Journal
                 case "neodb.social":return "NeoDB";
                 case "douban.com":return "豆瓣";
                 case "itunes.apple.com":return "Apple";
-                case "v3.sg.media-imdb.com":return "IMDb";
+                case "v3.sg.media-imdb.com":case "www.imdb.com":return "IMDb";
+                case "api.discogs.com":case "www.discogs.com":return "Discogs";
+                case "graphql.anilist.co":return "AniList";
+                case "rateyourmusic.com":return "Rate Your Music";
+                case "www.goodreads.com":return "Goodreads";
+                case "www.rottentomatoes.com":return "烂番茄";
+                case "www.metacritic.com":return "Metacritic";
+                case "www.kirkusreviews.com":return "Kirkus";
+                case "pitchfork.com":return "Pitchfork";
+                case "critiquebrainz.org":return "CritiqueBrainz";
+                case "www.rogerebert.com":return "RogerEbert";
+                case "www.theguardian.com":return "卫报";
+                case "www.publishersweekly.com":return "出版人周刊";
+                case "www.bfi.org.uk":return "BFI";
                 case "api.bgm.tv":case "next.bgm.tv":case "lain.bgm.tv":return "Bangumi";
                 case "musicbrainz.org":return "MusicBrainz";
                 case "openlibrary.org":case "covers.openlibrary.org":return "Open Library";
@@ -54,13 +88,13 @@ namespace Journal
             }
         }
         internal string Diagnostics {get{lock(gate)return string.Join(" | ",errors);}}
-        internal void Record(string url,bool success,bool denied=false)
+        internal void Record(string url,bool success,bool denied=false,bool cached=false)
         {
             var site=Site(url);
             if(site==null)return;
             lock(gate)
             {
-                if(success)good.Add(site);
+                if(success)(cached?reused:good).Add(site);
                 if(denied)issues[site]="部分请求受限";
                 else if(!success && !issues.ContainsKey(site))issues[site]="未响应";
             }
@@ -112,7 +146,8 @@ namespace Journal
             // Only catalog metadata enters the search index. Personal notes, scores and attachments stay out.
             var entries=works.Where(w=>!WorkTypes.IsMusical(w)).Select(w=>w.External?.Item ?? w.Discovered?.Item)
                 .Where(m=>m!=null).GroupBy(CandidateKey).Select(g=>LibraryItemCopy(g.First())).ToArray();
-            lock(searchIndexLock)librarySearch=entries;
+            // Publish an immutable snapshot without blocking the UI on unrelated disk cache reads.
+            Volatile.Write(ref librarySearch,entries);
         }
 
         static IEnumerable<MatchItem> RecalledSearch(CancellationToken token=default,bool publicOnly=false)
@@ -146,25 +181,50 @@ namespace Journal
                     searchIndexLocation=dir;
                     searchIndex=entries.GroupBy(CandidateKey).Select(g=>g.First()).ToArray();
                 }
-                return publicOnly?searchIndex:librarySearch.Concat(searchIndex).ToArray();
+                return publicOnly?searchIndex:Volatile.Read(ref librarySearch).Concat(searchIndex).ToArray();
             }
         }
         static void InvalidateSearchIndex(string file){lock(searchIndexLock){searchFiles.Remove(file);searchIndex=null;}}
 
-        static string SearchTitle(string q,out string year)
+        // A marked year is an explicit edition/release request. Bare trailing
+        // digits are different: the full query can be a literal title such as
+        // Blade Runner 2049, or a credit plus a numeric title like 王家卫 2046.
+        const string ReleaseNumber=@"(?<year>(?:18|19|20)[0-9]{2})";
+        const string ReleaseLabel=ReleaseNumber+@"\s*(?:年\s*版?|版)?";
+        static readonly Regex markedYear=new Regex(
+            @"(?:\(\s*"+ReleaseLabel+@"\)|\[\s*"+ReleaseLabel+@"\]|【\s*"+ReleaseLabel+@"】|"+
+            @"(?<=》)\s*"+ReleaseLabel+@"|\s+"+ReleaseNumber+@"(?:年版?|版))\z");
+        static string SearchTitle(string q,out string year) => SearchTitle(q,out year,out _);
+        static string SearchTitle(string q,out string year,out bool marked)
         {
             var normalized=Data.NormalizeText((q??"").Trim(), NormalizationForm.FormKC);
-            if(normalized.EndsWith(")",StringComparison.Ordinal))
-                normalized=Regex.Replace(normalized,@"\(\s*((?:18|19|20)[0-9]{2})\s*\)$","($1)");
+            marked=false;
+            if(normalized.Length>=5 && normalized.Length<=200 && normalized.Any(char.IsDigit))
+            {
+                var suffix=markedYear.Match(normalized);
+                if(suffix.Success && suffix.Index>0)
+                {
+                    var name=LookupTitle(normalized.Substring(0,suffix.Index));
+                    if(Data.Filled(name))
+                    {
+                        marked=true;
+                        year=suffix.Groups["year"].Value;
+                        return name;
+                    }
+                }
+            }
             var title=QueryTitle(normalized,out year);
             return year==null?q:title;
         }
         internal static int SearchRank(string query,MatchItem m)
         {
+            if(query?.Any(char.IsDigit)!=true)return QueryRank(new SearchText(query),m);
+            var title=SearchTitle(query,out var year,out var marked);
+            // Discovery filters these scores again after LocalSearch. A literal
+            // title ending in the same digits cannot satisfy a marked year.
+            if(marked)return m.Year==year ? QueryRank(new SearchText(title),m) : 0;
             int rank=QueryRank(new SearchText(query),m);
-            if(rank>=8 || !Data.Filled(m.Year) || query?.Any(char.IsDigit)!=true)return rank;
-            var title=SearchTitle(query,out var year);
-            return year==m.Year?Math.Max(rank,QueryRank(new SearchText(title),m)):rank;
+            return rank<8 && year!=null && year==m.Year ? Math.Max(rank,QueryRank(new SearchText(title),m)) : rank;
         }
         internal static (string[] Titles,string[] Creators,string[] Hints) PickSearchKeys(Pick p,Func<string,string,string[]> lookup=null,Func<string,string> normalize=null)
         {
@@ -292,7 +352,7 @@ namespace Journal
 
         static bool SearchAvailable(string host) => PublicOptions.Enabled(host) && SourceTraffic.Notice(host)==null;
 
-        static async Task<List<MatchItem>> RecallOnline(string q,string kind,List<MatchItem> candidates,CancellationToken t)
+        static async Task<List<MatchItem>> RecallOnline(string q,string kind,List<MatchItem> candidates,CancellationToken t,Action<List<MatchItem>> preview)
         {
             var term=WorkTerm(q,kind);
             var queries=RecallQueries(q,candidates,kind).Select(x=>x==term?q:x)
@@ -303,7 +363,7 @@ namespace Journal
                 jobs.Add(Within(6,t,ct=>OpenBooks(queries[0],ct)));
             if(queries.Length>0 && (kind=="音乐" || kind==null && !SearchAvailable("neodb.social")) && SearchAvailable("musicbrainz.org"))
                 jobs.Add(Within(8,t,ct=>MusicMatches(queries[0],ct)));
-            var results=(await Task.WhenAll(jobs).ConfigureAwait(false)).SelectMany(x=>x);
+            var results=(await OrderedBatches(jobs,q,t,preview).ConfigureAwait(false)).SelectMany(x=>x);
             t.ThrowIfCancellationRequested();
             return results.ToList();
         }
@@ -334,14 +394,20 @@ namespace Journal
             copy.OpenLibraryIds=(a.OpenLibraryIds??Array.Empty<string>()).Concat(b.OpenLibraryIds??Array.Empty<string>()).Distinct().ToArray();
             return copy;
         }
-        internal static List<CreatorHit> LocalCreators(string query,string kind)
+        internal static List<CreatorHit> LocalCreators(string query,string kind,CancellationToken token=default)
         {
+            token.ThrowIfCancellationRequested();
             if(TryCreatorReference(query,out _,out _) || CreatorLink(query))return LocalCreatorReference(query,kind);
             var q=PersonQuery(query);var text=new SearchText(q);
             if(kind==null && CreatorQuestionName(query,out var category)!=null)kind=category;
             if(text.Key.Length==0)return new List<CreatorHit>();
-            var ranked=AllKnownCreators().Concat(PriorCreators(q,kind)).Concat(SignatureIndexes(kind).SelectMany(index=>index.People.Values))
-                .Where(h=>kind==null || h.Kind==kind).Select(h=>new{Hit=h,Rank=PersonRank(text,h)}).Where(x=>x.Rank>0)
+            int Rank(CreatorHit h)
+            {
+                token.ThrowIfCancellationRequested();
+                return PersonRank(text,h);
+            }
+            var ranked=AllKnownCreators().Concat(PriorCreators(q,kind)).Concat(SignatureIndexes(kind,token).SelectMany(index=>index.People.Values))
+                .Where(h=>kind==null || h.Kind==kind).Select(h=>new{Hit=h,Rank=Rank(h)}).Where(x=>x.Rank>0)
                 .OrderByDescending(x=>x.Rank).ThenBy(x=>x.Hit.LocalOnly).Select(x=>x.Hit);
             var people=new List<CreatorHit>();
             foreach(var hit in ranked)

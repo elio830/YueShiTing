@@ -18,23 +18,6 @@ namespace Journal
 
         TextBox editionTerm;
 
-        // A later directory can finish while the reader is typing in the first results.
-        void RefreshCandidates(List<MatchItem> items,bool pending)
-        {
-            bool focused=editionTerm?.IsKeyboardFocusWithin==true;
-            int start=editionTerm?.SelectionStart??0, length=editionTerm?.SelectionLength??0;
-            editionTerm=null;
-            body.Children.Clear();
-            Candidates(items,pending);
-            var term=editionTerm;
-            if(!focused || term==null)return;
-            term.Loaded+=(o,e)=>{
-                if(editionTerm!=term || !term.IsVisible)return;
-                term.Focus();
-                term.Select(start,length);
-            };
-        }
-
         string EditionStatus(IEnumerable<MatchItem> items)
         {
             if(Catalog.QueryIsbn(query)!=null)return "按 ISBN 核对书名、作者和出版信息。";
@@ -46,6 +29,7 @@ namespace Journal
 
         void SearchAgain(MatchItem seed)
         {
+            if(matching!=null && seed==null)return;
             if(seed?.Kind=="书籍" && Catalog.QueryIsbn(query)!=null)
                 Buttons(Small("返回书名检索",()=>Search(Catalog.LookupTitle(FirstText(seed.ChineseName,seed.Name)),
                     seed.Kind,seed.Who,true,seed:seed)),Small("重新查找",()=>Search(query,kind,creator,true,seed:seed)));
@@ -144,8 +128,12 @@ namespace Journal
             if(online || Catalog.NeoBookImage(m) || Catalog.BookImage(m.Pic)!=null)
             {
                 var token=active.Token;
+                var ready=editionGate;
                 button.Loaded+=async (s,e)=>{
-                    if(token.IsCancellationRequested || cover.Source!=null)return;
+                    // A cached book can appear while a title is still being typed.
+                    // Its remote cover must obey the same delay and cancellation.
+                    await ready;
+                    if(token.IsCancellationRequested || !button.IsLoaded || cover.Source!=null)return;
                     hint.Text="加载中…";
                     var key=ImageKey(m);
                     if(!thumbnails.TryGetValue(key,out var task) || task.IsCompleted && task.Result==null)

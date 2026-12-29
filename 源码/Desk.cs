@@ -77,9 +77,7 @@ namespace Journal
         }
         public bool HasRecordedDate => Data.Filled(RecordedDate);
         public bool HasTimes => HasRecordedDate || HasExperienceTime;
-        public string Mark { get; set; }
-        public string Tint { get; set; }
-        public string Ink { get; set; }
+        public string Tint => UI.ColorFor(UI.Tint(work.Kind));
         public string Sub
         {
             get => sub ?? (sub = string.Join(" · ", new[] { WorkTypes.Of(work) ?? work.Kind, work.Creator }.Where(Data.Filled)));
@@ -90,6 +88,8 @@ namespace Journal
         readonly decimal? score;
         public string Score => Data.ScoreText(score);
         public IEnumerable<double> StarFills => Stars(score);
+        public ImageSource StarImage => CardArtwork.Rating(score);
+        public ImageSource Jacket => Poster ?? CardArtwork.MissingCover(work.Kind);
 
         internal static IEnumerable<double> Stars(decimal? score)
         {
@@ -99,6 +99,7 @@ namespace Journal
 
         byte[] thumb;
         readonly HomePosters posters;
+        readonly int position;
         readonly CancellationToken stop;
         Func<Work,Task<byte[]>> loadCover;
         ImageSource poster;
@@ -107,6 +108,7 @@ namespace Journal
             get
             {
                 if (posters == null && poster == null && thumb != null) poster = Pictures.Safe(thumb, 220);
+                posters?.LookAhead(position);
                 var image = posters == null ? poster : posters.Get(thumb);
                 if (image == null && loadCover != null && !stop.IsCancellationRequested)
                 {
@@ -134,14 +136,16 @@ namespace Journal
             loadCover = null;
             if (posters == null) poster = image;
             PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Poster)));
+            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Jacket)));
         }
 
         public Row(Work w, bool online = false, Func<Task<byte[]>> loadCover = null)
             : this(w, online, loadCover == null ? null : _ => loadCover(), null, CancellationToken.None) { }
 
-        internal Row(Work w, bool online, Func<Work,Task<byte[]>> loadCover, HomePosters posters, CancellationToken stop)
+        internal Row(Work w, bool online, Func<Work,Task<byte[]>> loadCover, HomePosters posters, CancellationToken stop, int position = -1)
         {
             this.posters = posters;
+            this.position = position;
             this.stop = stop;
             Id = w.Id;
             thumb = w.External?.Thumbnail;
@@ -150,9 +154,6 @@ namespace Journal
             this.online = online;
             Date = Experience.TimeLabel(w.Date);
             ExperienceTime = Data.Filled(w.Date) ? "体验于 " + w.Date : "";
-            Mark = UI.Mark(w.Kind);
-            Tint = UI.ColorFor(UI.Tint(w.Kind));
-            Ink = UI.ColorFor(UI.Accent(w.Kind));
             score = w.Score;
             ShortReview = w.Impression;
         }
@@ -176,6 +177,12 @@ namespace Journal
         bool gallery;
         HomeItems<Row> shownRows;
         TextBlock resultText;
+        string libraryStatus;
+        void ShowLibraryStatus(string message = null)
+        {
+            libraryStatus = message;
+            resultText.Text = message ?? shownRows.Count + (list.ActualWidth < 568 ? "部" : "部作品");
+        }
         FrameworkElement blank;
         Lens details;
         readonly bool online;
@@ -183,18 +190,20 @@ namespace Journal
         readonly SemaphoreSlim coverSlots = new SemaphoreSlim(3);
         readonly Dictionary<string,Task<byte[]>> coverRequests = new Dictionary<string,Task<byte[]>>();
         readonly Dictionary<string,DateTime> coverMisses = new Dictionary<string,DateTime>();
-        readonly DispatcherTimer coverSave = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         public Desk(string path, Library l, bool online = true)
         {
             this.path = path;
             this.online = online;
-            coverSave.Tick += (o,e) => FlushCovers();
+            coverSave.Tick += (o,e) => SaveCoversInBackground();
             Closing += (o,e)=>{ if(!MayLeaveRecord())e.Cancel=true; };
             Loaded += (o, e) => { QueueDirectoryRepairs(); StartChartQueue(); StartScheduledBackup(); };
             Closed += (o, e) =>
             {
                 scheduledBackupTimer.Stop();
                 coverStop.Cancel();
+                // Preparation never calls the dispatcher. Drain its uncommitted file before exit.
+                try { preparing?.GetAwaiter().GetResult().Dispose(); }
+                catch (Exception ex) { System.Diagnostics.Trace.TraceWarning("取消自动保存 " + ex.GetType().Name); }
                 FlushCovers();
                 coverSave.Stop();
                 noticeTimer.Stop();
@@ -205,6 +214,9 @@ namespace Journal
             };
             lib = l;
             Catalog.IndexLibrary(lib.Works);
+            // Only embedded read-only tables, no network or private search results.
+            if (lib.Works.Count>0)
+                ContentRendered += StartDetailIndexes;
             LoadAppearance();
             Title = "阅视听 · " + PublicOptions.Version;
             Width = Math.Min(1216, SystemParameters.WorkArea.Width);
@@ -235,6 +247,12 @@ namespace Journal
             {
                 if (Keyboard.Modifiers != ModifierKeys.Control)
                     return;
+                if(e.Key==Key.K)
+                {
+                    e.Handled=true;
+                    QuickFind();
+                    return;
+                }
                 if(EditingRecord && (e.Key==Key.N || e.Key==Key.F))
                 {
                     e.Handled=true;
@@ -275,9 +293,14 @@ namespace Journal
                 UIElementAutomationPeer.CreatePeerForElement(noticeText)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
         }
 
-        static Grid Logo()
+        void StartDetailIndexes(object sender,EventArgs e)
         {
-            var g = Columns("49", "*");
+            ContentRendered -= StartDetailIndexes;
+            if (!coverStop.IsCancellationRequested) _ = Task.Run(Catalog.PrepareDetailIndexes);
+        }
+
+        static readonly Lazy<ImageSource> appLogo = new Lazy<ImageSource>(() =>
+        {
             var bitmap = new System.Windows.Media.Imaging.BitmapImage();
             using (var stream = typeof(Desk).Assembly.GetManifestResourceStream("AppLogo"))
             {
@@ -288,7 +311,13 @@ namespace Journal
                 bitmap.EndInit();
             }
             bitmap.Freeze();
-            At(g, new Image { Source = bitmap, Width = 36, Height = 36, Stretch = Stretch.Uniform,
+            return bitmap;
+        });
+
+        static Grid Logo()
+        {
+            var g = Columns("49", "*");
+            At(g, new Image { Source = appLogo.Value, Width = 36, Height = 36, Stretch = Stretch.Uniform,
                 HorizontalAlignment = HorizontalAlignment.Left,
                 Clip = new RectangleGeometry(new Rect(0, 0, 36, 36), 8, 8),
                 ToolTip = "阅视听 · 晃膀子的loafer" }, 0);
@@ -306,6 +335,18 @@ namespace Journal
                 footprints = null;
                 if (openId != trailDetailId) trailDetailId = null;
             }
+            int books=0, films=0, music=0;
+            foreach (var work in lib.Works)
+            {
+                if (work.Kind=="书籍") books++;
+                else if (work.Kind=="影视") films++;
+                else if (work.Kind=="音乐") music++;
+            }
+            // Buttons read the current window state. Rebuild only when their appearance changes.
+            var state = (viewingFootprints,appearancePage,discovering,ninePage!=null,kind,Night,
+                books,films,music,lib.Works.Count);
+            if (Equals(rail.Tag,state)) return;
+            rail.Tag = state;
             var box = new DockPanel();
             rail.Content = new Border { Background = B(Rail), BorderBrush = B(Line),
                 BorderThickness = new Thickness(0, 0, 1, 0), Child = Scroll(box) };
@@ -323,12 +364,16 @@ namespace Journal
             var col = V();
             col.Margin = new Thickness(15, 30, 15, 0);
             box.Children.Add(col);
-            col.Children.Add(Gap(Logo(), 12, 0, 0, 29));
-            col.Children.Add(Gap(T("我的记录", 12, Muted), 14, 0, 0, 11));
+            col.Children.Add(Gap(Logo(), 12, 0, 0, 18));
+            var jump=Small("快捷查找",QuickFind);
+            jump.Content=H(Icon("search",Muted,12),Gap(T("Ctrl K",11,Muted),5));
+            jump.Padding=new Thickness(6,3,6,3);
+            jump.ToolTip="快捷查找作品、手记和功能 (Ctrl+K)";
+            col.Children.Add(Gap(Ends(T("我的记录",12,Muted),jump),14,0,5,6));
             foreach (var k in new string[] { null, "书籍", "影视", "音乐" })
             {
                 var current = k;
-                var count = lib.Works.Count(w => k == null || w.Kind == k);
+                var count = k==null ? lib.Works.Count : k=="书籍" ? books : k=="影视" ? films : music;
                 col.Children.Add(Gap(NavButton(k ?? "all", k ?? "全部作品", count.ToString(), !viewingFootprints && !appearancePage && !discovering && ninePage == null && kind == k, () =>
                 {
                     kind = current;
@@ -402,7 +447,10 @@ namespace Journal
             add.ToolTip = "Ctrl+N";
             add.Content = H(Icon("plus", "#FFFFFF", 13), Gap(T("记一部作品", 14, "#FFFFFF", true), 9));
             var name = HeadingText(Heading(), 34);
-            var words = V(name, Gap(T(stats, 13, Night ? "#C5D7CE" : "#525B50"), 1, 5, 0, 16), add);
+            var organize=Btn("整理作品库",()=>Organize());
+            organize.ToolTip="检查资料、管理私人选集和恢复已删作品";
+            var commands=H(add,Gap(organize,9));
+            var words = V(name, Gap(T(stats, 13, Night ? "#C5D7CE" : "#525B50"), 1, 5, 0, 16), commands);
             words.VerticalAlignment = VerticalAlignment.Center;
             var art = new Border { CornerRadius = new CornerRadius(14), HorizontalAlignment = HorizontalAlignment.Right };
             var coast = (Night ? NightArt : LibraryArt).Value.Clone();
@@ -426,7 +474,9 @@ namespace Journal
             return header;
         }
 
-        internal void ShowHome()
+        internal void ShowHome() => BuildHome(null);
+
+        void BuildHome(string restoreId)
         {
             appearancePage = false;
             StopNine();
@@ -515,15 +565,23 @@ namespace Journal
             p.SizeChanged += (o,e) =>
             {
                 var compact = e.NewSize.Width < 735;
+                bool narrow = e.NewSize.Width < 568;
+                resultText.MaxWidth = narrow ? 49 : 78;
+                resultText.TextTrimming = TextTrimming.CharacterEllipsis;
+                typeBox.MinWidth = narrow ? 92 : 110;
+                typeBox.MaxWidth = narrow ? 96 : 158;
+                sort.MinWidth = narrow ? 102 : 112;
+                typeBox.FontSize = sort.FontSize = narrow ? 12 : 13;
+                asList.Width = asCovers.Width = narrow ? 32 : 36;
                 title.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
                 resultText.Margin = compact ? new Thickness() : new Thickness(11, 3, 0, 0);
-                tools.Width = Math.Max(0, Math.Min(620, e.NewSize.Width - (compact ? 70 : 172)));
+                tools.Width = Math.Max(0, Math.Min(620, e.NewSize.Width - (narrow ? 51 : compact ? 79 : 172)));
                 hero.Height = e.NewSize.Height < 580 ? 144 : Math.Max(158, Math.Min(222, e.NewSize.Width * .205));
             };
             DockTop(p, Gap(toolbar, 0, 0, 0, 12));
             var body = new Grid();
             p.Children.Add(body);
-            var sheet = B(Paper);
+            var sheet = B(Paper).Clone();
             sheet.Opacity = .80;
             list = new ListBox
             {
@@ -531,7 +589,7 @@ namespace Journal
                 BorderThickness = new Thickness(0),
                 Padding = new Thickness(0),
                 HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                ItemTemplate = (DataTemplate)Application.Current.FindResource(gallery ? "ShelfRow" : "EntryRow")
+                ItemTemplate = gallery ? null : (DataTemplate)Application.Current.FindResource("EntryRow")
             };
             shownRows = new HomeItems<Row>(0, null);
             VirtualizingPanel.SetScrollUnit(list, ScrollUnit.Pixel);
@@ -554,8 +612,11 @@ namespace Journal
             }
             list.SizeChanged += (o,e) =>
             {
+                if (o == list && (e.NewSize.Width < 568) != (e.PreviousSize.Width < 568))
+                    ShowLibraryStatus(libraryStatus);
                 int columns = ShelfColumns(e.NewSize.Width);
-                if (o == list && gallery && !Equals(list.Tag, columns)) BindShelf(columns, FirstVisible());
+                if (o == list && gallery && !Equals(list.Tag, columns))
+                    BindShelf(columns, e.PreviousSize.Width<=0 ? homeAnchor : FirstVisible());
             };
             void SwitchView(bool covers)
             {
@@ -567,7 +628,7 @@ namespace Journal
                 list.ItemsSource = null;
                 // A different template needs fresh height estimates, especially after a deep scroll.
                 list.ItemsPanel = new ItemsPanelTemplate(new FrameworkElementFactory(typeof(VirtualizingStackPanel)));
-                list.ItemTemplate = (DataTemplate)Application.Current.FindResource(gallery ? "ShelfRow" : "EntryRow");
+                list.ItemTemplate = gallery ? null : (DataTemplate)Application.Current.FindResource("EntryRow");
                 if (gallery) BindShelf(ShelfColumns(list.ActualWidth), first);
                 else
                 {
@@ -578,6 +639,9 @@ namespace Journal
             asList.Click += (o,e) => SwitchView(false);
             asCovers.Click += (o,e) => SwitchView(true);
             var itemStyle = new Style(typeof(ListBoxItem));
+            // Recycled rows can retain a wider arrange size after a live resize.
+            itemStyle.Setters.Add(new Setter(FrameworkElement.MaxWidthProperty, new System.Windows.Data.Binding("ActualWidth") {
+                RelativeSource=new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.FindAncestor,typeof(ScrollContentPresenter),1) }));
             itemStyle.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(0)));
             itemStyle.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch));
             itemStyle.Setters.Add(new Setter(Control.TemplateProperty, new ControlTemplate(typeof(ListBoxItem)) { VisualTree = new FrameworkElementFactory(typeof(ContentPresenter)) }));
@@ -621,17 +685,23 @@ namespace Journal
                 typeFilter = Val(typeBox);
                 RefreshRows();
             };
-            RefreshRows();
+            RefreshRows(restoreId);
         }
 
-        void ShowRows(Work[] result)
+        void ShowRows(Work[] result, string restoreId)
         {
             homeUpdates.Clear();
-            var rows = new HomeItems<Row>(result.Length, i => HomeRow(result[i]));
+            homePosters.Bind(result,coverStop.Token);
+            var rows = new HomeItems<Row>(result.Length, i => HomeRow(result[i],i));
             shownRows = rows;
-            if (gallery) BindShelf(list.Tag as int? ?? 4);
-            else list.ItemsSource = rows;
-            resultText.Text = rows.Count + "部作品";
+            int first = restoreId==null ? 0 : Math.Max(0,Array.FindIndex(result,w=>w.Id==restoreId));
+            if (gallery) BindShelf(list.Tag as int? ?? 4,first);
+            else
+            {
+                list.ItemsSource = rows;
+                PlaceCard(rows,first,false);
+            }
+            ShowLibraryStatus();
             blank.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             list.Visibility = rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             if (rows.Count != 0)
@@ -686,25 +756,6 @@ namespace Journal
             ((ContentControl)blank).Content = empty;
         }
 
-        void SaveLibrary(Library next, bool backup = true)
-        {
-            Data.Write(path, next, backup || !File.Exists(path + ".bak"), compact: true);
-            lib = next;
-            Catalog.IndexLibrary(lib.Works);
-            coverSave.Stop();
-        }
-
-        void FlushCovers()
-        {
-            if (!coverSave.IsEnabled) return;
-            try { SaveLibrary(lib, false); }
-            catch (Exception ex)
-            {
-                coverSave.Stop();
-                Notify("封面已显示，保存到作品库失败：" + ex.Message);
-            }
-        }
-
         Task<byte[]> FetchCover(Pick pick, MatchItem item) => FetchCover(pick, item, coverStop.Token);
 
         async Task<byte[]> FetchCover(Pick pick, MatchItem item, CancellationToken token)
@@ -724,6 +775,7 @@ namespace Journal
             var key = item.Key;
             if (work.External.Thumbnail != null && Pictures.Safe(work.External.Thumbnail) != null)
                 return work.External.Thumbnail;
+            if(!online || PublicOptions.Offline || chartQueuePaused || !BatchLinked(work))return null;
             if (coverMisses.TryGetValue(key, out var until) && until > DateTime.UtcNow) return null;
             if (!coverRequests.TryGetValue(key, out var request))
                 coverRequests[key] = request = FetchCover(Pick.From(work), item);
@@ -741,6 +793,7 @@ namespace Journal
                 if (live.External.Thumbnail == null || Pictures.Safe(live.External.Thumbnail) == null)
                 {
                     live.External.Thumbnail = bytes;
+                    saveRevision++;
                     coverSave.Start();
                 }
                 return live.External.Thumbnail;
@@ -786,7 +839,7 @@ namespace Journal
             if (selected != null) ApplyPreview(v, selected);
             if(online && v.External?.Pending==true && HasPublicSource(v))v.ChartLookupQueued=true;
             var picked = Pick.From(v);
-            next.Wishes.RemoveAll(p => SameChartRecord(p, picked, v.External?.ReferenceEdition==true));
+            next.RemoveWishes(p => SameChartRecord(p, picked, v.External?.ReferenceEdition==true));
             if (i < 0)
                 next.Works.Add(v);
             else
@@ -811,24 +864,26 @@ namespace Journal
             SaveWork(copy);
         }
 
+        internal string MoveToTrash(string id)
+        {
+            var removed=RemovedWork.Capture(lib,id);
+            var next=removed.Without(lib);
+            var trash=new LocalTrash(path);
+            var receipt=trash.Keep(removed);
+            SaveLibrary(next);
+            return receipt;
+        }
+
         void Delete(Work w)
         {
-            if (!Confirm(this, "删除《" + w.Title + "》及其手记、平台评分和精选评论？原附件保留在资料夹，便于从上一版备份恢复。"))
-                return;
+            if(!Confirm(this,"将《"+w.Title+"》和全部体验记录移到“最近删除”？\n可以在“整理作品库”中单独恢复。原附件保留在本机。"))return;
             try
             {
-                var next = lib.Next();
-                next.Works.RemoveAll(x => x.Id == w.Id);
-                foreach (var ids in next.NineBoards.Values) ids.RemoveAll(id => string.Equals(id, w.Id, StringComparison.OrdinalIgnoreCase));
-                next.NineCovers.Remove(w.Id);
-                SaveLibrary(next);
+                MoveToTrash(w.Id);
                 ShowHome();
-                Notify("已删除《" + w.Title + "》");
+                Notify("已移到最近删除 · 在“整理作品库”中可恢复");
             }
-            catch (Exception ex)
-            {
-                Warn(this, ex);
-            }
+            catch(Exception ex) { Warn(this,ex); }
         }
 
         static UIElement Section(string badge, string name, Button action = null)
@@ -842,25 +897,30 @@ namespace Journal
             appearancePage = false;
             StopNine();
             StopDiscovery();
+            var resume = openId==id && page.Content is DockPanel previous
+                ? previous.Tag as Func<bool> : CaptureHome(id);
             var w = lib.Works.First(v => v.Id == id);
             details?.Stop();
             details = null;
             openId = id;
             Sidebar();
             var root = BasePage();
+            root.Tag = resume;
+            var taste=TakeTasteReturn(w,root);
             page.Content = root;
             bool fromTrail = trailDetailId == id && trailGeneration == libraryGeneration;
             void BackToList()
             {
+                if(taste!=null){taste.Back();return;}
                 if (fromTrail) OpenFootprints(true);
-                else ShowHome();
+                else if (resume==null || !resume()) ShowHome();
             }
             root.PreviewKeyDown += (o,e) =>
             {
                 if (Keyboard.Modifiers==ModifierKeys.Alt && (e.Key==Key.System ? e.SystemKey : e.Key)==Key.Left)
                 { e.Handled=true; BackToList(); }
             };
-            var back = Small(fromTrail ? "‹  返回足迹明细" : "‹  返回作品库", BackToList);
+            var back = Small(taste!=null ? taste.Label : fromTrail ? "‹  返回足迹明细" : "‹  返回作品库", BackToList);
             back.HorizontalAlignment = HorizontalAlignment.Left;
             DockTop(root, Gap(back, 0, 0, 0, 10));
             var v = V();
@@ -873,7 +933,7 @@ namespace Journal
             label.HorizontalAlignment = HorizontalAlignment.Center;
             var scoreCard = V(label, Gap(rating, 0, 3, 0, w.Score.HasValue ? 5 : 0));
             if (w.Score.HasValue)
-                scoreCard.Children.Add(new ContentPresenter { Content = Row.Stars(w.Score), ContentTemplate = (DataTemplate)FindResource("RatingStars") });
+                scoreCard.Children.Add(new Image { Source=CardArtwork.Rating(w.Score), Width=90, Height=16 });
             scoreCard.VerticalAlignment = VerticalAlignment.Center;
             var name = ChineseTitles.Label(ChineseTitles.For(w), online, 32, Ink);
             name.FontFamily = UI.Serif;
@@ -882,6 +942,7 @@ namespace Journal
             if (Data.Filled(when)) title.Children.Add(T(when, 13, Muted));
             var actions = Wrap(Btn("编辑作品", () => Forms.WorkEdit(this, lib.Works.First(v => v.Id == id), false, SaveWork), true),
                 Small("再记一次",()=>Forms.LogExperience(this,Experience.Again(lib.Works.First(z=>z.Id==id)),SaveWork)),
+                Small("加入选集",()=>ShelfPicker(w)),
                 Small("分享给朋友", () => Sharing.Open(this, w, details?.Current, online)));
             actions.Children.Add(Gap(Small("查看封面", () => {
                 var snap = details?.Current ?? w.External;
@@ -921,7 +982,7 @@ namespace Journal
                 personal.Children.Add(T("还没有写下感想。点「编辑作品」，记住此刻最想留下的一句。", 13, Muted));
             var noteCard = Card(V(Gap(Ends(personalTitle, Small("写下感想", () => Forms.LogExperience(this, Data.Copy(lib.Works.First(z => z.Id == id)), SaveWork))), 0, 0, 0, 13), personal), White, 22);
             if (w.Experiences?.Count > 0)
-                personal.Children.Add(Gap(ExperienceHistory(w, fromTrail ? trailOrdinal : -1), 0, 18));
+                personal.Children.Add(Gap(ExperienceHistory(w, taste?.Ordinal ?? (fromTrail ? trailOrdinal : -1)), 0, 18));
             bool stage = WorkTypes.IsMusical(w);
             var generation=libraryGeneration;
             if (!stage) details = new Lens(this, online, snap =>
@@ -972,7 +1033,8 @@ namespace Journal
             v.Children.Add(Gap(spread, 0, 13));
             var external = w.External ?? (w.Discovered == null ? null : EmbeddedChartSnapshot(w.Discovered));
             if(details!=null){details.MediumFilter=WorkTypes.Of(w);details.SavedRatings=w.Ratings;}
-            details?.Bind(w.Title, w.Kind, w.Creator, external,
+            if(external==null || w.External==null && !BatchLinked(w))details?.OfferMatch(w);
+            else details?.Bind(w.Title, w.Kind, w.Creator, external,
                 !HasPublicSource(w) ? (Func<Task<Snapshot>>)null : () => RefreshChartWork(id),
                 online && NeedsChartLookup(w) && (w.ChartLookupQueued || external?.Pending == true ||
                     w.Discovered != null && external?.ChartChecked != true || external?.SourcesVersion < Catalog.PublicSourcesVersion));
@@ -1280,11 +1342,11 @@ namespace Journal
                 {
                     CultureInfo.DefaultThreadCurrentUICulture = CultureInfo.GetCultureInfo("zh-CN");
                     var app = new Application();
-                    UI.Resources(app);
                     string path = null;
                     try
                     {
                         PublicOptions.Load(); path=Path.Combine(PublicOptions.Folder, "作品库.json");
+                        UI.Resources(app, Desk.SavedLook(path).night);
                         Library library;
                         try { library = Data.Load(path); }
                         catch (Exception ex)

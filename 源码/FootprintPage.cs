@@ -23,20 +23,27 @@ namespace Journal
         int trailGeneration;
 
         void ShowFootprints() => OpenFootprints(false);
+        void ShowTaste() => OpenFootprints(false, true);
         void BackToTrailList() => OpenFootprints(true);
 
         internal void MoreByCreator(string role, string name)
         {
-            if (footprints == null || !ValidSearchLength(name)) return;
+            if (footprints != null) FindCredit(role, name, BackToTrailList);
+        }
+
+        void FindCredit(string role, string name, Action back)
+        {
+            if (!ValidSearchLength(name)) return;
             // A statistics group is not proof of identity. Preserve the medium and
             // reuse the candidate chooser for short, ambiguous or unknown spellings.
             var known = Catalog.KnownCreator(name, role);
             bool fullName = known != null && (string.Equals(name, known.Name, StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(name, known.Original, StringComparison.OrdinalIgnoreCase));
-            FindResults(name, "创作者", role, !fullName, BackToTrailList);
+            if (fullName && Journal.PersonalCredits.Unconfirmed(role, name)) fullName = false;
+            FindResults(name, "创作者", role, !fullName, back);
         }
 
-        void OpenFootprints(bool resume)
+        void OpenFootprints(bool resume, bool portrait = false)
         {
             appearancePage = false;
             StopDiscovery();
@@ -46,7 +53,13 @@ namespace Journal
             openId = trailDetailId = null;
             footprints?.Stop();
             if (trailGeneration != libraryGeneration || trailState == null) trailState = new TrailState();
-            if (!resume) trailState.ResetSelection();
+            if (!resume)
+            {
+                trailState.ResetSelection();
+                trailState.Portrait = portrait;
+                trailState.CreatorText = "";
+                trailState.CreatorPage = 0;
+            }
             trailGeneration = libraryGeneration;
             var root = BasePage();
             page.Content = root;
@@ -69,11 +82,12 @@ namespace Journal
     {
         internal bool Experience, ByTotal, DetailedScores, HighOnly;
         internal bool JoinCredits = true;
-        internal readonly int[] CreatorPages = new int[3];
-        internal int Polarity, StagePage, TypePage;
+        internal bool Portrait;
+        internal string CreatorText = "";
+        internal int Polarity, StagePage, GroupMode, GroupPage, CreatorPage;
         internal TrailArea Scope;
         internal int Year, Page, Calendar;
-        internal string Kind, ScoreKind, Search = "";
+        internal string Kind, Search = "";
         internal TrailFilter Filter;
         internal double Scroll;
         internal void ResetSelection()
@@ -91,14 +105,16 @@ namespace Journal
     sealed class TrailFilter
     {
         internal readonly string Title, Source, CreatorKind, ScoreKind;
+        internal readonly bool PerWork;
         readonly Func<TrailSummary, IEnumerable<TrailEntry>> select;
-        internal TrailFilter(string title, Func<TrailSummary, IEnumerable<TrailEntry>> select, string source = null, string creatorKind = null, string scoreKind = null)
+        internal TrailFilter(string title, Func<TrailSummary, IEnumerable<TrailEntry>> select, string source = null, string creatorKind = null, string scoreKind = null, bool perWork = false)
         {
             Title = title;
             this.select = select;
             Source = source;
             CreatorKind = creatorKind;
             ScoreKind = scoreKind;
+            PerWork = perWork;
         }
         internal TrailGroup Creator(TrailSummary summary) => CreatorKind == null ? null :
             summary.Creators.FirstOrDefault(x => x.Kind == CreatorKind && x.Name == Title);
@@ -109,6 +125,12 @@ namespace Journal
                 (highOnly ? group?.HighRows : group?.Rows) ?? Array.Empty<TrailEntry>();
             if (ScoreKind != null) rows = rows.Where(x => x.Kind == ScoreKind);
             if (Source != null) return rows.ToArray();
+            if (PerWork)
+            {
+                var items = rows.GroupBy(x => x.Work).Select(g => g.LastOrDefault(e => e.Score.HasValue) ?? g.Last());
+                return items.Where(e => !highOnly || e.High).OrderByDescending(e => e.Score)
+                    .ThenByDescending(e => summary.Date(e).SortKey).ThenBy(e => e.Work.Title, StringComparer.Ordinal).ToArray();
+            }
             return rows.OrderByDescending(x => summary.Date(x).SortKey).ThenByDescending(x => x.Ordinal).ToArray();
         }
         internal static TrailFilter Compare(string site, string kind = null) => new TrailFilter("与" + site + "对照", s =>
@@ -119,8 +141,10 @@ namespace Journal
         }, site, scoreKind: kind);
         internal static TrailFilter Credits(string kind, string name) =>
             new TrailFilter(name, null, creatorKind: kind);
-        internal static TrailFilter Type(string kind, string form) => new TrailFilter(form, s =>
-            s.Entries.Where(x => x.Kind == kind && TrailSummary.Form(x.Work) == form));
+        // Keep only the group key. An edit may move a work into a different bucket.
+        internal static TrailFilter Distribution(int mode, string name, string kind) =>
+            new TrailFilter(name, s => s.Portrait.Value.Groups(mode).FirstOrDefault(g =>
+                g.Name == name && g.Kind == kind)?.Rows ?? Array.Empty<TrailEntry>(), scoreKind: kind, perWork: true);
         internal static TrailFilter Stage(string name) => new TrailFilter(name, s =>
             s.Entries.Where(x => x.When == name && x.Experienced.Year == 0));
         internal static TrailFilter Month(int year, int month) => new TrailFilter(year + "年" + month + "月", s =>
@@ -133,7 +157,9 @@ namespace Journal
             s.Entries.Where(x => x.Point == i), scoreKind: kind);
         internal static TrailFilter Unrated(string kind) => new TrailFilter("未评分", s =>
             s.Entries.Where(x => !x.Score.HasValue), scoreKind: kind);
-        internal static TrailFilter All => new TrailFilter("全部明细", s => s.Entries);
+        internal static readonly TrailFilter Writing = new TrailFilter("有短评或感想", s => s.Entries.Where(e => e.HasText));
+        internal static readonly TrailFilter Search = new TrailFilter("查找足迹", s => s.Entries);
+        internal static TrailFilter Undated => new TrailFilter("未定年份", s => s.Entries.Where(e => s.Date(e).Year == 0));
     }
 
     sealed partial class FootprintPage
@@ -153,6 +179,9 @@ namespace Journal
         TrailSummary summary;
         TextBox query;
         CancellationTokenSource job, listing;
+        // Four common views of this page's fixed input, discarded with the page.
+        readonly List<TrailSummary> recent = new List<TrailSummary>(4);
+        int overviewVersion;
         bool stopped;
 
         internal FootprintPage(Desk owner, DockPanel root, TrailState state, Work[] works, Action<TrailEntry> open, Action add)
@@ -193,7 +222,7 @@ namespace Journal
         internal void Search()
         {
             if (stopped || summary == null || job != null) return;
-            if (state.Filter == null) Inspect(TrailFilter.All);
+            if (state.Filter == null) Inspect(TrailFilter.Search);
             query?.Focus();
             query?.SelectAll();
         }
@@ -221,6 +250,7 @@ namespace Journal
         async void Refresh()
         {
             if (stopped || index == null) return;
+            overviewVersion++;
             job?.Cancel();
             var active = job = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
             try
@@ -229,14 +259,30 @@ namespace Journal
                 bool experience = state.Experience, joinCredits = state.JoinCredits;
                 int year = state.Year;
                 string kind = state.Kind;
-                if (summary != null)
+                var view = recent.FirstOrDefault(x => x.ByExperience==experience && x.Year==year &&
+                    x.Kind==kind && x.JoinCredits==joinCredits);
+                if (view==null)
+                {
+                    if (summary != null)
+                    {
+                        body.IsEnabled = false;
+                        status.Text = "正在整理足迹…";
+                        status.Visibility = Visibility.Visible;
+                    }
+                    view = await Task.Run(() => new TrailSummary(index, experience, year, kind, token, joinCredits), token);
+                    if (token.IsCancellationRequested || stopped || job != active) return;
+                    if (recent.Count==4) recent.RemoveAt(0);
+                }
+                else recent.Remove(view);
+                recent.Add(view);
+                if (state.Portrait && !view.Portrait.IsValueCreated)
                 {
                     body.IsEnabled = false;
-                    status.Text = "正在整理足迹…";
+                    status.Text = "正在整理审美画像…";
                     status.Visibility = Visibility.Visible;
+                    await Task.Run(() => view.Portrait.Value, token);
+                    if (token.IsCancellationRequested || stopped || job != active) return;
                 }
-                var view = await Task.Run(() => new TrailSummary(index, experience, year, kind, token, joinCredits), token);
-                if (token.IsCancellationRequested || stopped || job != active) return;
                 summary = view;
                 state.Year = summary.Year;
                 status.Visibility = Visibility.Collapsed;
@@ -271,7 +317,7 @@ namespace Journal
             return b;
         }
 
-        static Grid PairAt(FrameworkElement a, FrameworkElement b, double minWidth, double left = 1, double right = 1,
+        internal static Grid PairAt(FrameworkElement a, FrameworkElement b, double minWidth, double left = 1, double right = 1,
             bool sizeToRight = false)
         {
             var grid = Columns("*", "14", "*");
@@ -311,8 +357,8 @@ namespace Journal
         void Refilter()
         {
             state.ResetSelection();
-            state.Calendar = state.TypePage = state.StagePage = 0;
-            Array.Clear(state.CreatorPages, 0, state.CreatorPages.Length);
+            state.Calendar = state.GroupPage = state.StagePage = state.CreatorPage = 0;
+            state.CreatorText = "";
             Refresh();
         }
 
@@ -359,27 +405,52 @@ namespace Journal
                 {
                     if (state.Kind == kind) return;
                     state.Kind = kind;
-                    state.ScoreKind = null;
                     Refilter();
                 });
                 tab.Content = H(T(name, 13, active ? GreenText : Muted, active),
                     Gap(T(count.ToString(), 12, active ? GreenText : Muted), 6));
-                tab.ToolTip = $"{name} · {count}部作品";
+                var scores = summary.ScoresFor(kind);
+                tab.ToolTip = $"{name} · {count}部作品" + (summary.Kind == null || active
+                    ? $" · {scores.Rated}次评分 · 均分 {Mean(scores.Average)}" : "");
                 tab.Background = active ? B(Soft) : Brushes.Transparent;
                 tab.Padding = new Thickness(8, 4, 8, 4);
                 tabs.Children.Add(Gap(tab, 0, 0, 3));
             }
-            var details = Small("查看明细", () => Inspect(TrailFilter.All));
-            details.ToolTip = "查看当前范围的作品与历次体验（Ctrl+F）";
-            details.IsEnabled = summary.Entries.Length > 0;
-            var sub = Ends(tabs, details);
+            var sections = H();
+            void Section(string label, bool portrait)
+            {
+                bool selected = state.Portrait == portrait;
+                var button = Btn(label, () =>
+                {
+                    if (stopped || state.Portrait == portrait) return;
+                    state.Portrait = portrait;
+                    state.ResetSelection();
+                    Refresh();
+                });
+                button.Background = Brushes.Transparent;
+                button.Foreground = B(selected ? GreenText : Muted);
+                button.FontSize = 14;
+                button.FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
+                button.Padding = new Thickness(3, 6, 3, 7);
+                AutomationProperties.SetItemStatus(button, selected ? "已选择" : "");
+                sections.Children.Add(Gap(new Border {
+                    Child = button, BorderThickness = new Thickness(0, 0, 0, 2),
+                    BorderBrush = selected ? B(GreenText) : Brushes.Transparent
+                }, 0, 0, 22));
+            }
+            Section("足迹概览", false);
+            Section("审美画像", true);
+            var line = new Grid();
+            line.Children.Add(new Border { Background = B(UI.Line), Height = 1, VerticalAlignment = VerticalAlignment.Bottom });
+            line.Children.Add(sections);
+            var sub = PairAt(line, tabs, 505, sizeToRight: true);
             sub.SizeChanged += (o, e) =>
             {
-                bool narrow = e.NewSize.Width < 575;
+                bool narrow = e.NewSize.Width < 585;
                 foreach (Button tab in tabs.Children)
                 {
                     tab.Padding = new Thickness(narrow ? 5 : 8, 4, narrow ? 5 : 8, 4);
-                    ((StackPanel)tab.Content).Children[1].Visibility = e.NewSize.Width < 495 ? Visibility.Collapsed : Visibility.Visible;
+                    ((StackPanel)tab.Content).Children[1].Visibility = e.NewSize.Width < 360 || (e.NewSize.Width >= 505 && e.NewSize.Width < 566) ? Visibility.Collapsed : Visibility.Visible;
                 }
             };
             return V(top, Gap(sub, 0, 12, 0, 12));
@@ -388,6 +459,7 @@ namespace Journal
         void Overview()
         {
             if (summary == null || stopped) return;
+            int generation = ++overviewVersion;
             state.Filter = null;
             body.IsEnabled = true;
             listing?.Cancel();
@@ -400,25 +472,62 @@ namespace Journal
                 string help = empty ? "每次写下的书影音手记都会在这里留下足迹。" :
                     "当前范围没有记录。可以换一个年份或查看全部类别。";
                 var action = empty ? Btn("记一部作品", add, true) :
-                    Btn("查看全部足迹", () => { state.Kind = state.ScoreKind = null; state.Year = 0; Refilter(); }, true);
+                    Btn("查看全部足迹", () => { state.Kind = null; state.Year = 0; Refilter(); }, true);
                 action.HorizontalAlignment = HorizontalAlignment.Left;
                 body.Children.Add(Card(V(HeadingText(empty ? "从第一部作品开始" : "暂时没有足迹", 22),
                     Gap(T(help, 14, Muted), 0, 10), Gap(action, 0, 18)), Rail, 24, null));
                 return;
             }
+            if (state.Portrait)
+            {
+                DrawPortrait();
+                RestoreScroll(generation);
+                return;
+            }
             body.Children.Add(Hero());
             if (summary.Year != TrailSummary.Undated) body.Children.Add(Gap(Rhythm(), 0, 14));
-            body.Children.Add(Gap(ScoreSection(), 0, 14));
-            body.Children.Add(Gap(People(), 0, 14));
-            body.Children.Add(Gap(TypesAndStages(), 0, 14));
+            if (state.Scroll>0)
+            {
+                // Returning from a detail: preserve the full extent before restoring the offset.
+                body.Children.Add(Gap(ScoreSection(), 0, 14));
+                OverviewTail(generation);
+                return;
+            }
+            // Give input and the first screen priority over the sections below the fold.
+            void Later(Action render)
+            {
+                root.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
+                {
+                    if (stopped || generation!=overviewVersion || state.Filter!=null) return;
+                    try { render(); }
+                    catch (Exception ex) { Failure(ex); }
+                }));
+            }
+            scroll.ScrollToTop();
+            Later(() => {
+                body.Children.Add(Gap(ScoreSection(), 0, 14));
+                Later(()=>OverviewTail(generation));
+            });
+        }
+
+        void OverviewTail(int generation)
+        {
+            if (summary.Stages.Length > 0)
+                body.Children.Add(Gap(Card(Stages()), 0, 14));
             var explain = T("统计只在本机进行。作品按作品库条目去重，体验包含历史手记与当前记录。"
                 + "个人均分按每次已评分的体验计算，0分有效，未评分不参与。"
                 + "按体验时间支持年、年月和完整日期。只有精确到日的记录进入日历。", 12, Muted);
             body.Children.Add(Gap(explain, 4, 14, 8, 8));
+            RestoreScroll(generation);
+        }
+
+        void RestoreScroll(int generation)
+        {
             var offset = state.Scroll;
+            if (offset<=0) { if (state.Portrait) scroll.ScrollToTop(); return; }
             scroll.Dispatcher.BeginInvoke(new Action(() =>
             {
-                if (!stopped && state.Filter == null) scroll.ScrollToVerticalOffset(offset);
+                if (!stopped && generation==overviewVersion && state.Filter==null) scroll.ScrollToVerticalOffset(offset);
             }), System.Windows.Threading.DispatcherPriority.Loaded);
         }
 
@@ -454,12 +563,12 @@ namespace Journal
                 b.Padding = new Thickness(3, 4, 3, 4);
                 links.Children.Add(Gap(b, 0, 0, 9));
             }
-            Chip($"再记 {s.AgainCount} 次", new TrailFilter("再记一次", v => v.Entries.Where(x => x.Again)));
-            Chip($"有文字 {s.WithText} 次", new TrailFilter("有短评或感想", v => v.Entries.Where(x => x.HasText)));
-            Chip($"已评分 {s.Rated} 次", new TrailFilter("已评分", v => v.Entries.Where(x => x.Score.HasValue)));
-            if (s.Year == TrailSummary.All && s.Unplaced > 0)
-                Chip($"未定年份 {s.Unplaced} 次", new TrailFilter("未定年份", v => v.Entries.Where(x => v.Date(x).Year == 0)));
-            words.Children.Add(Gap(links, -3, 11));
+            if (s.AgainCount > 0) Chip($"再记 {s.AgainCount} 次", new TrailFilter("再记一次", v => v.Entries.Where(x => x.Again)));
+            if (s.WithText > 0) Chip($"短评与感想 {s.WithText} 次", TrailFilter.Writing);
+            if (s.Rated > 0 && s.Rated < s.Entries.Length) Chip($"已评分 {s.Rated} 次", new TrailFilter("已评分", v => v.Entries.Where(x => x.Score.HasValue)));
+            if (s.Year <= 0 && s.Unplaced > 0)
+                Chip($"未定年份 {s.Unplaced} 次", TrailFilter.Undated);
+            if (links.Children.Count > 0) words.Children.Add(Gap(links, -3, 11));
             words.VerticalAlignment = VerticalAlignment.Center;
             banner.Children.Add(words);
             banner.SizeChanged += (o, e) =>
@@ -487,59 +596,23 @@ namespace Journal
             return grid;
         }
 
+        // The pinned category filter drives the whole page. Retain the
+        // side-by-side means without a second, independent set of tabs.
         FrameworkElement ScoreSection()
         {
-            FrameworkElement Cards(TrailScores view) =>
-                PairAt(Distribution(view), Differences(view), 700);
-            if (summary.Kind != null) return Cards(summary.Scores);
-
-            // Keep the year, the calendar and creator rankings in place when comparing media.
-            var strip = new UniformGrid { Columns = 4 };
-            var cards = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
-            var controls = new List<(Button Tab, TrailScores View, TextBlock Title, TextBlock Mean, TextBlock Count)>();
-            void Choose(TrailScores view)
+            var cards = PairAt(Distribution(summary.Scores), Differences(summary.Scores), 700);
+            if (summary.Kind != null) return cards;
+            var rated = summary.ScoresByKind.Where(s => s.Rated > 0).ToArray();
+            if (rated.Length < 2) return cards;
+            var means = new WrapPanel();
+            foreach (var s in rated)
             {
-                state.ScoreKind = view.Kind;
-                foreach (var row in controls)
-                {
-                    bool active = row.View == view;
-                    string color = row.View.Kind == null ? GreenText : KindInk(row.View.Kind);
-                    row.Tab.Background = active ? B(row.View.Kind == null ? Soft : Tint(row.View.Kind)) : B(White);
-                    row.Tab.BorderBrush = B(active ? color : UI.Line);
-                    row.Title.Foreground = row.Mean.Foreground = B(active ? color : Ink);
-                    row.Title.FontWeight = active ? FontWeights.Bold : FontWeights.Normal;
-                    AutomationProperties.SetItemStatus(row.Tab, active ? "已选择" : "");
-                }
-                cards.Content = Cards(view);
+                var caption = H(Icon(s.Kind, KindInk(s.Kind), 14),
+                    Gap(T(s.Kind, 13, KindInk(s.Kind), true), 6), Gap(T(Mean(s.Average), 14, Ink, true), 7));
+                caption.ToolTip = $"{s.Rated}次评分 · 中位数 {Mean(s.Median)}";
+                means.Children.Add(Gap(caption, 0, 0, 18, 3));
             }
-            foreach (var view in new[] { summary.Scores }.Concat(summary.ScoresByKind))
-            {
-                var title = T(KindName(view.Kind), 13, Ink, true);
-                var average = T(Mean(view.Average), 16, Ink, true);
-                var count = T(view.Rated + "次", 12, Muted);
-                var tab = Small("评分 · " + title.Text, () => Choose(view));
-                var line = H(title, Gap(average, 10), Gap(count, 9));
-                line.HorizontalAlignment = HorizontalAlignment.Center;
-                tab.Content = line;
-                tab.Margin = new Thickness(strip.Children.Count == 0 ? 0 : 4, 0, strip.Children.Count == 3 ? 0 : 4, 0);
-                tab.Padding = new Thickness(3, 7, 3, 7);
-                tab.BorderThickness = new Thickness(1);
-                tab.ToolTip = $"{title.Text} · {view.Rated}次评分 · 均分 {average.Text} · 中位数 {Mean(view.Median)}。仅切换下方两项统计。";
-                controls.Add((tab, view, title, average, count));
-                strip.Children.Add(tab);
-            }
-            strip.SizeChanged += (o, e) =>
-            {
-                strip.Columns = e.NewSize.Width < 420 ? 2 : 4;
-                foreach (var row in controls)
-                {
-                    row.Count.Visibility = e.NewSize.Width / strip.Columns < 184 ? Visibility.Collapsed : Visibility.Visible;
-                    row.Tab.Margin = strip.Columns == 2 ? new Thickness(2, 2, 2, 2) :
-                        new Thickness(row.View == summary.Scores ? 0 : 4, 0, row.View == summary.ScoresByKind.Last() ? 0 : 4, 0);
-                }
-            };
-            Choose(summary.ScoresFor(state.ScoreKind));
-            return V(strip, Gap(cards, 0, 8));
+            return V(Gap(H(T("分类均分", 13, Muted), Gap(means, 15)), 3, 1, 0, 8), cards);
         }
 
         FrameworkElement Distribution(TrailScores s)
@@ -583,6 +656,7 @@ namespace Journal
             toggle.Click += (o, e) => { state.DetailedScores = !state.DetailedScores; Draw(); };
             Draw();
             int unrated = s.Count - s.Rated;
+            if (unrated == 0) return Card(content);
             var details = Plain("查看未评分体验", T($"未评分 {unrated} 次  ›", 12, GreenText),
                 () => Inspect(TrailFilter.Unrated(s.Kind)));
             details.Padding = new Thickness(2, 4, 2, 4);
@@ -625,170 +699,44 @@ namespace Journal
             return Card(lines);
         }
 
-        FrameworkElement People()
+        FrameworkElement Stages()
         {
-            var people = new StackPanel();
-            var order = Name(Combo(new[] { "按高分作品数", "按接触数量" },
-                state.ByTotal ? "按接触数量" : "按高分作品数"), "创作者排行方式");
-            order.MinWidth = 128;
-            var combine = Name(new CheckBox { Content = "合并同一人的署名", IsChecked = state.JoinCredits,
-                VerticalAlignment = VerticalAlignment.Center, Foreground = B(Ink), FontSize = 12 }, "合并同一人的署名");
-            combine.ToolTip = "作家和导演显示中文名。音乐人使用英文原名，非英文原名优先显示中文。同类别中已核对的全名和简称合并，合著分别计入。悬停可核对原署名，取消勾选可分开查看。";
-            void ApplyCombination(object sender, RoutedEventArgs args)
-            {
-                if (stopped || state.Filter != null) return;
-                state.JoinCredits = combine.IsChecked == true;
-                state.Scroll = scroll.VerticalOffset;
-                Array.Clear(state.CreatorPages, 0, state.CreatorPages.Length);
-                Refresh();
-            }
-            combine.Checked += ApplyCombination;
-            combine.Unchecked += ApplyCombination;
-            var rule = T("", 12, Muted);
-            void Rank()
-            {
-                people.Children.Clear();
-                rule.Text = state.ByTotal ? "按不同作品数排序，包含未评分作品。合作者分别计入。" :
-                    $"只计个人评分超过{TrailEntry.CutoffText}分的作品。每部取所选时段内最后一次打分。高分作品数相同，已评分作品多的在前。";
-                var kinds = Data.Kinds.Where(k => state.Kind == null || state.Kind == k).ToArray();
-                var grid = new Grid();
-                for (int i = 0; i < kinds.Length; ++i)
-                {
-                    grid.ColumnDefinitions.Add(new ColumnDefinition());
-                    grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-                }
-                foreach (var kind in kinds)
-                {
-                    var list = summary.Favorites(kind, state.ByTotal).ToArray();
-                    int k = Array.IndexOf(Data.Kinds, kind);
-                    const int limit = 3;
-                    int max = Math.Max(0, (list.Length - 1) / limit);
-                    var group = V();
-                    void Fill()
-                    {
-                        int page = state.CreatorPages[k] = Math.Min(state.CreatorPages[k], max);
-                        group.Children.Clear();
-                        var title = H(Icon(kind, KindInk(kind), 16), Gap(T(Role(kind), 14, KindInk(kind), true), 8),
-                            Gap(T(list.Length.ToString(), 12, Muted), 6));
-                        group.Children.Add(Gap(title, 4, 4, 0, 7));
-                        if (list.Length == 0)
-                            group.Children.Add(Gap(T(state.ByTotal ? "还没有创作者署名" : "暂无高分作品，可切换到“按接触数量”。", 12, Muted), 4, 8));
-                        for (int i = page * limit; i < Math.Min(list.Length, (page + 1) * limit); ++i)
-                        {
-                            var person = list[i];
-                            string name = person.Name;
-                            var item = Columns(i < 99 ? "26" : "50", "*");
-                            var rank = T((i + 1).ToString("00"), 12, i == 0 ? Rust : Muted, true);
-                            rank.FontFamily = new FontFamily("Cambria");
-                            At(item, rank, 0);
-                            string description = state.ByTotal ? person.Works + " 部 · " + person.Rows.Length + " 次体验" :
-                                $"{person.HighWorks} 部高分 · {person.RatedWorks} 部已评分";
-                            var who = V(Line(name, 14, Ink, true), Gap(Line(description, 12, Muted), 0, 3));
-                            At(item, who, 1);
-                            var b = Plain(Role(kind) + " · " + name, item, () => Inspect(TrailFilter.Credits(kind, name)));
-                            b.ToolTip = $"{name} · {person.Works}部作品，{person.RatedWorks}部已评分，{person.HighWorks}部超过{TrailEntry.CutoffText}分";
-                            if (person.Spellings.Any(n => n != name)) b.ToolTip += "\n原署名 · " + string.Join(" / ", person.Spellings);
-                            b.Padding = new Thickness(4, 6, 4, 6);
-                            group.Children.Add(b);
-                        }
-                        if (max == 0) return;
-                        var prev = Small("上一组" + Role(kind), () => { state.CreatorPages[k]--; Fill(); });
-                        var next = Small("下一组" + Role(kind), () => { state.CreatorPages[k]++; Fill(); });
-                        prev.Content = "‹"; next.Content = "›";
-                        prev.IsEnabled = page > 0; next.IsEnabled = page < max;
-                        var count = T((page + 1) + " / " + (max + 1), 12, Muted);
-                        group.Children.Add(Gap(H(prev, Gap(count, 10, 0, 10), next), 3, 5));
-                    }
-                    Fill();
-                    group.Margin = new Thickness(3, 0, 8, 7);
-                    At(grid, group, grid.Children.Count);
-                }
-                bool? single = null;
-                grid.SizeChanged += (o, e) =>
-                {
-                    bool narrow = e.NewSize.Width < 645;
-                    if (narrow == single) return;
-                    single = narrow;
-                    for (int i = 0; i < kinds.Length; ++i)
-                    {
-                        grid.ColumnDefinitions[i].Width = narrow && i > 0 ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
-                        Grid.SetRow(grid.Children[i], narrow ? i : 0);
-                        Grid.SetColumn(grid.Children[i], narrow ? 0 : i);
-                    }
-                };
-                people.Children.Add(grid);
-            }
-            order.SelectionChanged += (o, e) =>
-            {
-                state.ByTotal = order.SelectedIndex == 1;
-                Array.Clear(state.CreatorPages, 0, state.CreatorPages.Length);
-                Rank();
-            };
-            Rank();
-            return Card(V(Ends(T("偏爱的创作者", 17, Ink, true), H(combine, Gap(order, 13))), Gap(rule, 0, 5, 0, 14), people));
-        }
-
-        FrameworkElement GroupLinks(bool stages)
-        {
-            var groups = stages ? summary.Stages : summary.Forms;
-            int size = stages ? 10 : 18;
+            var groups = summary.Stages;
+            const int size = 10;
             int last = Math.Max(0, (groups.Length - 1) / size);
-            var title = T(stages ? "写在体验时间里的片段" : "作品类型", stages ? 15 : 17, Ink, true);
+            var title = T("体验阶段", 16, Ink, true);
             var list = new WrapPanel();
             var line = T("", 12, Muted);
             var previous = Small("上一组", null);
             var next = Small("下一组", null);
-            string section = stages ? "体验时间" : "作品类型";
+            const string section = "体验阶段";
             Name(previous, section + "上一组");
             Name(next, section + "下一组");
             void Render(int page)
             {
                 page = Math.Max(0, Math.Min(page, last));
-                if (stages) state.StagePage = page;
-                else state.TypePage = page;
+                state.StagePage = page;
                 previous.IsEnabled = page > 0;
                 next.IsEnabled = page < last;
                 line.Text = $"{page + 1} / {last + 1}";
                 list.Children.Clear();
                 foreach (var group in groups.Skip(page * size).Take(size))
                 {
-                    string name = group.Name, kind = group.Kind;
-                    string caption = stages ? name + "  " + group.Rows.Length + " 次" :
-                        (name == WorkTypes.Unknown ? kind + " · " : "") + name + "  " + group.Works;
-                    var b = Small(stages ? "回看 · " + name : caption,
-                        () => Inspect(stages ? TrailFilter.Stage(name) : TrailFilter.Type(kind, name)));
-                    b.Content = Line(caption, 12, stages ? GreenText : KindInk(kind), !stages);
-                    b.MaxWidth = stages ? 208 : 195;
-                    if (!stages) b.Background = B(Tint(kind));
-                    b.ToolTip = (stages ? "" : kind + " · ") + $"{name} · {group.Works}部作品 · {group.Rows.Length}次体验";
+                    string name = group.Name;
+                    var b = Small("回看 · " + name, () => Inspect(TrailFilter.Stage(name)));
+                    b.Content = Line(name + "  " + group.Rows.Length + " 次", 12, GreenText);
+                    b.MaxWidth = 208;
+                    b.ToolTip = $"{name} · {group.Works}部作品 · {group.Rows.Length}次体验";
                     list.Children.Add(Gap(b, 0, 0, 6, 7));
                 }
             }
-            int Current() => stages ? state.StagePage : state.TypePage;
+            int Current() => state.StagePage;
             previous.Click += (o, e) => Render(Current() - 1);
             next.Click += (o, e) => Render(Current() + 1);
             Render(Current());
             var bar = last == 0 ? (FrameworkElement)title :
                 Ends(title, H(previous, Gap(line, 10, 6, 10), next));
             return V(bar, Gap(list, 0, 10));
-        }
-
-        FrameworkElement TypesAndStages()
-        {
-            var box = V(GroupLinks(false));
-            if (summary.Stages.Length > 0)
-                box.Children.Add(Gap(GroupLinks(true), 0, 12));
-            if (summary.Unplaced > 0)
-            {
-                var missing = Small($"查看未定年份的 {summary.Unplaced} 次体验", () =>
-                {
-                    if (state.Year == TrailSummary.Undated) Inspect(TrailFilter.All);
-                    else { state.Year = TrailSummary.Undated; Refilter(); }
-                });
-                missing.HorizontalAlignment = HorizontalAlignment.Left;
-                box.Children.Add(Gap(missing, 0, 10));
-            }
-            return Card(box);
         }
     }
 }

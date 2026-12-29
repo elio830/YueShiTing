@@ -408,8 +408,11 @@ namespace Journal
             };
             viewport.SizeChanged += (o, e) => Fit();
             editor.SizeChanged += (o, e) => Fit();
-            // Keep at most one candidate page of decoded thumbnails.
+            // A short filter commonly alternates between the same few pages.
+            // Keep their 96px previews only for the lifetime of this board.
             var thumbnails = new Dictionary<string, ImageSource>();
+            var recent = Array.Empty<string>();
+            var matchers = new Dictionary<Work, Func<SearchText, bool>>();
             var covers = new Dictionary<string, ImageSource>();
             var attempted = new HashSet<string>();
             ImageSource Cover(Work w)
@@ -593,12 +596,27 @@ namespace Journal
                 if (index >= 0) ((Button)tiles.Children[index]).BringIntoView();
             }
 
+            // Build only when a user actually filters. Each board has its own
+            // snapshot of titles, so no cache can cross a library or theme change.
+            bool Matches(Work work, string title, string creator, SearchText query)
+            {
+                if (query.Key.Length == 0) return true;
+                if (!matchers.TryGetValue(work, out var match))
+                {
+                    var pick = ChineseTitles.For(work);
+                    var keys = Catalog.PickSearchKeys(pick);
+                    var literal = new[]{ title, work.Title, creator, work.External?.Item?.Original }
+                        .Select(SearchText.TitleKey).ToArray();
+                    matchers.Add(work, match = text => Catalog.PickSearchRank(text, pick, keys) > 0 ||
+                        text.Rank(literal) > 0);
+                }
+                return match(query);
+            }
             void UpdateCandidates()
             {
                 var query = new SearchText(search.Text);
                 var rows = available.Where(row => (row.Known || showUnknown.IsChecked == true) &&
-                    (query.Key.Length == 0 || Catalog.PickSearchRank(query, ChineseTitles.For(row.Work)) > 0 ||
-                        query.Matches(row.Title, row.Work.Title, row.Creator, row.Work.External?.Item?.Original))).ToList();
+                    Matches(row.Work, row.Title, row.Creator, query)).ToList();
                 offset = Math.Min(Math.Max(offset, 0), Math.Max(0, (rows.Count - 1) / pageSize * pageSize));
                 var focused = Keyboard.FocusedElement as Button;
                 int focusIndex = focused == null ? -1 : candidates.Children.IndexOf(focused);
@@ -607,8 +625,8 @@ namespace Journal
                     "没有匹配的作品。试试原名、别名或创作者。" + (hasUnknown ? "也可以勾选未分类记录。" : "");
                 emptyShelf.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
                 var visible = rows.Skip(offset).Take(pageSize).ToList();
-                foreach (var key in thumbnails.Keys.Where(id => !visible.Any(row => row.Work.Id == id)).ToList())
-                    thumbnails.Remove(key);
+                recent = visible.Select(row => row.Work.Id).Concat(recent).Distinct().Take(pageSize * 3).ToArray();
+                foreach (var key in thumbnails.Keys.Except(recent).ToArray()) thumbnails.Remove(key);
                 foreach (var row in visible)
                 {
                     var w = row.Work;
@@ -664,6 +682,7 @@ namespace Journal
                 if (bytes == null || ninePage != p || !selected.Any(w => w.Id == work.Id)) return;
                 covers.Remove(work.Id);
                 thumbnails.Remove(work.Id);
+                matchers.Remove(work);
                 UpdateBoard();
                 UpdateCandidates();
             }

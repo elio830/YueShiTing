@@ -6,9 +6,13 @@ namespace Journal
 {
     sealed class SearchText
     {
-        internal readonly string Key, Reference;
+        internal readonly string Key, Reference, InitialSurname;
+        static readonly Regex initialQuery = new Regex(
+            @"^(?:[a-zA-Z](?:[.．]\s*|\s+)){1,4}(?<last>[A-Za-zÀ-ÖØ-öø-ɏ][A-Za-zÀ-ÖØ-öø-ɏ'’\-]{3,39})\z");
         internal readonly SearchPart Part;
         readonly string[] words;
+        readonly int[] wordLimits;
+        readonly int editLimit;
         readonly bool numbered, symbolTitle;
         readonly CreditPair[] creditPairs;
         readonly SearchText quotedTitle;
@@ -79,6 +83,20 @@ namespace Journal
         {
             this.token=token;
             Key = TitleKey(query);
+            // Name suggestions only. A bare letter or a short surname is too
+            // ambiguous. This never changes the key used to bind works.
+            if(query!=null && query.Length>=6 && query.Length<=72 &&
+                (query[1]=='.' || query[1]=='．' || char.IsWhiteSpace(query[1])))
+            {
+                var name=initialQuery.Match(query);
+                if(name.Success)
+                {
+                    var last=Catalog.SearchKey(name.Groups["last"].Value);
+                    if(last.Length>=4 && Key.Length>last.Length && Key.Length<=last.Length+4)
+                        InitialSurname=last;
+                }
+            }
+            editLimit=EditLimit(Key);
             symbolTitle=Key.Length>0 && Key.All(c=>char.IsPunctuation(c) || char.IsSymbol(c));
             numbered=Key.Any(char.IsDigit);
             if(numbered || query?.Contains("/")==true)Reference=Catalog.ReferenceKey(query);
@@ -119,11 +137,14 @@ namespace Journal
             }
             words = Regex.Matches(query ?? "", @"[\p{L}\p{M}\p{N}]+").Cast<Match>()
                 .Select(m => Catalog.SearchKey(m.Value)).Where(Data.Filled).Distinct().ToArray();
+            if(words.Length>=2)wordLimits=Array.ConvertAll(words,EditLimit);
         }
         internal bool Matches(params string[] fields) => Rank(fields.Select(TitleKey).ToArray()) > 0;
         // A title fragment may end in a number, but never in the middle of one.
         static int Position(string field,string word)
         {
+            if(word.Length>=field.Length)return word==field?0:-1;
+            if(word.Length==1 && !char.IsDigit(word[0]))return field.IndexOf(word[0]);
             int start=0;
             while(start<field.Length){
                 int i=field.IndexOf(word,start,StringComparison.Ordinal);
@@ -173,13 +194,14 @@ namespace Journal
         {
             if(words.Length<2)return 0;
             bool foundTitle=false,creditOnly=true,typo=false;
-            foreach(string word in words)
+            for(int i=0;i<words.Length;i++)
             {
+                string word=words[i];
                 if(Contains(titles,word)){foundTitle=true;if(!Contains(creators,word))creditOnly=false;continue;}
                 if(Contains(creators,word))continue;
                 if(!allowTypo || typo || words.Length>8)return 0;
-                if(NearWord(word,titles)>0){foundTitle=true;creditOnly=false;}
-                else if(NearWord(word,creators)==0)return 0;
+                if(NearWord(word,titles,wordLimits[i])>0){foundTitle=true;creditOnly=false;}
+                else if(NearWord(word,creators,wordLimits[i])==0)return 0;
                 typo=true;
             }
             return !foundTitle || creditOnly?0:typo?1:2;
@@ -225,18 +247,18 @@ namespace Journal
                 int score=title==Key?8:position==0?6:position>0?4:CreditRank(title,creators);
                 if(Part!=null && score==0){
                     var aligned=new[]{title};
-                    score=Math.Max(WordRank(aligned,creators,false),NearWord(Key,aligned));
+                    score=Math.Max(WordRank(aligned,creators,false),NearWord(Key,aligned,editLimit));
                 }
                 best=Math.Max(best,title==raw?score:Math.Min(score,7));
                 if(best==8)return 8;
             }
             if(best>0)return best;
-            if(Part!=null)return numbered && Part.Bare?NearWord(Key,titles):0;
+            if(Part!=null)return numbered && Part.Bare?NearWord(Key,titles,editLimit):0;
             return Math.Max(WordRank(titles,creators,true),Near(titles));
         }
 
         // Suggestions only. Never turn a changed number into a title typo.
-        internal int Near(params string[] keys) => NearWord(Key,keys);
+        internal int Near(params string[] keys) => NearWord(Key,keys,editLimit);
         static bool SameNumbers(string a,string b)
         {
             bool Numeral(char c)=>char.IsDigit(c) || "零一二三四五六七八九十两".IndexOf(c)>=0;
@@ -249,16 +271,17 @@ namespace Journal
                 if(a[i++]!=b[j++])return false;
             }
         }
-        static int NearWord(string key,string[] keys)
+        // Each query is tested against tens of thousands of names. Determine
+        // language and edit allowance once per query token, not once per row.
+        static int EditLimit(string key)
         {
             if(key.Length<3 || key.Length>80)return 0;
-            bool chinese=false;
-            foreach(char c in key)
-            {
-                if(c>='\u3400' && c<='\u9fff')chinese=true;
-            }
-            if(!chinese && key.Length<5)return 0;
-            int limit=!chinese && key.Length>=10 ? 2 : 1;
+            foreach(char c in key)if(c>='\u3400' && c<='\u9fff')return 1;
+            return key.Length<5?0:key.Length>=10?2:1;
+        }
+        static int NearWord(string key,string[] keys,int limit)
+        {
+            if(limit==0)return 0;
             foreach(var k in keys)
             {
                 if(string.IsNullOrEmpty(k)||Math.Abs(k.Length-key.Length)>limit || k.Length<3 || k==key)continue;
@@ -268,6 +291,9 @@ namespace Journal
             }
             return 0;
         }
+        // The two-edit path needs three rolling rows. Only numeric distances
+        // stay on the worker thread; the candidate never exceeds 80 + 2 chars.
+        [ThreadStatic] static int[][] editRows;
         static int Distance(string a,string b,int limit)
         {
             // With one edit available the first mismatch fixes the only possible change.
@@ -281,7 +307,8 @@ namespace Journal
                 return a.Length==b.Length && i+1<n && a[i]==b[i+1] && a[i+1]==b[i] &&
                     string.CompareOrdinal(a,i+2,b,i+2,n-i-2)==0 ? 1:2;
             }
-            var older=new int[b.Length+1];var prior=new int[b.Length+1];var row=new int[b.Length+1];
+            var rows=editRows??(editRows=new[]{new int[83],new int[83],new int[83]});
+            var older=rows[0];var prior=rows[1];var row=rows[2];
             for(int j=0;j<=b.Length;j++)prior[j]=j;
             for(int i=1;i<=a.Length;i++)
             {

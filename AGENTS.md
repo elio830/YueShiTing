@@ -11,9 +11,11 @@
 | 修复封面和评分 | `Catalog.cs`、`Covers.cs`、`AlbumRatings.cs`、`BookEditions.cs` | 核对作品身份和版次、分制、来源与日期，断网时保留手动记录 |
 | 接入授权的数据源 | `Public.cs`、`Settings.cs`、`Catalog.cs` | 来源开关、请求范围、限速、署名、离线模式和隐私说明 |
 | 修改手记或图库 | `Desk.cs`、`Forms.cs`、`JournalMedia.cs`、`JournalBackup.cs` | 旧记录重开、附件顺序、编辑和备份恢复 |
-| 修改统计、日历与历史定位 | `Footprints.cs`、`FootprintPage.cs`、`FootprintCalendar.cs`、`FootprintRecords.cs`、`ExperienceHistory.cs` | 记录与体验日期精度、跨年补记、零分、合署、同日评分冲突、返回明细 |
+| 保留手记草稿与附件预览 | `EntryDraft.cs`、`EntryDraftStore.cs` | 只查题名不留草稿，核对本机加密、容量、文字恢复、临时预览清理及备份隔离 |
+| 整理作品库与待体验 | `Organizer.cs`、`Organization.cs`、`LibraryCare.cs`、`LocalTrash.cs`、`WishPlanning.cs` | 补查只处理已关联作品，核对删除后恢复、选集排序与备注迁移，避免分享泄露 |
+| 修改统计、日历与历史定位 | `Footprints.cs`、`FootprintPage.cs`、`FootprintPortrait.cs`、`FootprintCalendar.cs`、`FootprintRecords.cs`、`ExperienceHistory.cs` | 记录与体验日期精度、跨年补记、零分、合署、同日评分冲突、返回明细 |
 | 调整年度报告和分享图 | `YearReview.cs`、`YearPoster.cs`、`ReportDocument.cs` | 切换范围恢复仅统计，检查HTML转义，验证图片尺寸及无手记附件 |
-| 调整大库检索和目录 | `LibraryView.cs`、`LibraryIndex.cs`、`HomeItems.cs`、`HomeSearch.cs`、`CandidateFilter.cs`、`CandidateLabels.cs`、`CandidateIdentity.cs` | 快速输入、取消、替换库、分页回查、同名不同编号和无结果 |
+| 调整大库检索和目录 | `QuickFind.cs`、`LibraryView.cs`、`LibraryIndex.cs`、`HomeItems.cs`、`HomeSearch.cs`、`CandidateFilter.cs`、`CandidateLabels.cs`、`CandidateIdentity.cs` | 快速输入、取消、替换库、分页回查、同名不同编号和无结果 |
 | 调整九宫格和海报 | `NineWorks.cs`、`Data.cs` | 保留已有顺序，验证替换、取消、撤销、换封面及导出 |
 | 扩展分享与手机上传 | `Sharing.cs`、`SharePackage.cs`、`PhoneTransfer.cs`、`PhoneUpload.html` | 默认隐私、预览确认、会话失效和附件限制 |
 

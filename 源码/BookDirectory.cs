@@ -83,17 +83,19 @@ namespace Journal
             if(Regex.IsMatch(q,@"(?:没|沒)有(?:什么|什麼|哪些)"))return q;
             return Regex.Replace(q,@"(?<=.{2})\s*(?:(?:导演|導演|执导|執導|写|寫|创作|創作|演唱|唱)?的\s*(?:(?:所有|全部|代表|其他|其它)\s*)?(?:作品|电影|電影|影片|片子|书|書|书籍|書籍|小说|小說|歌|歌曲|专辑|專輯|音乐|音樂|唱片)|(?:全部|所有)?(?:作品集|作品|代表作|电影|電影|专辑|專輯))(?:有哪些)?$","").Trim();
         }
+        static readonly Regex authorWorkId = new Regex(@"^OL[1-9]\d*W$");
+        static readonly Regex authorWorkYear = new Regex(@"^\d{4}$");
         static Pick AuthorPick(CreatorHit creator,string wikidata,string ol,string title,string cn,string year)
         {
-            bool hasOl=Is(ol,@"^OL[1-9]\d*W$");
+            bool hasOl=ol!=null && authorWorkId.IsMatch(ol);
             bool hasWiki=Data.Filled(wikidata);
-            var p = new Pick { Title=title, Local=cn, By=creator.Name, Year=Is(year,@"^\d{4}$")?year:null, Form="书籍", Kind="书籍",
+            var p = new Pick { Title=title, Local=cn, By=creator.Name, Year=year!=null && authorWorkYear.IsMatch(year)?year:null, Form="书籍", Kind="书籍",
                 Url=hasWiki?"https://www.wikidata.org/wiki/"+wikidata:hasOl?"https://openlibrary.org/works/"+ol:null,
                 PublishedLocalTitle=ChineseTitles.Chinese(cn) };
             // The verified provider key supersedes a local key. Avoid hashing every
             // embedded title at startup before immediately replacing that hash.
             var item=hasWiki || hasOl ? new MatchItem{Kind=p.Kind,Form=p.Form,Year=p.Year,Who=p.By,
-                Name=First(p.Local,p.Title),Original=p.Title}:LocalItem(p);
+                Name=Data.Filled(p.Local)?p.Local:Data.Filled(p.Title)?p.Title:"",Original=p.Title}:LocalItem(p);
             if(hasWiki){ item.Key="/wd/"+wikidata; item.Wikidata=wikidata; }
             item.ChineseName=cn;
             if(hasOl){ item.Ol=ol; item.Key="/ol/"+ol; }
@@ -110,7 +112,7 @@ namespace Journal
             var year = S(row,"first_publish_year");
             return new MatchItem { Kind="书籍", Form="书籍", Name=title, Original=title, Key="/ol/"+id, Ol=id,
                 Who=System.Net.WebUtility.HtmlDecode(Person(row,"author_name")), Year=Is(year,@"^\d{4}$")?year:null,
-                
+
                 ChineseName=ChineseTitles.Chinese(title)?title:null,
                 Pic=Is(cover,@"^[1-9]\d*$") ? "https://covers.openlibrary.org/b/id/"+cover+"-M.jpg" : null };
         }

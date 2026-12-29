@@ -145,6 +145,20 @@ namespace Journal
             return name;
         }
 
+        // Some bilingual charts put the family name last (Kar Wai Wong) while
+        // the signed directory puts it first (Wong Kar-wai). Require the observed
+        // spelling in a single unambiguous bilingual chart credit. The Latin form
+        // alone remains a suggestion, not a new alias or a person ID.
+        static string PublishedDirectorSpelling(CreatorHit h)
+        {
+            if(h?.Kind!="影视" || h.LocalOnly || !Data.Filled(h.Original) ||
+                !Is(h.Name,@"^[\u3400-\u9fff]{2,6}$"))return null;
+            var parts=h.Original.Split(new[]{' '},StringSplitOptions.RemoveEmptyEntries);
+            if(parts.Length!=2 || !filmCreditAliases.Value.TryGetValue(PersonKey(h.Name),out var chart))return null;
+            var reversed=PersonKey(parts[1]+parts[0]);
+            return chart.Contains(reversed)?reversed:null;
+        }
+
         static CreatorHit ResolveCredit(string[] forms, string kind)
         {
             var hit = FullCredit(forms[forms.Length - 1], kind);
@@ -153,6 +167,12 @@ namespace Journal
                 // Neither half of a conflicting bilingual credit may win.
                 var east = FullCredit(forms[0], kind);
                 if (east != null && east == FullCredit(forms[1], kind)) hit = east;
+                else if (east != null && kind=="影视" && PersonKey(east.Name)==PersonKey(forms[0]))
+                {
+                    var west=PersonKey(forms[1]);
+                    if(PublishedDirectorSpelling(east)==west &&
+                        !creatorAliases.Value[west].Any(h=>h.Kind==kind && h!=east))hit=east;
+                }
             }
             if (hit == null) return null;
             var label = PreferredCredit(hit);

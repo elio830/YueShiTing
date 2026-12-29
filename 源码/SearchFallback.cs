@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.IO;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -51,7 +52,22 @@ namespace Journal
                 break;
             }
             text=text.Replace("&"," and ");
-            if(!ascii)return Pick.Norm(text);
+            if(!ascii)
+            {
+                // Same decomposition and mark/punctuation removal as Pick.Norm.
+                // Avoid a large volume of regex matches while building the index.
+                text=Data.NormalizeText(text,NormalizationForm.FormKD).ToLowerInvariant();
+                var clean=new char[text.Length];
+                int used=0;
+                foreach(char c in text)
+                {
+                    if(char.IsPunctuation(c) || char.IsWhiteSpace(c))continue;
+                    var category=char.GetUnicodeCategory(c);
+                    if(category!=UnicodeCategory.NonSpacingMark && category!=UnicodeCategory.SpacingCombiningMark &&
+                        category!=UnicodeCategory.EnclosingMark)clean[used++]=c;
+                }
+                return used==text.Length?text:new string(clean,0,used);
+            }
             // ASCII is already in compatibility-decomposed form. Match Pick.Norm without a regex per title.
             var key=new char[text.Length];
             int count=0;
@@ -94,13 +110,14 @@ namespace Journal
         // A single provider query is not a complete edition search: Douban's suggestion
         // endpoint is deliberately small and often returns only its first match. Keep the
         // provider routes independent, then merge only identical provider IDs.
-        internal static async Task<List<MatchItem>> DirectSearch(string query, string kind, CancellationToken token)
+        internal static Task<List<MatchItem>> DirectSearch(string query, string kind, CancellationToken token)
+            => DirectSearch(query,kind,token,null);
+
+        static async Task<List<MatchItem>> DirectSearch(string query,string kind,CancellationToken token,Action<List<MatchItem>> preview)
         {
             var terms = DirectQueryTerms(query, kind).ToArray();
             var jobs = terms.Select(term => DirectSearchOne(term, kind, token)).ToList();
-            if (kind == "影视")
-                jobs.Add(DoubanWebSearch(query, kind, token));
-            var groups = await Task.WhenAll(jobs).ConfigureAwait(false);
+            var groups = await OrderedBatches(jobs,query,token,preview).ConfigureAwait(false);
             var result = new List<MatchItem>();
             foreach (var m in groups.SelectMany(x => x).Where(x => x != null && Data.Filled(x.Key)))
             {
@@ -389,10 +406,10 @@ namespace Journal
             var hints=p.DirectoryAliases==null?null:WorkAliases(p).Select(SearchText.TitleKey).Where(Data.Filled).Distinct().ToArray();
             return SearchHints(hints,titles??new[]{SearchKey(p.Title),SearchKey(p.Local)});
         }
-        static MatchItem CopyCandidate(MatchItem m)
+        internal static MatchItem CopyCandidate(MatchItem m)
         {
-            var copy=Data.Copy(m);
-            copy.SearchAliases=m.SearchAliases;
+            var copy=LibraryItemCopy(m);
+            copy.SearchAliases=(string[])m.SearchAliases?.Clone();
             return copy;
         }
         // Index only the requested media. Keep the original consecutive runs so mixed searches retain tie order.
@@ -426,12 +443,13 @@ namespace Journal
             return Tuple.Create(p,titles,credits??LookupNames(p.By,p.Kind),HintKeys(p,titles));
         }
 
-        static string SearchCacheFile(string query, string kind, string year)
+        static string SearchHash(string value)
         {
-            using (var hash = SHA256.Create())
-                return Path.Combine(CacheDir, "作品检索", BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(
-                    string.Join("\t", SearchText.TitleKey(query), kind, year)))).Replace("-", "") + ".json");
+            using(var hash=SHA256.Create())
+                return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(value))).Replace("-","");
         }
+        static string SearchCacheFile(string query, string kind, string year) =>
+            Path.Combine(CacheDir,"作品检索",SearchHash(string.Join("\t",SearchText.TitleKey(query),kind,year))+".json");
 
         static List<MatchItem> CachedSearch(string query, string kind, string year)
         {
@@ -459,6 +477,8 @@ namespace Journal
                 var merged = verified.Concat(CachedSearch(query, kind, year)).GroupBy(m => m.Key).Select(g => g.First()).Take(12).ToList();
                 var text = new JavaScriptSerializer().Serialize(merged);
                 if (Encoding.UTF8.GetByteCount(text) > 192 * 1024) return;
+                var existing = new FileInfo(path);
+                if(existing.Exists && existing.Length<=192*1024 && File.ReadAllText(path)==text) return;
                 pending = Data.PendingFile(path);
                 File.WriteAllText(pending, text);
                 if (File.Exists(path)) File.Replace(pending, path, null); else File.Move(pending, path);
@@ -518,23 +538,20 @@ namespace Journal
             if(string.IsNullOrWhiteSpace(q) || q.Length>200)return new List<MatchItem>();
             if (year == null)
             {
-                var baseName=SearchTitle(q,out year);
-                if (year!=null)
+                var baseName=SearchTitle(q,out year,out var marked);
+                if(year!=null && !marked)
                 {
                     var literal=LocalSearch(q,kind,"",token);
-                    if (LiteralYearTitle(literal,q,year))return literal;
-                    q=baseName;
+                    if(LiteralYearTitle(literal,q,year))return literal;
                 }
+                q=baseName;
             }
             var query = new SearchText(q,token);
             if (query.Key.Length == 0) return new List<MatchItem>();
-            var imported = Shelves.Imported.Where(s => kind == null || s.Kind == kind).SelectMany(s => s.Rows).Select(r => IndexTitle(r.Value));
-            var builtIn=localIndex.Value.Where(g=>kind==null || g.Kind==kind).SelectMany(g=>g.Rows.Value);
-            var prior=PriorTitleIndex().Where(x=>kind==null || x.Item1.Kind==kind)
-                .Select(x=>Tuple.Create(x.Item1,new[]{x.Item2,x.Item3},x.Item4,HintKeys(x.Item1)));
-            var hits = builtIn.Concat(imported).Concat(prior)
-                .Select(x => (p:x.Item1, rank:query.ListedRank(x.Item1,x.Item2,x.Item3,x.Item4)))
-                .Where(h => h.rank > 0)
+            var builtIn=EmbeddedMatches(q,kind,query,token);
+            var imported=Shelves.Imported.Where(s=>kind==null || s.Kind==kind).SelectMany(ImportedTitles);
+            var prior=PriorTitleIndex().Where(x=>kind==null || x.Item1.Kind==kind).Select(PriorTitle);
+            var hits = builtIn.Picks.Concat(RankedTitles(imported.Concat(prior),query))
                 .OrderByDescending(h => h.rank)
                 .ThenByDescending(h => Data.Filled(year) && h.p.Year==year)
                 .ThenBy(h => signedTitles.Value.Contains(h.p))
@@ -562,15 +579,16 @@ namespace Journal
                 m.Douban = First(m.Douban, group.Where(x => Data.Filled(x.Url)).Select(x => DbPage(m, x.Url)).FirstOrDefault(Data.Filled));
                 items.Add(m);
             }
-            if (kind == null || kind == "影视")
-                items.AddRange(animeIndex.Value.Select(a=>(m:a.Item1,rank:query.WorkRank(a.Item2,Array.Empty<string>()))).Where(a=>a.rank>0)
-                    .OrderByDescending(a=>a.rank).ThenByDescending(a=>a.m.Year==year).Take(12).Select(a=>Data.Copy(a.m)));
-            var cached = RecalledSearch(token).Where(m=>kind==null || m.Kind==kind).ToList();
+            items.AddRange(builtIn.Anime.OrderByDescending(a=>a.rank).ThenByDescending(a=>a.m.Year==year)
+                .Take(12).Select(a=>LibraryItemCopy(a.m)));
+            var memory = RecalledSearch(token);
+            var ranking = RecallKeys();
+            var cached = memory.Where(m=>kind==null || m.Kind==kind).ToList();
             cached.AddRange(CachedSearch(q, kind, year));
             var others = kind == null ? Data.Kinds : new string[] { null };
             foreach (var mode in others) cached.AddRange(CachedSearch(q, mode, year).Where(m => kind == null || m.Kind == kind));
             var ordered=cached.Concat(items).Where(m=>kind==null || m.Kind==kind)
-                .Select(m=>new{Item=m,Rank=QueryRank(query,m)}).Where(x=>x.Rank>0)
+                .Select(m=>new{Item=m,Rank=CachedRank(query,m,ranking)}).Where(x=>x.Rank>0)
                 .GroupBy(x=>CandidateKey(x.Item)).Select(g=>g.OrderByDescending(x=>x.Rank).First())
                 .OrderByDescending(x=>Data.Filled(year) && x.Item.Year==year && (x.Rank>=7 || EditionForYear(x.Item,q,year)))
                 .ThenByDescending(x=>x.Rank).ThenByDescending(x=>Data.Filled(year) && x.Item.Year==year)

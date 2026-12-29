@@ -1,4 +1,6 @@
 using System;
+using System.IO;
+using System.Text;
 using System.Linq;
 using System.Collections.Generic;
 using System.Windows;
@@ -455,6 +457,278 @@ namespace Journal {
                 pink.Spellings.Length==3 && TrailFilter.Credits("音乐","Pink Floyd").Apply(pair).Length==2 &&
                 pair.Favorites("音乐",true).All(g=>g.Works==2),
                 "双语同署去重，合作者分开，按显示名回查原记录");
+        }
+
+        static void CheckOrganization()
+        {
+            void Bad(Action action,string label)
+            {
+                try { action(); }
+                catch(InvalidDataException) { Require(true,label);return; }
+                throw new InvalidOperationException(label);
+            }
+            {
+                var edition=Lens.ManualRecord("样书","https://book.douban.com/subject/1234567/?from=sample","作者","样例社","1997","9787020002207");
+                Require(edition.Key=="/douban/book/1234567" && edition.Douban=="https://book.douban.com/subject/1234567/" &&
+                    edition.Isbn=="9787020002207","手动关联图书保留版次和ISBN，移除链接跟踪参数");
+                Bad(()=>Lens.ManualRecord("样书","https://example.org/subject/1234567/","","","",""),"拒绝错误的图书页域名");
+                const string link="https://movie.douban.com/subject/1300056/";
+                var film=new MatchItem { Kind="影视",Form="电影",Key="/movie/0NYpHcF5aLePO6mT9c7RR7",Name="四百击",Original="Les Quatre Cents Coups",Who="François Truffaut",Year="1959",Imdb="tt0053198",Douban=link,Wikidata="Q162331" };
+                var stub=new MatchItem { Kind="影视",Form="影视",Key="/douban/movie/1300056",Name="四百击",Original="Les quatre cents coups",Year="1959",Douban=link };
+                List<MatchItem> Resolve(params MatchItem[] input) { var items=input.ToList(); Catalog.CollapseFilmStubs(items); return items; }
+                Require(Resolve(film,stub).Single()==film && Resolve(stub,film).Single()==film,"late duplicate film detail resolved in either order");
+                stub.Year="2000";Require(Resolve(film,stub).Count==2,"different year preserved");
+                stub.Year="1959";stub.Imdb="tt0123456";Require(Resolve(film,stub).Count==2,"conflicting film ID preserved");
+                stub.Imdb=null;stub.Form="电视剧";Require(Resolve(film,stub).Count==2,"TV and film kept apart");
+                stub.Form="影视";stub.Douban="https://movie.douban.com/subject/1300057/";stub.Key="/douban/movie/1300057";
+                Require(Resolve(film,stub).Count==2,"similar title with a separate page stays visible");
+            }
+            var temp=AppDomain.CurrentDomain.BaseDirectory;
+            var folder=Path.Combine(temp,"yst-"+Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(folder);
+            try
+            {
+                var file=Path.Combine(folder,"library.json");
+                File.WriteAllText(file,"{\"Version\":1,\"Works\":[]}",new UTF8Encoding(false));
+                var drafts=new EntryDraftStore(file,"new");
+                var id=drafts.NewId();
+                var doc=new EntryDocument{Title="虚构书名",Notes="unfinished notes",Media=new List<JournalAttachment>()};
+                drafts.Write(id,doc);
+                var restoredDraft=new EntryDraftStore(file,"new");
+                Require(restoredDraft.Matches(id) && restoredDraft.Read(id).Notes==doc.Notes &&
+                    !new EntryDraftStore(file,"edit").Matches(id),"未完成的录入可从同一入口重开，不覆盖已有记录");
+                Require(!Encoding.UTF8.GetString(File.ReadAllBytes(Directory.GetFiles(drafts.Root,"*.ystdraft").Single())).Contains(doc.Notes),
+                    "未完成的手记不保存为明文");
+                drafts.Delete(id);
+                Require(!drafts.List().Any(),"删除草稿不留下记录");
+                if(Directory.Exists(drafts.Root))Directory.Delete(drafts.Root);
+                var draftDir=Path.Combine(folder,"手记草稿");
+                if(Directory.Exists(draftDir))Directory.Delete(draftDir);
+                var l=Data.Read(file);
+                Require(l.Shelves.Count==0 && l.Plans.Count==0,"旧版空库兼容");
+                var a=new Work{Title="雾与路",Kind="书籍",Date="大二",Score=8.6m,Notes="不进入公开选集的私密文字",
+                    Experiences=new List<Experience>{new Experience{Date="大一",Score=8.5m,Notes="旧手记"}}};
+                var b=new Work{Title="另一册",Kind="书籍",Date="",Score=null};
+                var pick=new Pick{Title="题名",Kind="影视",Imdb="tt1234567",Year="1959"};
+                var similar=new Pick{Title="题名",Kind="影视",Imdb="tt7654321",Year="2019"};
+                l.Works.AddRange(new[]{a,b});l.Wishes.AddRange(new[]{pick,similar});
+                l.Plan(pick,true,"周六再看");
+                Require(l.Plan(similar)==null && l.Plan(pick).First,"待体验标记不串同名重拍");
+                var first=l.NewShelf("雨天读物");
+                first.Entries.AddRange(new[]{b.Id,a.Id});
+                Bad(()=>l.NewShelf("  雨天读物 "),"防止重复命名");
+                Bad(()=>l.Plan(pick,true,new string('字',241)),"备注长度上限");
+                l.NineBoards["书籍"]=new List<string>{b.Id,a.Id};
+                l.NineCovers[a.Id]=new byte[]{7,2,1};
+                var copy=l.Next();copy.Shelves[0].Entries.Clear();copy.RemoveWishes(x=>x==pick);
+                Require(copy.Plans.Count==0 && l.Plans.Count==1 && l.Shelves[0].Entries.Count==2,"保存失败可保留原库和备注");
+                Data.Write(file,l,true,true);
+                var zip=Path.Combine(folder,"roll.ystbackup");
+                JournalBackup.Export(zip,file,l);
+                var check=JournalBackup.Read(zip);
+                Require(check.Plan(check.Wishes[0])?.Reason=="周六再看" && check.Shelves[0].Entries.SequenceEqual(first.Entries),"选集与备注随备份往返");
+                var item=RemovedWork.Capture(l,a.Id);
+                var bin=new LocalTrash(file);
+                string ticket=bin.Keep(item);
+                Require(bin.Items().Single().Id==ticket,"回收记录落盘并重新校验");
+                var encrypted=File.ReadAllBytes(Directory.GetFiles(file+".最近删除").Single());
+                Require(!Encoding.UTF8.GetString(encrypted).Contains(a.Notes),"回收记录不留明文");
+                var next=item.Without(l);
+                Require(next.Works.Single().Id==b.Id && l.Works.Count==2 && next.NineBoards["书籍"].Count==1 && next.NineCovers.Count==0,"只移除目标记录和相关位置");
+                var inserted=new Work{Title="删后新作品",Kind="书籍",Date=Data.Today};
+                next.Works.Add(inserted);
+                var restored=bin.Read(ticket).Restored(next,out var skipped);
+                var w=restored.Works.First();
+                Require(skipped==0 && w.Id==a.Id && w.Notes==a.Notes && w.Experiences.Single().Score==8.5m &&
+                    restored.Works.Last().Id==inserted.Id && restored.Shelves.Single().Entries.Last()==a.Id &&
+                    restored.NineBoards["书籍"].Last()==a.Id && restored.NineCovers[a.Id][0]==7,"逐条还原保留较新记录、历史和自定义封面");
+                Bad(()=>item.Restored(restored,out _),"不能覆盖库内同一记录");
+                next.NineBoards["书籍"].Insert(0,inserted.Id);
+                next.Shelves.Clear();
+                var changed=item.Restored(next,out skipped);
+                Require(skipped==2 && changed.Shelves.Count==0 && changed.NineBoards["书籍"].First()==inserted.Id,"尊重删除后修改的九宫格和选集");
+                Bad(()=>bin.Discard("../outside"),"拒绝异常回收路径");
+                bin.Discard(ticket);
+                Require(!bin.Items().Any(),"只清理选中的回收记录");
+                var report=new SearchReport();
+                report.Record("https://neodb.social/api/catalog/search?query=fixture",true,cached:true);
+                Require(LookupSummary.Brief(report)=="复用缓存" && report.Responded=="","纯缓存不标联网");
+                report.Record("https://neodb.social/api/catalog/search?query=fixture",true);
+                report.Record("https://openlibrary.org/search.json?q=fixture",false,denied:true);
+                Require(report.Responded=="NeoDB" && report.Reused=="" && report.Note.Contains("受限"),"实收响应单列并保留未成功来源");
+                using(var gzip=new System.IO.Compression.GZipStream(
+                    new MemoryStream(SharePackage.LibraryBytes(l)),System.IO.Compression.CompressionMode.Decompress))
+                using(var text=new StreamReader(gzip))
+                {
+                    var json=text.ReadToEnd();
+                    Require(!json.Contains("Plans") && !json.Contains("Shelves") && !json.Contains("周六再看") && !json.Contains(first.Name),"分享不带待体验和选集结构");
+                }
+                var picture=new byte[]{1,2,3,4,5};
+                string mediaId=JournalMedia.Hash(new MemoryStream(picture))+".png";
+                var clip=new JournalAttachment{Name="图.png",File=mediaId,Bytes=picture.Length};
+                Directory.CreateDirectory(JournalMedia.Root(file));
+                var stored=JournalMedia.Stored(file,clip);
+                File.WriteAllBytes(stored,picture);
+                a.Attachments=new List<JournalAttachment>{clip};
+                a.Experiences[0].Attachments=new List<JournalAttachment>{clip};
+                string mediaTicket=bin.Keep(RemovedWork.Capture(l,a.Id));
+                var storedWork=bin.Read(mediaTicket);
+                Require(!storedWork.MissingFiles(file).Any() && Experience.AllMedia(storedWork.Work).Count()==2,"跨次体验附件不丢失");
+                File.WriteAllBytes(stored,new byte[]{1,2,3,4,7});
+                var missingFiles=storedWork.MissingFiles(file);
+                Require(missingFiles.Count==1,"同长但损坏的附件仍可识别");
+                storedWork.SkipMissing(missingFiles);
+                Require(!Experience.AllMedia(storedWork.Work).Any() && Experience.AllMedia(bin.Read(mediaTicket).Work).Count()==2,"脱离损坏附件保留完整回收副本");
+                File.Delete(stored);
+                Directory.Delete(JournalMedia.Root(file));
+                Require(bin.Read(mediaTicket).MissingFiles(file).Count==1,"附件被移动时可恢复文字");
+                bin.Discard(mediaTicket);
+                string truncated=bin.Keep(RemovedWork.Capture(l,b.Id));
+                File.WriteAllBytes(Directory.GetFiles(file+".最近删除").Single(),Array.Empty<byte>());
+                Bad(()=>bin.Read(truncated),"损坏回收记录不恢复");
+                bin.Discard(truncated);
+                var confirmed=new MatchItem{Kind="影视",Name="重名",Key="/imdb/tt0123456",Imdb="tt0123456",Year="1959"};
+                var later=new MatchItem{Kind="影视",Name="重名",Key="/imdb/tt6543210",Imdb="tt6543210",Year="1979"};
+                var local=new List<MatchItem>{confirmed};
+                var visible=Lens.KeepVisibleChoices(new List<MatchItem>(),local,"重名");
+                Require(visible.Count==1 && visible[0].Imdb=="tt0123456","联网零返回，保留匹配版本");
+                var alternate=Lens.KeepVisibleChoices(new List<MatchItem>{later},local,"重名");
+                Require(alternate.Count==2 && Catalog.Auto(alternate,"重名",null)==null,"同名新片不能挤掉本地候选或触发自动选片");
+                var stable=Lens.KeepVisibleChoices(new List<MatchItem>{Data.Copy(confirmed)},local,"重名");
+                Require(stable.Count==1 && local.Count==1,"跨来源一致结果只显示一次");
+                Require(Row.Stars(6.1m).SequenceEqual(new[]{1d,1d,1d,.05d,0d}) ||
+                    Math.Abs(Row.Stars(6.1m).ElementAt(3)-.05d)<.00001,"6.1分显示三颗整星加第四颗5%");
+                var savedOnly=new Snapshot{Item=confirmed};
+                savedOnly.Scores.Add(new Rating());
+                Require(LookupSummary.Ratings(new SearchReport(),savedOnly).Contains("本地资料"),"未确认新响应时不暗示本机评分刚刚联网取得");
+                var wishes=new Library();
+                var pickOne=Data.Copy(pick);var pickTwo=Data.Copy(pick);
+                wishes.Wishes.AddRange(new[]{pickOne,pickTwo});
+                wishes.Plan(pickTwo,true,"仅第二条");
+                Require(wishes.Plan(pickOne)==null && wishes.Plan(pickTwo).First,"相同目录编号不串私人备注");
+                var saved=wishes.Next();
+                saved.Wishes.Reverse();
+                saved.Wishes[0].Local="稍后更新的题名";
+                var roundtrip=Data.Copy(saved);
+                Require(roundtrip.Plan(roundtrip.Wishes[0])?.Reason=="仅第二条" && roundtrip.Plan(roundtrip.Wishes[1])==null,"清单重排和改名后保留正确条目");
+                roundtrip.RemoveWishes(p=>!roundtrip.Plans.ContainsKey(p));
+                Require(roundtrip.Wishes.Count==1 && roundtrip.Plan(roundtrip.Wishes[0])?.First==true,"删除同名另一版不损失计划");
+                Bad(()=>roundtrip.Plan(pickTwo,false,"失效"),"失效编辑不覆盖另一版本");
+                var shortList=new Library();
+                shortList.Works.Add(new Work{Title="山中",Kind="书籍"});
+                shortList.Works.Add(new Work{Title="山中来信",Kind="书籍"});
+                shortList.Works.Add(new Work{Title="深山中",Kind="书籍"});
+                for(int j=0;j<9;j++)shortList.Works.Add(new Work{Title="文集 "+j,Kind="书籍",Notes="山中风景"});
+                var indexed=new LibraryView(shortList);
+                var top=indexed.Shortlist("山中",default);
+                Require(top.Count==12 && top.Rows.Length==6 && top.Rows[0].Title=="山中" && top.Rows[1].Title=="山中来信" &&
+                    top.Rows[2].Title=="深山中","快捷查找按正题、前缀、包含、手记排序");
+                var aborted=new System.Threading.CancellationTokenSource();
+                aborted.Cancel();
+                try{indexed.Shortlist("山中",aborted.Token);throw new Exception("快捷搜索未响应取消");}
+                catch(OperationCanceledException){Require(true,"快捷查找取消后终止排序");}
+                aborted.Dispose();
+                var bare=new Work{Title="私人题名",Kind="影视",Date="",Discovered=new Pick{Title="私人题名",Kind="影视",Url="https://example.org/lists"}};
+                var linked=new Work{Title="已关联",Kind="影视",Creator="作者",Date="初三",Score=9.8m,Notes="私人文字",External=new Snapshot{Item=confirmed,Date=Data.Today}};
+                var clash=Data.Copy(linked);clash.Id=Guid.NewGuid().ToString("N");clash.Discovered=new Pick{Title="未核对",Kind="影视",Imdb="tt9999999"};
+                var suggested=Data.Copy(linked);suggested.Id=Guid.NewGuid().ToString("N");suggested.External.ReferenceEdition=true;
+                var pending=new Library{Works=new List<Work>{bare,linked,clash,suggested}};
+                var idle=pending.Next();
+                var allIds=new HashSet<string>(pending.Works.Select(w=>w.Id));
+                Require(Desk.MarkLookups(idle,allIds)==1 && idle.Works.Single(w=>w.ChartLookupQueued).Id==linked.Id,
+                    "批量补查排除纯题名、一般清单链接、参考版本、冲突编号");
+                Require(Desk.MarkLookups(idle,allIds)==0 && !linked.ChartLookupQueued && idle.Works[1].External==linked.External,
+                    "队列去重，不改旧清单和原始快照");
+                var returned=idle.Works[1].WithLookup(false,new Snapshot{Item=confirmed,Date=Data.Today});
+                Require(!returned.ChartLookupQueued && returned.Score==9.8m && returned.Notes=="私人文字" &&
+                    returned.Date=="初三" && returned.External!=linked.External,"更新结果仅影响资料和排队标记");
+                Require(Desk.MarkLookups(pending.Next(),new HashSet<string>{bare.Id,clash.Id})==0,"只补查已选中的已关联作品");
+                Require(!ChineseTitles.PublicTitle(Pick.From(bare)) && !ChineseTitles.PublicTitle(bare.Discovered)
+                    && ChineseTitles.PublicTitle(Pick.From(linked)),"纯手填题名不视为可外发的公开作品");
+            }
+            finally
+            {
+                if(Path.GetFullPath(folder)==folder && Path.GetDirectoryName(folder)==temp.TrimEnd(Path.DirectorySeparatorChar) &&
+                    (File.GetAttributes(folder)&FileAttributes.ReparsePoint)==0)
+                {
+                    foreach(string name in new[]{"library.json","library.json.bak","roll.ystbackup"})
+                        File.Delete(Path.Combine(folder,name));
+                    var binPath=Path.Combine(folder,"library.json.最近删除");
+                    if(Directory.Exists(binPath) && !Directory.EnumerateFileSystemEntries(binPath).Any())Directory.Delete(binPath);
+                    if(!Directory.EnumerateFileSystemEntries(folder).Any())Directory.Delete(folder);
+                }
+            }
+        }
+
+        static void CheckTrailPortrait()
+        {
+            var book = new Work { Title="纸风车", Kind="书籍", Form="小说", Creator="王尔德", Score=null,
+                RecordedOn="2026-05-01", Date="大二", Discovered=new Pick{Kind="书籍",Title="纸风车",By="王尔德",Year="1996"},
+                Experiences=new List<Experience>{
+                    new Experience{Date="2022",RecordedOn="2024-10-11",Score=8.5m},
+                    new Experience{Date="2023",RecordedOn="2025-09-15",Score=9.2m,Impression="星光"} }};
+            var film = new Work { Title="相框",Kind="影视",Form="电影",Creator="王家卫",Score=8.5m,
+                RecordedOn="2025-09-15", Date="2023年3月",
+                Discovered=new Pick{Kind="影视",Title="相框",By="王家卫",Year="1997"} };
+            var album = new Work { Title="蓝调",Kind="音乐",Form="专辑",Creator="Pink Floyd",Score=8.6m,
+                RecordedOn="2026-02-10", Date="2024" };
+            var works = new[]{book,film,album};
+            var events = TrailEntry.Read(works);
+            var summary = new TrailSummary(events,false,0,null);
+            Require(!summary.Portrait.IsValueCreated && summary.HighWorks==2,"概览不预先生成画像");
+            var portrait = summary.Portrait.Value;
+            Require(portrait.Mix.SequenceEqual(new[]{1,0,1}) && portrait.ByHigh.Length==2 &&
+                portrait.Groups(0).Single(g=>g.Name=="1990年代").Works==2 &&
+                portrait.Groups(0).Single(g=>g.Name=="年份不明").Works==1,"画像从作品资料取年代，8.5分不算高分");
+            var author=portrait.ByHigh.Single(g=>g.Kind=="书籍");
+            Require(portrait.Matches(author,new SearchText("Oscar Wilde"))&&portrait.Matches(author,new SearchText("纸风车"))&&
+                !portrait.Matches(author,new SearchText("相框")),"创作者榜按异名、作品名筛选，不混入其他作品");
+            var pick=TrailFilter.Distribution(0,"1990年代",null);
+            Require(pick.Apply(summary).Length==2 && pick.Apply(summary,true).Single().Ordinal==1 &&
+                pick.Apply(summary,true).Single().Score==9.2m,"分组只取作品最后一次有效评分，未评分重读不覆盖旧评");
+            var byRecord=new TrailSummary(events,false,2026,"书籍");
+            var byExperience=new TrailSummary(events,true,2023,"书籍");
+            Require(byRecord.WorkCount==1 && byRecord.Portrait.Value.Mix.SequenceEqual(new[]{0,0,1}) &&
+                byExperience.Portrait.Value.Mix.SequenceEqual(new[]{1,0,0}) &&
+                pick.Apply(byExperience,true).Single().Score==9.2m && pick.Apply(byRecord).Single().Score==null,
+                "年份和类别共同生效，时段外的评分不会串进来");
+            Require(TrailFilter.Writing.Apply(summary).Single().Ordinal==1 &&
+                TrailFilter.Undated.Apply(new TrailSummary(events,true,0,null)).Single().When=="大二",
+                "仅回看写过短评的那次记录，文字阶段未强行推断年份");
+            foreach (bool experience in new[]{false,true})
+                foreach (int year in new[]{0,-1,2023,2024,2025,2026})
+                    foreach (string kind in new string[]{null,"书籍","影视","音乐"})
+                    {
+                        var v=new TrailSummary(events,experience,year,kind);
+                        var p=v.Portrait.Value;
+                        Require((kind==null?p.Mix.Sum()==v.HighWorks:p.Mix.Sum()==v.WorkCount && p.Mix[0]==v.HighWorks)
+                            && p.ByHigh.SequenceEqual(TrailSummary.ByHigh(v.Creators)),"高分构成和创作者排行与筛选范围一致");
+                        for(int mode=0;mode<3;mode++)
+                            foreach(var group in p.Groups(mode))
+                            {
+                                var f=TrailFilter.Distribution(mode,group.Name,group.Kind);
+                                Require(f.Apply(v).Length==group.Works && f.Apply(v,true).Length==group.HighWorks &&
+                                    f.Apply(v,true).All(e=>e.High && group.HighRows.Contains(e)),"画像分组数与点击后作品一一对应");
+                            }
+                    }
+            var empty=new TrailSummary(Array.Empty<TrailEntry>(),false,0,null).Portrait.Value;
+            Require(!empty.ByHigh.Any() && !empty.Groups(0).Any() && empty.Mix.Sum()==0,"空库画像不会虚构作品");
+            var journal = new Work { Kind="书籍",Title="样书",Impression="短评",Notes=new string('甲',190)+"🌊"+new string('乙',9)+"月夜泛舟" };
+            var row = TrailEntry.Read(new[]{journal}).Single();
+            var quote = TrailQuery.Excerpt(row,"月夜");
+            Require(quote.Contains("月夜泛舟") && quote.StartsWith("…🌊",StringComparison.Ordinal) &&
+                TrailQuery.Excerpt(row,"")=="短评" && TrailQuery.Excerpt(row,"短评")=="短评",
+                "长感想命中时展示上下文，截取不拆分成对字符，未指定搜索词仍预览短评");
+            var unknown=new CreatorHit { Name="王尔德", Kind="书籍", LocalOnly=true, Ambiguous=true };
+            Require(!new TasteData(works,unknown,default).CanLink,"创作者档案不替未确认的同名人匹配手记");
+            var person=Catalog.KnownCreator("Oscar Wilde","书籍");
+            Require(person!=null && !person.LocalOnly,"使用目录中已核对的王尔德身份");
+            var mine=new TasteData(works,person,default);
+            Require(mine.High==1 && mine.Rated==1 && mine.Records.Single().Ordinal==1,"创作者档案保留上次有效评价");
+            var wait=new Pick{Kind="书籍",Title="高塔",By="王尔德"};
+            var next=new Pick{Kind="书籍",Title="茶杯",By="王尔德"};
+            Require(ProfileWork.Find("书籍",works,new[]{wait},new[]{book.Discovered,wait,next,next},default).Single().Pick==next,
+                "在创作者档案里过滤已记录、待体验和重复项目");
         }
 
         static void CheckTrails()
@@ -1145,6 +1419,10 @@ namespace Journal {
                 SourceTraffic.Store(uri,response,bytes);
                 Require(SourceTraffic.Read(uri,8)==null,"no-store catalog responses are not retained");
                 response.Headers.CacheControl.NoStore=false;
+                var external=new Uri("https://itunes.apple.com/search?country=us&limit=30&entity=song&term=fixture");
+                SourceTraffic.Store(external,response,bytes);
+                Require(!SourceTraffic.CanShare(external) && SourceTraffic.Read(external,8)==null,
+                    "公开目录范围外的请求不进入合并和短期缓存");
                 SourceTraffic.Store(uri,response,bytes);
                 Require(SourceTraffic.Read(uri,8)?.Length==2 && SourceTraffic.Read(uri,1)==null,"short-term catalog cache honors caller limits");
                 SourceTraffic.Clear();
@@ -1230,20 +1508,25 @@ namespace Journal {
             Click("封面视图");
             Layout(1200);
             var lines = list.Items.Cast<List<Row>>().ToList();
-            Require(lines.SelectMany(x=>x).SequenceEqual(rows) && lines.Count>1, "cover grid retains works and order");
+            Require(lines.SelectMany(x=>x).Take(rows.Length).SequenceEqual(rows) && lines.Count>1 &&
+                lines.SelectMany(x=>x).Skip(rows.Length).All(x=>x==null), "cover grid retains works and order");
             int visible = Elements<Button>(list).Count(x=>x.Tag is string);
             Require(visible>0 && visible<rows.Length, "cover grid renders a limited viewport");
             Layout(765);
             Require(list.Items.Count>lines.Count, "cover grid reflows in a narrow window");
             Elements<TextBox>(root).First().Text=data.Works[37].Title;
             WaitForLibrary(root,()=>list.Items.Count==1 && list.Items[0] is List<Row> line &&
-                line.Count==1 && line[0].Id==data.Works[37].Id);
+                line[0]?.Id==data.Works[37].Id && line.Skip(1).All(x=>x==null));
             Layout(765);
             void CheckStars(string view) {
-                var stars=Elements<System.Windows.Shapes.Path>(root).Select(x=>x.Fill).OfType<LinearGradientBrush>()
-                    .Where(b=>b.GradientStops.Count==2 && b.GradientStops[0].Offset==b.GradientStops[1].Offset);
-                Require(stars.Select(b=>b.GradientStops[0].Offset).SequenceEqual(new[]{1d,1d,1d,.05d,0d}) &&
-                        Elements<TextBlock>(root).Any(t=>t.Text=="6.1"), view+" shows 6.1 with 5% of the fourth star");
+                var rating=(DrawingImage)CardArtwork.Rating(6.1m);
+                var stars=((DrawingGroup)rating.Drawing).Children.OfType<DrawingGroup>()
+                    .Select(g=>g.Children.OfType<GeometryDrawing>().Single().Brush).ToArray();
+                Require(rating.IsFrozen && Elements<Image>(root).Any(i=>i.Source==rating) &&
+                    stars.Length==5 && stars.Take(3).All(b=>b==stars[0]) && stars[0]!=stars[4] &&
+                    stars[3] is LinearGradientBrush partial && partial.GradientStops.Count==2 &&
+                    partial.GradientStops.All(point=>Math.Abs(point.Offset-.05)<1e-9) &&
+                    Elements<TextBlock>(root).Any(t=>t.Text=="6.1"), view+" shows 6.1 with 5% of the fourth star");
             }
             CheckStars("shelf");
             Click("列表视图");
@@ -1284,12 +1567,17 @@ namespace Journal {
             WaitForLibrary(root,()=>
             {
                 Layout(765);
-                return Elements<Button>(root).Any(b=>AutomationProperties.GetName(b)=="查看明细" && b.IsEnabled);
+                return Elements<Button>(root).Any(b=>AutomationProperties.GetName(b)=="审美画像" && b.IsEnabled);
             });
-            Click("查看明细");
-            Layout(765);
-            Require(Elements<Button>(root).Any(b=>AutomationProperties.GetName(b).StartsWith("查看足迹 · ")), "可从足迹进入明细");
-            Click("‹  返回足迹");
+            Click("审美画像");
+            Button Distribution() => Elements<Button>(root).FirstOrDefault(b=>AutomationProperties.GetName(b).StartsWith("查看分布 · "));
+            WaitForLibrary(root,()=>{ Layout(765);return Distribution()!=null; });
+            Require(!Elements<Button>(root).Any(b=>AutomationProperties.GetName(b)=="查看明细"),"画像内按分组进入记录");
+            Click(AutomationProperties.GetName(Distribution()));
+            WaitForLibrary(root,()=>{ Layout(765);return Elements<Button>(root).Any(b=>AutomationProperties.GetName(b).StartsWith("查看足迹 · ")); });
+            Click("‹  返回画像");
+            WaitForLibrary(root,()=>{ Layout(765);return Distribution()!=null; });
+            Click("足迹概览");
             Layout(765);
             Click("全部作品");
             Layout(765);
@@ -1301,6 +1589,15 @@ namespace Journal {
             app.Shutdown();
         }
         [STAThread] static void Main(string[] args) {
+            try { Run(args); }
+            catch (Exception ex)
+            {
+                for(var e=ex;e!=null;e=e.InnerException)
+                    Console.Error.WriteLine(e.GetType().Name+" "+e.Message+"\n"+e.StackTrace);
+                Environment.ExitCode=1;
+            }
+        }
+        static void Run(string[] args) {
             if (!args.Contains("--nine-model")) Catalog.CheckCreditLoading(Require);
             CheckNineModel();
             if (args.Contains("--nine-model")) return;
@@ -1338,6 +1635,8 @@ namespace Journal {
             Require(Desk.BuildNumber("v1.29.0-preview.10") > Desk.BuildNumber("v1.29.0-preview.9"), "numeric preview ordering");
             Require(!PublicCatalogHandler.Allowed(new Uri("https://example.org/private")), "unknown data host blocked");
             Require(Sharing.BlueskyText("示例", new[]{"https://neodb.social/book/6HEM4B7Qn0zt5Qb1eZpzag?private=1"}) == "示例", "no private query in share text");
+            CheckOrganization();
+            CheckTrailPortrait();
             CheckTrails();
             CheckLibraryView(Require);
             CheckSearchAndCredits();

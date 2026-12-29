@@ -5,9 +5,19 @@ using System.Linq;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Text.RegularExpressions;
 
 namespace Journal
 {
+    // Preserve the origin through the queue and through shared reads. A successful
+    // response served by the queue's second cache check was never sent on the wire.
+    readonly struct CatalogReply
+    {
+        internal readonly byte[] Data;
+        internal readonly bool Cached;
+        internal CatalogReply(byte[] data,bool cached=false) { Data=data; Cached=cached; }
+    }
+
     // A server's hold applies to queued calls as well as new ones. Other sites stay usable.
     static class SourceTraffic
     {
@@ -150,7 +160,26 @@ namespace Journal
                 Pause(uri.Host,delay.TotalMinutes>5 ? now+delay : now.AddMinutes(5),"原站拒绝访问");
         }
 
+        // Use the client's ordinary in-memory cookie policy. A matching cookie
+        // prevents both joining a flight and reusing an earlier anonymous result.
+        // Mark the actual send, after queueing: the cookie can expire during I/O.
+        internal static readonly System.Net.CookieContainer Cookies=new System.Net.CookieContainer();
+        const string SessionRequest="Journal.Catalog.SessionRequest";
+        static bool Anonymous(Uri uri)=>Cookies.Count==0 || Cookies.GetCookies(uri).Count==0;
+        internal static bool AnonymousRequest(HttpRequestMessage request) =>
+            request.Headers.Authorization==null && !request.Headers.Contains("Cookie") && Anonymous(request.RequestUri);
+        internal static void BeforeSend(HttpRequestMessage request)
+        {
+            if(!AnonymousRequest(request))request.Properties[SessionRequest]=true;
+        }
+        internal static bool SentAnonymously(HttpRequestMessage request)=>!request.Properties.ContainsKey(SessionRequest);
+
         // Only short-lived, anonymous catalog JSON. No cookies, pages, reviews, images or disk writes.
+        internal sealed class ReplayContent : ByteArrayContent
+        {
+            internal readonly byte[] Data;
+            internal ReplayContent(byte[] data):base(data) { Data=data; }
+        }
         sealed class Recent
         {
             internal DateTime Until;
@@ -174,17 +203,17 @@ namespace Journal
         sealed class Flight
         {
             internal readonly CancellationTokenSource Stop=new CancellationTokenSource();
-            internal readonly TaskCompletionSource<byte[]> Completion=
-                new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+            internal readonly TaskCompletionSource<CatalogReply> Completion=
+                new TaskCompletionSource<CatalogReply>(TaskCreationOptions.RunContinuationsAsynchronously);
             internal int Readers;
             internal void Cancel(){try { Stop.Cancel(); } catch(ObjectDisposedException){}}
         }
         static readonly Dictionary<string,Flight> flights=new Dictionary<string,Flight>();
-        internal static bool CanShare(Uri u) => CatalogQuery(u) || u.Scheme=="https" && u.IsDefaultPort &&
+        internal static bool CanShare(Uri u) => Anonymous(u) && (CatalogQuery(u) || u.Scheme=="https" && u.IsDefaultPort &&
             u.UserInfo=="" && u.Query=="" && u.Fragment=="" &&
             (u.Host=="neodb.social" && u.AbsolutePath.StartsWith("/api/") &&
                 new[]{"影视","书籍","音乐"}.Any(kind=>Catalog.NeoKey(u.AbsolutePath.Substring(4),kind)) ||
-             u.Host=="api.bgm.tv" && System.Text.RegularExpressions.Regex.IsMatch(u.AbsolutePath,@"^/v0/subjects/[1-9]\d{0,9}$"));
+             u.Host=="api.bgm.tv" && Regex.IsMatch(u.AbsolutePath,@"^/v0/subjects/[1-9]\d{0,9}$")));
 
         // Some .NET Framework streams ignore cancellation during body reads.
         internal static async Task<T> WaitFor<T>(Task<T> request,CancellationToken token)
@@ -205,9 +234,11 @@ namespace Journal
             return await request.ConfigureAwait(false);
         }
 
-        internal static async Task<byte[]> Share(Uri uri,int seconds,int limit,CancellationToken token,
-            Func<CancellationToken,Task<byte[]>> read)
+        internal static async Task<CatalogReply> Share(Uri uri,int seconds,int limit,CancellationToken token,
+            Func<CancellationToken,Task<CatalogReply>> read)
         {
+            token.ThrowIfCancellationRequested();
+            if(!Anonymous(uri))return await read(token).ConfigureAwait(false);
             string key=seconds+"|"+limit+"|"+uri.AbsoluteUri;
             Flight flight;
             bool first;
@@ -252,36 +283,70 @@ namespace Journal
             }
         }
 
+        // Only the anonymous GET templates that the search client constructs.
+        // An arbitrary lookup, ID request, extra parameter or fragment is not eligible.
+        static readonly Regex siblingPage = new Regex(@"^/api/book/[a-zA-Z0-9]{15,32}/sibling/\z");
+        static readonly Regex musicPath = new Regex(@"^/ws/2/(?:(?:artist|recording|release-group)(?:/(?:[0-9a-fA-F-]{36})?)?|url)\z");
+        static readonly string[] wikiFields={"action","format","props","languages","language","uselang","sitefilter","ids",
+            "limit","search","list","srnamespace","srprop","srlimit","srsearch"};
+        static readonly string[] neoFields={"query","category","page"}, libraryFields={"q","limit","fields","lang","isbn","author","title"},
+            songFields={"query","limit","fmt","inc","resource"}, sparqlFields={"query","format"};
+
+        // Constrain older catalog endpoints as well. A new parameter must opt
+        // in here before a result can be retained or shared between searches.
+        static bool PublicFields(Uri uri,string[] allowed)
+        {
+            var query=uri.Query;
+            if(query.Length<2 || query.Length>16384 || query.IndexOf(';')>=0)return false;
+            int seen=0;
+            foreach(var field in query.Substring(1).Split('&'))
+            {
+                int cut=field.IndexOf('=');
+                if(cut<=0)return false;
+                int i=Array.IndexOf(allowed,field.Substring(0,cut));
+                if(i<0 || (seen & (1<<i))!=0)return false;
+                seen|=1<<i;
+                if(allowed[i]=="action" && field!="action=query" && field!="action=wbgetentities" && field!="action=wbsearchentities")return false;
+            }
+            return true;
+        }
+
         static bool CatalogQuery(Uri uri)
         {
-            if (uri.Scheme != "https" || !uri.IsDefaultPort || uri.UserInfo.Length != 0) return false;
+            if (!PublicCatalogHandler.Allowed(uri) || uri.Fragment.Length != 0) return false;
             var path = uri.AbsolutePath;
             switch (uri.Host)
             {
-                case "neodb.social": return path == "/api/catalog/search" || path.StartsWith("/api/book/") && path.EndsWith("/sibling/");
-                case "www.wikidata.org": return path == "/w/api.php";
-                case "query.wikidata.org": return path == "/sparql";
-                case "openlibrary.org": return path == "/search.json" || path == "/search/authors.json";
-                case "musicbrainz.org": return path.StartsWith("/ws/2/") && !path.Contains("rating");
+                case "neodb.social": return path=="/api/catalog/search" && PublicFields(uri,neoFields) ||
+                    siblingPage.IsMatch(path) && (uri.Query=="" || PublicFields(uri,neoFields));
+                case "www.wikidata.org": return path=="/w/api.php" && PublicFields(uri,wikiFields);
+                case "query.wikidata.org": return path=="/sparql" && PublicFields(uri,sparqlFields);
+                case "openlibrary.org": return (path=="/search.json" || path=="/search/authors.json") && PublicFields(uri,libraryFields);
+                case "musicbrainz.org": return musicPath.IsMatch(path) && PublicFields(uri,songFields);
                 default: return false;
             }
         }
 
         internal static byte[] Read(Uri uri, int limit)
         {
-            if (!CatalogQuery(uri) || !PublicOptions.Enabled(uri.Host)) return null;
+            if (!CatalogQuery(uri) || !PublicOptions.Enabled(uri.Host) || !Anonymous(uri)) return null;
             lock (recent)
             {
-                if (!recent.TryGetValue(uri.AbsoluteUri, out var r) || r.Until <= DateTime.UtcNow || r.Data.Length > limit)
+                if (!recent.TryGetValue(uri.AbsoluteUri,out var r))return null;
+                if (r.Until<=DateTime.UtcNow)
+                {
+                    recent.Remove(uri.AbsoluteUri);
+                    size-=r.Data.Length;
                     return null;
-                return r.Data;
+                }
+                return r.Data.Length<=limit ? r.Data : null;
             }
         }
 
         internal static void Store(Uri uri, HttpResponseMessage response, byte[] bytes)
         {
-            if (!CatalogQuery(uri) || !PublicOptions.Enabled(uri.Host) || bytes.Length < 2 ||
-                bytes.Length > 1024 * 1024 || bytes[0] != '{' || response.Headers.Contains("Set-Cookie") ||
+            if (!CatalogQuery(uri) || !PublicOptions.Enabled(uri.Host) || !Anonymous(uri) || bytes.Length < 2 ||
+                bytes.Length > 1024 * 1024 || bytes[0] != '{' || response.Headers.Contains("Set-Cookie") || response.Headers.Contains("Set-Cookie2") ||
                 response.StatusCode != System.Net.HttpStatusCode.OK) return;
             int end=bytes.Length-1;
             while(end>0 && (bytes[end]==32 || bytes[end]==9 || bytes[end]==10 || bytes[end]==13))end--;

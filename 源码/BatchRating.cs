@@ -49,6 +49,18 @@ namespace Journal
                 }
             }
 
+            internal List<Work> SameTitles(Pick pick)
+            {
+                var rows=new List<Work>();
+                var seen=new HashSet<string>();
+                foreach(var key in pick.MatchKeys())
+                    if(key.Length>2 && key.StartsWith("t:",StringComparison.Ordinal) && byKey.TryGetValue(key,out var entries))
+                        foreach(var other in entries)
+                            if(other.Key.Kind==pick.Kind && !WorkTypes.ConflictingForms(pick.Kind,pick.Form,other.Key.Form) &&
+                                seen.Add(other.Value.Id))rows.Add(other.Value);
+                return rows.OrderByDescending(Experience.SortTime).ToList();
+            }
+
             public Work Find(Pick pick)
             {
                 foreach (var key in pick.MatchKeys())
@@ -153,7 +165,7 @@ namespace Journal
                 }
             }
             var saved = Shelves.Index(selected.Select(entry => entry.Row.Pick));
-            int promoted = next.Wishes.RemoveAll(p => p.MatchKeys().Any(key => saved[key].Any(x=>SameChartRecord(p,x,false))));
+            int promoted = next.RemoveWishes(p => p.MatchKeys().Any(key => saved[key].Any(x=>SameChartRecord(p,x,false))));
             if (added + updated + promoted + queued > 0) SaveLibrary(next);
             string receipt = added + updated == 0
                 ? (promoted > 0 ? "所选作品已在库中，已更新待体验清单" : "所选作品已在库中")

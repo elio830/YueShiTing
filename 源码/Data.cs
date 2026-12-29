@@ -10,7 +10,7 @@ using System.Text.RegularExpressions;
 namespace Journal
 {
     [DataContract]
-    public class Library
+    public partial class Library
     {
         [DataMember(IsRequired = true)]
         public int Version = 1;
@@ -32,6 +32,8 @@ namespace Journal
         [OnDeserializing]
         void Defaults(StreamingContext c)
         {
+            Plans = new Dictionary<Pick,WishPlan>();
+            Shelves = new List<PersonalShelf>();
             Wishes = new List<Pick>();
             Favorites = new List<string>();
             NineBoards = new Dictionary<string, List<string>>();
@@ -42,6 +44,8 @@ namespace Journal
         {
             Works = Works.ToList(),
             Wishes = Wishes.ToList(),
+            Plans = new Dictionary<Pick,WishPlan>(Plans),
+            Shelves = Shelves.Select(x=>x.Copy()).ToList(),
             Favorites = Favorites.ToList(),
             NineBoards = NineBoards.ToDictionary(pair => pair.Key, pair => pair.Value.ToList()),
             NineCovers = new Dictionary<string, byte[]>(NineCovers)
@@ -80,6 +84,16 @@ namespace Journal
         public List<Rating> Ratings = new List<Rating>();
         [DataMember(IsRequired = true)]
         public List<Clip> Clips = new List<Clip>();
+
+        // The queue publishes a new work and replaces only its own fields. Notes,
+        // histories and media are shared like all unchanged entries in Library.Next.
+        internal Work WithLookup(bool pending,Snapshot result=null)
+        {
+            var copy=(Work)MemberwiseClone();
+            copy.ChartLookupQueued=pending;
+            if(result!=null)copy.External=result;
+            return copy;
+        }
     }
 
     [DataContract]
@@ -273,6 +287,7 @@ namespace Journal
                 Validate(w);
                 Check(ids.Add(w.Id), "备份含有重复的记录标识。");
             }
+            l.ValidatePlanning(ids);
         }
 
         static DataContractJsonSerializer Codec<T>()
@@ -296,7 +311,7 @@ namespace Journal
 
         public static Library Read(string path)
         {
-            using (var f = File.OpenRead(path))
+            using (var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan))
             {
                 var l = (Library)Codec<Library>().ReadObject(f);
                 Validate(l);
@@ -363,28 +378,52 @@ namespace Journal
 
         static void WriteLibrary(string path, Library l, string previous, bool compact)
         {
+            using (var prepared = PrepareLibrary(path,l,compact)) prepared.Commit(previous);
+        }
+
+        // The worker may validate and flush only a unique sibling of the live file.
+        // Replacing the library and rotating its backup remain a single, explicit operation.
+        internal sealed class PreparedLibrary : IDisposable
+        {
+            readonly string path;
+            string temp;
+            internal PreparedLibrary(string path,string temp) { this.path=path; this.temp=temp; }
+            internal void Commit(string previous)
+            {
+                if (temp==null) throw new ObjectDisposedException(nameof(PreparedLibrary));
+                if (File.Exists(path)) File.Replace(temp,path,previous);
+                else File.Move(temp,path);
+                temp = null;
+            }
+            public void Dispose()
+            {
+                if (temp==null) return;
+                File.Delete(temp);
+                temp = null;
+            }
+        }
+
+        internal static PreparedLibrary PrepareLibrary(string path, Library l, bool compact)
+        {
             Validate(l);
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             var temp = PendingFile(path);
+            var output = new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None,65536);
             try
             {
-                using (var f = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (output)
                 {
                     var prior = CompactLibrary;
-                    try { CompactLibrary = compact; Codec<Library>().WriteObject(f, l); }
+                    try { CompactLibrary = compact; Codec<Library>().WriteObject(output,l); }
                     finally { CompactLibrary = prior; }
-                    f.Flush(true);
+                    output.Flush(true);
                 }
-
-                if (File.Exists(path))
-                    File.Replace(temp, path, previous);
-                else
-                    File.Move(temp, path);
+                return new PreparedLibrary(path,temp);
             }
-            finally
+            catch
             {
-                if (File.Exists(temp))
-                    File.Delete(temp);
+                File.Delete(temp);
+                throw;
             }
         }
 

@@ -337,6 +337,8 @@ namespace Journal
         internal readonly int WorkCount, AgainCount, WithText, MonthCount, ExactCount, LongestStreak;
         internal readonly int PreviousCount, PreviousWorks, Unplaced;
         internal readonly decimal? PreviousAverage;
+        // Only inspect edition years and creator search terms when the portrait is opened.
+        internal readonly Lazy<TrailPortrait> Portrait;
         internal readonly TrailScores Scores;
         internal readonly TrailScores[] ScoresByKind;
         internal TrailScores ScoresFor(string kind) => kind == null || Kind != null ? Scores :
@@ -354,19 +356,23 @@ namespace Journal
         internal IEnumerable<TrailGroup> Favorites(string kind, bool byTotal)
         {
             var groups = Creators.Where(g => g.Kind == kind);
-            return byTotal ? groups : groups.Where(g => g.HighWorks > 0)
+            return byTotal ? groups : ByHigh(groups);
+        }
+
+        internal static IEnumerable<TrailGroup> ByHigh(IEnumerable<TrailGroup> groups) =>
+            groups.Where(g => g.HighWorks > 0)
                 .OrderByDescending(g => g.HighWorks).ThenByDescending(g => g.RatedWorks)
                 .ThenBy(g => g.Name, StringComparer.Ordinal);
-        }
 
         internal static string Form(Work w) => WorkTypes.Of(w) ?? WorkTypes.Unknown;
 
         internal string CreatorCaption(Work work) =>
-            JoinCredits ? Catalog.CreditHeading(Catalog.WrittenCredit(work), work.Kind) : Catalog.WrittenCredit(work);
+            JoinCredits ? PersonalCredits.Caption(work) : Catalog.WrittenCredit(work);
 
         internal TrailSummary(IReadOnlyList<TrailEntry> all, bool experience, int year, string kind,
             CancellationToken token = default, bool joinCredits = true)
         {
+            Portrait = new Lazy<TrailPortrait>(() => new TrailPortrait(this));
             ByExperience = experience;
             JoinCredits = joinCredits;
             Kind = kind;
@@ -425,36 +431,7 @@ namespace Journal
             Timeline = Entries.Where(x => Date(x).Year > 0).GroupBy(x => Date(x).Year)
                 .OrderByDescending(g => g.Key).Select(g => new TrailYear(g.Key, g, experience)).ToArray();
             var perWork = Entries.GroupBy(x => x.Work).ToArray();
-            var credits = new Dictionary<(string, string), CreatorCredit[]>();
-            var creators = new Dictionary<string, List<TrailEntry>>(StringComparer.OrdinalIgnoreCase);
-            var spellings = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
-            foreach (var work in perWork)
-            {
-                token.ThrowIfCancellationRequested();
-                var w = work.Key;
-                var added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                string raw = Catalog.WrittenCredit(w);
-                if (!credits.TryGetValue((w.Kind, raw), out var authors))
-                    credits[(w.Kind, raw)] = authors = Catalog.Byline(raw, w.Kind).ToArray();
-                foreach (var credit in authors)
-                {
-                    var name = joinCredits ? credit.Heading : credit.Written;
-                    var key = w.Kind + "|" + name;
-                    if (!creators.TryGetValue(key, out var group))
-                    {
-                        creators[key] = group = new List<TrailEntry>();
-                        spellings[key] = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    }
-                    spellings[key].Add(credit.Written);
-                    if (added.Add(key)) group.AddRange(work);
-                }
-            }
-            Creators = Ranked(creators.Select(kv =>
-            {
-                var written = spellings[kv.Key].OrderBy(name => name, StringComparer.Ordinal).ToArray();
-                string name = kv.Key.Substring(kv.Key.IndexOf('|') + 1);
-                return new TrailGroup(name, kv.Value[0].Kind, kv.Value, written);
-            }));
+            Creators = GroupCreators(perWork, joinCredits, token);
             Forms = Ranked(Entries.GroupBy(x => new { x.Kind, Name = Form(x.Work) }).Select(g =>
                 new TrailGroup(g.Key.Name, g.Key.Kind, g)));
             Stages = Entries.Where(x => x.Experienced.Year == 0 && Data.Filled(x.When))
@@ -475,6 +452,43 @@ namespace Journal
                 new TrailScores(k, Entries, scored, comparisons.Select(c => c.ForKind(k, token))
                     .Where(c => c.Rows.Count > 0).OrderByDescending(c => c.Rows.Count)
                     .ThenBy(c => c.Site, StringComparer.Ordinal).ToArray(), token)).ToArray();
+        }
+
+        // Keep creator identity, co-author counting and tie breaks identical in the
+        // footprint report and the optional local portrait.
+        internal static TrailGroup[] GroupCreators(IEnumerable<IGrouping<Work, TrailEntry>> perWork,
+            bool joinCredits, CancellationToken token)
+        {
+            var credits = new Dictionary<(string, string), CreatorCredit[]>();
+            var creators = new Dictionary<string, List<TrailEntry>>(StringComparer.OrdinalIgnoreCase);
+            var spellings = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var work in perWork)
+            {
+                token.ThrowIfCancellationRequested();
+                var w = work.Key;
+                var added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                string raw = Catalog.WrittenCredit(w);
+                if (!credits.TryGetValue((w.Kind, raw), out var authors))
+                    credits[(w.Kind, raw)] = authors = Catalog.Byline(raw, w.Kind).ToArray();
+                foreach (var credit in joinCredits ? PersonalCredits.For(w, authors) : authors)
+                {
+                    var name = joinCredits ? credit.Heading : credit.Written;
+                    var key = w.Kind + "|" + name;
+                    if (!creators.TryGetValue(key, out var group))
+                    {
+                        creators[key] = group = new List<TrailEntry>();
+                        spellings[key] = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    }
+                    spellings[key].Add(credit.Written);
+                    if (added.Add(key)) group.AddRange(work);
+                }
+            }
+            return Ranked(creators.Select(kv =>
+            {
+                var written = spellings[kv.Key].OrderBy(name => name, StringComparer.Ordinal).ToArray();
+                string name = kv.Key.Substring(kv.Key.IndexOf('|') + 1);
+                return new TrailGroup(name, kv.Value[0].Kind, kv.Value, written);
+            }));
         }
 
         static TrailGroup[] Ranked(IEnumerable<TrailGroup> source) => source

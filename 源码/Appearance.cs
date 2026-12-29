@@ -19,20 +19,31 @@ namespace Journal
         string LookPath => Path.Combine(Path.GetDirectoryName(path), "外观设置.txt");
         string BackdropPath => Path.Combine(Path.GetDirectoryName(path), "主界面背景.jpg");
 
-        void LoadAppearance()
+        // Choose the saved palette before parsing XAML on startup. A dark-mode
+        // launch previously created and immediately discarded the daylight resources.
+        internal static (bool night,int opacity) SavedLook(string library)
         {
+            var file = Path.Combine(Path.GetDirectoryName(library),"外观设置.txt");
+            bool night = false;
+            int opacity = 18;
             try
             {
-                if (File.Exists(LookPath))
+                if (File.Exists(file))
                 {
-                    var values = File.ReadAllText(LookPath).Trim().Split('|');
-                    nightLook = values[0]=="night";
+                    var values = File.ReadAllText(file).Trim().Split('|');
+                    night = values[0]=="night";
                     if (values.Length>1 && int.TryParse(values[1],NumberStyles.None,CultureInfo.InvariantCulture,out var strength))
-                        photoOpacity = Math.Max(0,Math.Min(35,strength));
+                        opacity = Math.Max(0,Math.Min(35,strength));
                 }
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
+            return (night, opacity);
+        }
+
+        void LoadAppearance()
+        {
+            (nightLook, photoOpacity) = SavedLook(path);
             try
             {
                 if (File.Exists(BackdropPath) && new FileInfo(BackdropPath).Length <= 8 * 1024 * 1024)

@@ -15,7 +15,19 @@ namespace Journal
 {
     static class ChineseTitles
     {
-        public static bool Chinese(string s) => !string.IsNullOrEmpty(s) && Regex.IsMatch(s, @"[\u3400-\u9fff]") && !Regex.IsMatch(s, @"[\u3040-\u30ff\uac00-\ud7af]");
+        // Keep the original Han, kana and Hangul ranges. Do one pass over
+        // each title while loading the embedded work and creator indexes.
+        public static bool Chinese(string s)
+        {
+            if(string.IsNullOrEmpty(s))return false;
+            bool han=false;
+            foreach(char c in s)
+            {
+                if(c>='\u3400' && c<='\u9fff')han=true;
+                else if(c>='\u3040' && c<='\u30ff' || c>='\uac00' && c<='\ud7af')return false;
+            }
+            return han;
+        }
         static readonly object shelfLock = new object();
         static volatile ShelfNames shelfNames;
         static int revision;
@@ -157,13 +169,20 @@ namespace Journal
         }
 
         public static string Caption(Pick p) => Known(p) ?? (Data.Filled(p.Local) ? p.Local : p.Title);
-        public static async Task<string> Get(Pick p, CancellationToken t)
+        // A hand-entered title, even when it looks like a published work, is
+        // private. A generic list URL does not establish a public catalog item.
+        internal static bool PublicTitle(Pick p) =>
+            Data.Filled(p.Imdb) || Data.Filled(p.SubjectKey()) ||
+            p.Item!=null && (!Catalog.DirectoryOnly(p.Item) || Data.Filled(p.Item.Wikidata));
+
+        public static async Task<string> Get(Pick p, CancellationToken t,bool explicitPublicTitle=false)
         {
             var k = Identity(p);
             var known = Known(p);
             if (known != null)
                 return known;
-            // Only public titles go to the translation service, never author, notes, scores, or work IDs.
+            if(PublicOptions.Offline || !explicitPublicTitle && !PublicTitle(p))return null;
+            // Query a linked public edition only.
             if (string.IsNullOrWhiteSpace(p.Title) || Encoding.UTF8.GetByteCount(p.Title) > 500)
                 return null;
             await gate.WaitAsync(t).ConfigureAwait(false);
@@ -175,21 +194,9 @@ namespace Journal
                 DateTime after;
                 if (retry.TryGetValue(k, out after) && after > DateTime.UtcNow)
                     return null;
-                // Use the Chinese name from the same catalog item whenever available, before translating the words.
-                string confirmed = null;
-                try
-                {
-                    confirmed = await Catalog.EditionName(p, t).ConfigureAwait(false);
-                }
-                catch
-                {
-                    t.ThrowIfCancellationRequested();
-                }
-
-                var z = confirmed ?? await Catalog.TranslateTitle(p.Title, t).ConfigureAwait(false);
+                var z = await Catalog.EditionName(p, t).ConfigureAwait(false);
                 if (Chinese(z) && z.Length <= 300)
                 {
-                    z = confirmed != null ? z : Reference(z);
                     cached[k] = z;
                     Interlocked.Increment(ref revision);
                     try
@@ -236,7 +243,7 @@ namespace Journal
                     (shown.Contains("（参考译名）") ? "\n参考译名，不代表发行或出版用名。" : p.PublishedLocalTitle || Chinese(p.Item?.ChineseName) && shown == p.Item.ChineseName ? "\n中文名来自条目或出版/发行目录。" : "");
             }
             SourceHint();
-            if (p.Kind == "音乐" || Known(p) != null)
+            if (p.Kind == "音乐" || Known(p) != null || !PublicTitle(p))
                 return b;
             CancellationTokenSource c = null;
             b.Loaded += async (o, e) =>
@@ -295,14 +302,6 @@ namespace Journal
             var j = await Get("https://openlibrary.org/search.json?lang=zh&limit=1&fields=key,editions,editions.title,editions.language&q=" + E("key:/works/" + work), t).ConfigureAwait(false);
             var doc = Rows(j, "docs").FirstOrDefault(r => S(r, "key") == "/works/" + work);
             return Rows(Obj(doc, "editions"), "docs").Where(r => Arr(r, "language").OfType<string>().Any(l => l == "chi" || l == "zho" || l == "zh")).Select(r => S(r, "title")).FirstOrDefault(ChineseTitles.Chinese);
-        }
-
-        internal static async Task<string> TranslateTitle(string title, CancellationToken t)
-        {
-            var bytes = await Bytes("https://api.mymemory.translated.net/get?langpair=Autodetect%7Czh-CN&q=" + E(title), t, null, 6, 150000).ConfigureAwait(false);
-            var j = Parse(Encoding.UTF8.GetString(bytes));
-            var tr = WebUtility.HtmlDecode(S(Obj(j, "responseData"), "translatedText")).Trim();
-            return S(j, "responseStatus") == "200" && !string.Equals(S(j, "quotaFinished"), "true", StringComparison.OrdinalIgnoreCase) && !Regex.IsMatch(tr, "MYMEMORY WARNING|INVALID LANGUAGE", RegexOptions.IgnoreCase) ? tr : null;
         }
     }
 }

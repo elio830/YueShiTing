@@ -12,6 +12,27 @@ namespace Journal {
     static bool MissingBookLabel(CreatorHit h,string[] a) => h.Kind=="书籍" &&
         (a[5]=="？" || a[5]=="?") && Data.Filled(a[4]) && a[4].Length>1;
 
+    static readonly char[] creditColumns={'\t'};
+    static readonly System.Text.RegularExpressions.Regex creditWikidataId=
+        new System.Text.RegularExpressions.Regex(@"^Q[1-9][0-9]{0,12}$");
+    static StreamReader ReadPersonCredits()=>new StreamReader(
+        typeof(Catalog).Assembly.GetManifestResourceStream("PersonCredits"), System.Text.Encoding.UTF8,true,16384);
+
+    // After the first two examples we need the count, not all six fields.
+    // Require the same columns as the full reader and a visible title in
+    // column 5 or 6. A seventh column of aliases cannot substitute for it.
+    static bool HasCreditTitle(string row)
+    {
+        int column=0;
+        bool visible=false;
+        for(int i=1;i<row.Length;i++)
+        {
+            if(row[i]=='\t'){if(++column==6)break;}
+            else if(!visible && column>=4 && !char.IsWhiteSpace(row[i]))visible=true;
+        }
+        return column>=5 && visible;
+    }
+
     // A library search only needs names. Read the embedded headers and two
     // display examples without creating tens of thousands of Pick/MatchItem
     // objects. Keep one slot per header (including invalid ones) so the full
@@ -22,11 +43,12 @@ namespace Journal {
         // Reuse the same object for a verified anchor. An ID may have independent work
         // lists in the regional directory, the book index and the international index.
         var anchors=knownCreators.Concat(bookAuthors.Value.Keys).ToDictionary(p=>p.Kind+"|"+p.Id);
-        using(var r=new StreamReader(typeof(Catalog).Assembly.GetManifestResourceStream("PersonCredits"))){
+        using(var r=ReadPersonCredits()){
             CreatorHit h=null;string line;
             while((line=r.ReadLine())!=null){
-                var a=line.Split('\t');
-                if(a[0]=="@"){
+                if(line.Length==0)continue;
+                if(line[0]=='@' && (line.Length==1 || line[1]=='\t')){
+                    var a=line.Split(creditColumns);
                     headers.Add(null);
                     h=null;if(a.Length<5 || !Data.Filled(a[3]) || !Data.Kinds.Contains(a[2]))continue;
                     var id=a[1];var kind=a[2];var key=kind+"|"+id;
@@ -50,11 +72,17 @@ namespace Journal {
                     if(!summaries.ContainsKey(h))summaries.Add(h,(0,""));
                     continue;
                 }
-                if(h==null || a[0]!="+" || a.Length<6 || Data.Filled(h.Info))continue;
-                var title=MissingBookLabel(h,a)?a[4]:First(a[5],a[4]);
-                if(!Data.Filled(title))continue;
+                if(h==null || !line.StartsWith("+\t",StringComparison.Ordinal) || Data.Filled(h.Info))continue;
                 var sample=summaries[h];
-                if(sample.Count<2)sample.Examples+=(sample.Count==0?"":"、")+"《"+title+"》";
+                if(sample.Count<2)
+                {
+                    var fields=line.Split(creditColumns);
+                    if(fields.Length<6)continue;
+                    var title=MissingBookLabel(h,fields)?fields[4]:First(fields[5],fields[4]);
+                    if(!Data.Filled(title))continue;
+                    sample.Examples+=(sample.Count==0?"":"、")+"《"+title+"》";
+                }
+                else if(!HasCreditTitle(line))continue;
                 sample.Count++;
                 summaries[h]=sample;
             }
@@ -69,34 +97,35 @@ namespace Journal {
     static readonly Lazy<Dictionary<CreatorHit,List<Pick>>> international=new Lazy<Dictionary<CreatorHit,List<Pick>>>(()=>{
         var headers=creditHeaders.Value;
         var map=new Dictionary<CreatorHit,List<Pick>>();
-        using(var r=new StreamReader(typeof(Catalog).Assembly.GetManifestResourceStream("PersonCredits"))){
+        using(var r=ReadPersonCredits()){
             int index=0;
             CreatorHit h=null;string line,by=null;
+            List<Pick> works=null;
             while((line=r.ReadLine())!=null){
-                var a=line.Split('\t');
+                var a=line.Split(creditColumns);
                 if(a[0]=="@"){
                     h=headers[index++];
                     if(h==null)continue;
                     by=First(h.Original,h.Name);
-                    if(!map.ContainsKey(h))map[h]=new List<Pick>();
+                    if(!map.TryGetValue(h,out works))map[h]=works=new List<Pick>();
                     continue;
                 }
                 if(h==null || a[0]!="+" || a.Length<6)continue;
                 var title=Data.Filled(a[4])?a[4]:a[5];
                 if(!Data.Filled(title))continue;
+                Pick entry;
                 if(h.Kind=="影视"){
-                    map[h].Add(new Pick{Kind=h.Kind,Form="影视",Title=title,Local=a[5],PublishedLocalTitle=ChineseTitles.Chinese(a[5]),By=by,Year=a[3],Imdb=Data.Filled(a[2])?a[2]:null,
-                        Url=Is(a[1],@"^Q[1-9][0-9]{0,12}$")?"https://www.wikidata.org/wiki/"+a[1]:null});
+                    entry=new Pick{Kind=h.Kind,Form="影视",Title=title,Local=a[5],PublishedLocalTitle=ChineseTitles.Chinese(a[5]),By=by,Year=a[3],Imdb=Data.Filled(a[2])?a[2]:null,
+                        Url=creditWikidataId.IsMatch(a[1])?"https://www.wikidata.org/wiki/"+a[1]:null};
                 }else if(h.Kind=="音乐"){
                     var group=Guid.TryParse(a[1],out var groupId)? "https://musicbrainz.org/release-group/"+groupId.ToString("D"):null;
-                    map[h].Add(new Pick{Kind=h.Kind,Form=a[2]=="单曲" || a[2]=="EP"?a[2]:"专辑",Title=title,Local=a[5],PublishedLocalTitle=ChineseTitles.Chinese(a[5]),By=by,Year=a[3],Url=group});
-                }else map[h].Add(AuthorPick(h,a[1],a[2],title,MissingBookLabel(h,a)?"":a[5],a[3]));
+                    entry=new Pick{Kind=h.Kind,Form=a[2]=="单曲" || a[2]=="EP"?a[2]:"专辑",Title=title,Local=a[5],PublishedLocalTitle=ChineseTitles.Chinese(a[5]),By=by,Year=a[3],Url=group};
+                }else entry=AuthorPick(h,a[1],a[2],title,MissingBookLabel(h,a)?"":a[5],a[3]);
                 if(a.Length>=7 && Data.Filled(a[6]))
-                    map[h][map[h].Count-1].DirectoryAliases=a[6].Split('|').Where(Data.Filled).Distinct().ToArray();
-                if(MissingBookLabel(h,a)){
-                    var book=map[h][map[h].Count-1];
-                    book.DirectoryAliases=WorkAliases(book).Concat(new[]{a[5]}).Distinct().ToArray();
-                }
+                    entry.DirectoryAliases=a[6].Split('|').Where(Data.Filled).Distinct().ToArray();
+                if(MissingBookLabel(h,a))
+                    entry.DirectoryAliases=WorkAliases(entry).Concat(new[]{a[5]}).Distinct().ToArray();
+                works.Add(entry);
             }
         }
         CombineSignatures(map.Values);

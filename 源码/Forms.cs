@@ -5,12 +5,20 @@ using System.IO;
 using System.Linq;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
-using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 
 namespace Journal
 {
+    static partial class Catalog
+    {
+        // Only a validated numeric subject reaches the shared catalog transport.
+        internal static Task<byte[]> RatingSubject(string id, CancellationToken stop) =>
+            Bytes("https://api.bgm.tv/v0/subjects/" + Data.Subject(id), stop);
+    }
+
     static class Forms
     {
         internal static void SetTypes(ComboBox box, string kind, string value)
@@ -18,9 +26,9 @@ namespace Journal
             var options = new[]{WorkTypes.Auto}.Concat(WorkTypes.Options(kind)).ToList();
             if (Data.Filled(value) && !options.Contains(value)) options.Add(value);
             box.ItemsSource = options;
-            box.SelectedItem = value ?? WorkTypes.Auto;
+            box.SelectedItem = Data.Filled(value) ? value : WorkTypes.Auto;
         }
-        internal static StackPanel ExperienceFields(Window owner, Work w, out Action apply, out Func<bool> changed)
+        internal static StackPanel ExperienceFields(Window owner, Work w, out Action apply, out EntryDraft draft, string context, string mode)
         {
             var experienceDate = UI.Box(w.Date);
             var score = UI.Box(w.Score.HasValue ? Data.ScoreText(w.Score) : "");
@@ -29,11 +37,9 @@ namespace Journal
             var attachments = new AttachmentEditor(owner, w.Attachments);
             var form = new ComboBox();
             SetTypes(form,w.Kind,WorkTypes.Of(w));
-            var inputs=new[]{experienceDate,score,impression,notes};
-            var original=inputs.Select(box=>box.Text).ToArray();
-            var selected=form.SelectedItem;
-            var media=w.Attachments;
-            changed=()=>!inputs.Select(box=>box.Text).SequenceEqual(original) || !Equals(selected,form.SelectedItem) || attachments.ChangedFrom(media);
+            draft = new EntryDraft(owner, context, mode, w, experienceDate, score, impression, notes, attachments,
+                () => new EntryDocument { Title = w.Title, Kind = w.Kind, Creator = w.Creator, Form = UI.Val(form) },
+                doc => SetTypes(form, w.Kind, doc.Form));
             apply = () =>
             {
                 w.Date = experienceDate.Text.Trim();
@@ -44,22 +50,27 @@ namespace Journal
                 w.Form = UI.Val(form)==WorkTypes.Auto ? null : UI.Val(form);
                 Data.Validate(w);
             };
-            var fields = UI.V(UI.Field("体验时间（可留空，如高中时、2023年）", experienceDate),
+            var fields = UI.V(draft.Bar, UI.Field("体验时间（可留空，如高中时、2023年）", experienceDate),
                 UI.T("这次记录时间：" + Experience.When(w.RecordedAt ?? w.RecordedOn),12,UI.Muted),
                 UI.Pair(UI.Field("我的评分（0.0–10.0，可留空）", score), UI.Field("细分类", form)),
-                UI.Field("一句话短评", impression), UI.Field(JournalMedia.Reflection(w.Kind), notes), attachments);
+                EntryRating.For(score), UI.Field("一句话短评", impression), UI.Field(JournalMedia.Reflection(w.Kind), notes), attachments);
             fields.Loaded += (o, e) => score.Focus();
             return fields;
         }
 
         public static void LogExperience(Window owner, Work w, Action<Work> save)
         {
-            var fields = ExperienceFields(owner, w, out var apply, out _);
-            var ed = new Editor(owner, "写手记", w.Title + "   ·   " + w.Kind + "   ·   体验时间：" + Experience.TimeLabel(w.Date), () =>
+            string context = (owner as Desk)?.NoteContext(w) ?? "note/" + w.Id;
+            var fields = ExperienceFields(owner, w, out var apply, out var draft, context,
+                context.StartsWith("again/") ? "再记一次" : context.StartsWith("history/") ? "历史手记" : "写手记");
+            Editor ed = null;
+            ed = new Editor(owner, "写手记", w.Title + "   ·   " + w.Kind + "   ·   体验时间：" + Experience.TimeLabel(w.Date), () =>
             {
                 apply();
                 save(w);
-            }, 660);
+                draft.Saved(ed);
+            }, 700);
+            draft.Attach(ed);
             ed.Fields.Children.Add(fields);
             ed.ShowDialog();
         }
@@ -76,11 +87,17 @@ namespace Journal
             var notes = UI.Box(w.Notes, 120);
             var attachments = new AttachmentEditor(owner, w.Attachments);
             var reflection = UI.Field(JournalMedia.Reflection(w.Kind), notes);
-            var ed = new Editor(owner, add ? "记一部作品" : "编辑作品", "先记下名字，再慢慢补齐印象。评分和感想都可以留白。", () =>
+            EntryDraft draft = null;
+            Editor ed = null;
+            ed = new Editor(owner, add ? "记一部作品" : "编辑作品", "先记下名字，再慢慢补齐印象。评分和感想都可以留白。", () =>
             {
                 var v = Data.Copy(w);
                 v.Kind = UI.Val(kind);
                 v.Title = title.Text.Trim();
+                if (add || v.Title != w.Title)
+                    Data.Check(v.Title == EntryDraft.Label(v.Title), "手动记录请填写实际题名。");
+                if (add || creator.Text.Trim() != w.Creator)
+                    Data.Check(creator.Text.Trim() == EntryDraft.Label(creator.Text.Trim()), "创作者栏请填写姓名或团体名称。");
                 if (v.Title != w.Title || v.Kind != w.Kind || creator.Text.Trim() != (w.Creator ?? ""))
                 {
                     v.External = null;
@@ -90,14 +107,22 @@ namespace Journal
 
                 v.Creator = creator.Text.Trim();
                 v.Form = form.Text.Trim()==WorkTypes.Auto ? null : form.Text.Trim();
+                if (Data.Filled(v.Form) && (add || v.Form != w.Form))
+                    Data.Check(Data.Filled(EntryDraft.Label(v.Form)), "细分类请填写分类名称。");
                 v.Score = string.IsNullOrWhiteSpace(score.Text) ? (decimal? )null : Data.Number(score.Text, "我的评分");
                 v.Date = date.Text.Trim();
                 v.Impression = impression.Text.Trim();
                 v.Notes = notes.Text.Trim();
                 v.Attachments = attachments.Value();
                 Data.Validate(v);
+                if (add)
+                {
+                    if (!EntryMatch.Prepare(ed, v, out var confirmed)) return;
+                    v = confirmed;
+                }
                 done(v);
-            }, 710);
+                draft.Saved(ed);
+            }, 750);
             var creatorLabel = UI.Field("创作者", creator);
             var formLabel = UI.Field("细分类", form);
             Action labels = () =>
@@ -110,11 +135,24 @@ namespace Journal
             };
             kind.SelectionChanged += (s, e) => labels();
             labels();
+            draft = new EntryDraft(owner, add ? "manual" : EntryMatch.EditingKey(w), add ? "手动记录" : "编辑作品",
+                w, date, score, impression, notes, attachments,
+                () => new EntryDocument { Kind = UI.Val(kind), Title = title.Text, Creator = creator.Text, Form = form.Text },
+                doc => {
+                    kind.SelectedItem = doc.Kind;
+                    title.Text = doc.Title;
+                    creator.Text = doc.Creator;
+                    SetTypes(form, doc.Kind, doc.Form);
+                });
+            draft.Attach(ed);
+            ed.Fields.Children.Add(draft.Bar);
             ed.Fields.Children.Add(UI.T("这次记录时间：" + Experience.When(w.RecordedAt ?? w.RecordedOn),12,UI.Muted));
             ed.Fields.Children.Add(UI.Field("作品名称 *", title));
             ed.Fields.Children.Add(UI.Pair(UI.Field("类别", kind), formLabel));
             ed.Fields.Children.Add(creatorLabel);
-            ed.Fields.Children.Add(UI.Pair(UI.Field("体验时间（可留空，如高中时、2023年）", date), UI.Field("我的评分（0.0–10.0）", score)));
+            date.ToolTip = "可留空，也可写“高中时”或“2023年”。";
+            ed.Fields.Children.Add(UI.Pair(UI.Field("我的评分（0.0–10.0）", score), UI.Field("体验时间（可留空）", date)));
+            ed.Fields.Children.Add(EntryRating.For(score));
             ed.Fields.Children.Add(UI.Field("一句话短评", impression));
             ed.Fields.Children.Add(reflection);
             ed.Fields.Children.Add(attachments);
@@ -152,11 +190,6 @@ namespace Journal
             public int total { get; set; }
         }
 
-        static readonly HttpClient client = new HttpClient(new PublicCatalogHandler(new HttpClientHandler { AllowAutoRedirect = false, AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate }))
-        {
-            Timeout = TimeSpan.FromSeconds(12),
-            MaxResponseContentBufferSize = 2 * 1024 * 1024
-        };
         internal static SubjectInfo Decode(Stream s, string id, string kind)
         {
             var item = (SubjectInfo)new DataContractJsonSerializer(typeof(SubjectInfo)).ReadObject(s);
@@ -165,19 +198,20 @@ namespace Journal
             return item;
         }
 
-        internal static async System.Threading.Tasks.Task<SubjectInfo> Fetch(string id, string kind)
+        internal static async Task<SubjectInfo> Fetch(string id, string kind, CancellationToken stop = default)
         {
-            using (var req = new HttpRequestMessage(HttpMethod.Get, "https://api.bgm.tv/v0/subjects/" + id))
-            {
-                using (var res = await client.SendAsync(req))
-                {
-                    res.EnsureSuccessStatusCode();
-                    using (var s = await res.Content.ReadAsStreamAsync())
-                    {
-                        return Decode(s, id, kind);
-                    }
-                }
-            }
+            id = Data.Subject(id);
+            byte[] bytes = await Catalog.RatingSubject(id, stop).ConfigureAwait(false);
+            stop.ThrowIfCancellationRequested();
+            using (var stream = new MemoryStream(bytes)) return Decode(stream, id, kind);
+        }
+
+        // Source links and public excerpts do not belong in private drafts.
+        static void ProtectSource(Editor editor, Func<string[]> fields)
+        {
+            var before = fields();
+            EntryDialog.GuardClose(editor, () => editor.DialogResult == true || before.SequenceEqual(fields()) ||
+                EntryDialog.Ask(editor, "这次资料修改还没有保存。放弃改动并离开吗？", "放弃修改", "继续填写", "资料未保存"));
         }
 
         public static void RateEdit(Window owner, Work w, Rating r, Action<Rating> done)
@@ -203,8 +237,14 @@ namespace Journal
             ed.Fields.Children.Add(UI.Field("平台名称 *", site));
             ed.Fields.Children.Add(UI.Field("来源链接 *", url));
             var fetch = UI.Small("从 Bangumi 链接读取评分", null);
-            var info = UI.T("可选：在上方粘贴 Bangumi 条目链接，再点击读取。其他平台请手动填。", 12, UI.Muted);
-            fetch.HorizontalAlignment = HorizontalAlignment.Left; fetch.IsEnabled=PublicOptions.Enabled("api.bgm.tv");
+            var stop = new CancellationTokenSource();
+            string[] fields() => new[] { site.Text, url.Text, date.Text, val.Text, scale.Text };
+            ProtectSource(ed, fields);
+            ed.Closed += (s,e) => { stop.Cancel(); stop.Dispose(); };
+            fetch.IsEnabled = PublicOptions.Enabled("api.bgm.tv");
+            var info = UI.T(fetch.IsEnabled ? "粘贴 Bangumi 条目链接后可读取评分。其他平台请手动填写。" :
+                PublicOptions.Offline ? "已启用离线模式，可以手动填写。" : "已关闭 Bangumi 来源，可以手动填写。", 12, UI.Muted);
+            fetch.HorizontalAlignment = HorizontalAlignment.Left;
             ed.Fields.Children.Add(UI.Gap(UI.V(fetch, UI.Gap(info, 0, 5, 0, 0)), 0, 0, 0, 15));
             fetch.Click += async (o, e) =>
             {
@@ -214,9 +254,14 @@ namespace Journal
                     fetch.IsEnabled = false;
                     ed.Save.IsEnabled = false;
                     info.Text = "正在读取公开评分…";
-                    var item = await Fetch(id, w.Kind);
-                    if (!ed.IsVisible)
+                    var before = fields();
+                    var item = await Fetch(id, w.Kind, stop.Token);
+                    if (!ed.IsVisible) return;
+                    if (!before.SequenceEqual(fields()))
+                    {
+                        info.Text = "资料已改动，请重新核对后读取评分。";
                         return;
+                    }
                     var name = Data.Filled(item.name_cn) ? item.name_cn : item.name;
                     var value = Data.F(item.rating.score);
                     if (UI.Confirm(ed, "你的记录：《" + w.Title + "》\nBangumi 条目：《" + name + "》\n" + value + " / 10，" + item.rating.total + " 人评分\n\n确认是同一作品，并填入当前表单？"))
@@ -238,8 +283,11 @@ namespace Journal
                 }
                 finally
                 {
-                    fetch.IsEnabled = true;
-                    ed.Save.IsEnabled = true;
+                    if (ed.IsVisible)
+                    {
+                        fetch.IsEnabled = PublicOptions.Enabled("api.bgm.tv");
+                        ed.Save.IsEnabled = true;
+                    }
                 }
             };
             ed.Fields.Children.Add(UI.Pair(UI.Field("平台评分 *", val), UI.Field("该平台的满分 *", scale)));
@@ -273,6 +321,7 @@ namespace Journal
             ed.Fields.Children.Add(UI.Field("原文链接 *", url));
             ed.Fields.Children.Add(UI.Pair(UI.Field("评论标题（可选）", title), UI.Field("原作者 / 用户名", author)));
             ed.Fields.Children.Add(UI.Field("摘录或阅读摘要 *", text));
+            ProtectSource(ed, () => new[] { UI.Val(kind), site.Text, url.Text, title.Text, author.Text, text.Text });
             ed.ShowDialog();
         }
     }

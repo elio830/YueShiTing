@@ -35,6 +35,7 @@ namespace Journal {
     async Task<HttpResponseMessage> SendOnce(HttpRequestMessage req,CancellationToken ct){
         SourceTraffic.Check(req.RequestUri.Host);
         HttpResponseMessage response;
+        SourceTraffic.BeforeSend(req);
         try { response=await base.SendAsync(req,ct).ConfigureAwait(false); }
         catch(HttpRequestException ex) when (!ct.IsCancellationRequested) {
             SourceTraffic.ConnectionError(req.RequestUri.Host,ex);
@@ -59,8 +60,8 @@ namespace Journal {
         await gate.WaitAsync(ct).ConfigureAwait(false);
         try {
             if(!PublicOptions.Enabled(uri.Host))throw new HttpRequestException("资料来源已关闭");
-            if(req.Method==HttpMethod.Get && SourceTraffic.Read(uri,int.MaxValue) is byte[] hit){
-                var cached=new HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new ByteArrayContent(hit)};
+            if(req.Method==HttpMethod.Get && SourceTraffic.AnonymousRequest(req) && SourceTraffic.Read(uri,int.MaxValue) is byte[] hit){
+                var cached=new HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new SourceTraffic.ReplayContent(hit)};
                 cached.Headers.CacheControl=new System.Net.Http.Headers.CacheControlHeaderValue{NoStore=true};
                 return cached;
             }

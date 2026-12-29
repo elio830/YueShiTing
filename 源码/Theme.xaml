@@ -9,6 +9,13 @@
     <Setter Property="UseLayoutRounding" Value="True"/>
     <Setter Property="TextOptions.TextFormattingMode" Value="Display"/>
   </Style>
+  <!-- Offline score tiles have no page action. Preserve normal reading contrast. -->
+  <ControlTemplate x:Key="ReadOnlyRating" TargetType="{x:Type Button}">
+    <Border Background="{TemplateBinding Background}" CornerRadius="7" Padding="{TemplateBinding Padding}">
+      <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                        VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+    </Border>
+  </ControlTemplate>
   <Style TargetType="{x:Type Button}">
     <Setter Property="Cursor" Value="Hand"/>
     <Setter Property="MinHeight" Value="36"/>
@@ -184,72 +191,9 @@
     </Setter.Value></Setter>
     <Style.Triggers><Trigger Property="Orientation" Value="Horizontal"><Setter Property="Width" Value="Auto"/><Setter Property="Height" Value="10"/></Trigger></Style.Triggers>
   </Style>
-  <DataTemplate x:Key="Jacket">
-    <Grid>
-      <Image Source="{Binding Poster}" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" SnapsToDevicePixels="True"/>
-      <Viewbox x:Name="fallback" Visibility="Collapsed" Stretch="Uniform">
-        <Border x:Name="book" Width="60" Height="86" Background="{Binding Tint}" CornerRadius="2">
-          <Grid ClipToBounds="True">
-            <Canvas x:Name="land">
-              <Ellipse Width="12" Height="12" Canvas.Left="36" Canvas.Top="36" Fill="#D67734"/>
-              <Path Data="M0,46 L9,49 17,45 30,50 40,55 51,54 60,60 60,86 0,86 Z" Fill="{Binding Ink}" Opacity=".38"/>
-              <Path Data="M0,63 L18,58 22,59 35,55 44,49 53,52 60,50 60,86 0,86 Z" Fill="{Binding Ink}" Opacity=".70"/>
-              <Path Data="M0,67 L60,67 M19,70 H41 M28,73 H34" Stroke="{Binding Tint}" StrokeThickness="1"/>
-            </Canvas>
-            <Border x:Name="spine" Background="{Binding Ink}" Width="2" Opacity=".35" Margin="3,0" HorizontalAlignment="Left"/>
-            <Path x:Name="film" Visibility="Collapsed" Data="M3,1 V86 M57,1 V86" Stroke="{Binding Ink}" StrokeThickness="2.5" StrokeDashArray="1.6 1.2"/>
-            <Grid x:Name="record" Visibility="Collapsed" Margin="4">
-              <Ellipse Fill="#253330"/>
-              <Ellipse Margin="4" Stroke="#667168" StrokeThickness=".6"/>
-              <Ellipse Margin="7" Stroke="#667168" StrokeThickness=".6"/>
-              <Ellipse Margin="10" Stroke="#667168" StrokeThickness=".6"/>
-              <Ellipse Margin="14" Fill="#C1643E"/>
-            </Grid>
-            <TextBlock x:Name="mark" Text="{Binding Mark}" FontFamily="STZhongsong, SimSun" FontSize="18" Foreground="{Binding Ink}" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,12,0,0"/>
-          </Grid>
-        </Border>
-      </Viewbox>
-    </Grid>
-    <DataTemplate.Triggers>
-      <DataTrigger Binding="{Binding Poster}" Value="{x:Null}"><Setter TargetName="fallback" Property="Visibility" Value="Visible"/></DataTrigger>
-      <DataTrigger Binding="{Binding Mark}" Value="视">
-        <Setter TargetName="film" Property="Visibility" Value="Visible"/>
-        <Setter TargetName="spine" Property="Visibility" Value="Collapsed"/>
-      </DataTrigger>
-      <DataTrigger Binding="{Binding Mark}" Value="听">
-        <Setter TargetName="book" Property="Height" Value="60"/>
-        <Setter TargetName="land" Property="Visibility" Value="Collapsed"/>
-        <Setter TargetName="spine" Property="Visibility" Value="Collapsed"/>
-        <Setter TargetName="record" Property="Visibility" Value="Visible"/>
-        <Setter TargetName="mark" Property="FontSize" Value="13"/>
-        <Setter TargetName="mark" Property="Margin" Value="0"/>
-        <Setter TargetName="mark" Property="VerticalAlignment" Value="Center"/>
-        <Setter TargetName="mark" Property="Foreground" Value="#FFFDF6"/>
-      </DataTrigger>
-    </DataTemplate.Triggers>
-  </DataTemplate>
-  <DataTemplate x:Key="RatingStars">
-    <ItemsControl ItemsSource="{Binding}" Focusable="False" IsHitTestVisible="False">
-      <ItemsControl.ItemsPanel>
-        <ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
-      </ItemsControl.ItemsPanel>
-      <ItemsControl.ItemTemplate>
-        <DataTemplate>
-          <Path Data="M10,0 L13,6.6 20,7.5 14.8,12.4 16.1,19.6 10,16.1 3.9,19.6 5.2,12.4 0,7.5 7,6.6 Z" Stretch="Uniform" Width="16" Height="16" Margin="1,0">
-            <Path.Fill>
-              <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-                <GradientStop Color="#D67734" Offset="{Binding}"/>
-                <GradientStop Color="#ADBDAD" Offset="{Binding}"/>
-              </LinearGradientBrush>
-            </Path.Fill>
-          </Path>
-        </DataTemplate>
-      </ItemsControl.ItemTemplate>
-    </ItemsControl>
-  </DataTemplate>
   <DataTemplate x:Key="MyScore">
     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-      <ContentPresenter x:Name="stars" Content="{Binding StarFills}" ContentTemplate="{StaticResource RatingStars}" VerticalAlignment="Center" Margin="0,2,6,0"/>
+      <Image x:Name="stars" Width="90" Height="16" Source="{Binding StarImage}" VerticalAlignment="Center" Margin="0,2,6,0"/>
       <TextBlock x:Name="scoreText" Text="{Binding Score}" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="19" FontWeight="SemiBold" Foreground="#AD492B" VerticalAlignment="Center"/>
     </StackPanel>
     <DataTemplate.Triggers>
@@ -266,7 +210,7 @@
       <Button Tag="{Binding Id}" Padding="8,15,13,15" Background="Transparent" HorizontalContentAlignment="Stretch" AutomationProperties.Name="{Binding Title}">
         <Grid>
           <Grid.ColumnDefinitions><ColumnDefinition Width="76"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-          <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource Jacket}" Height="90" VerticalAlignment="Center"/>
+          <Image Source="{Binding Jacket}" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" SnapsToDevicePixels="True" Height="90" VerticalAlignment="Center"/>
           <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="18,0,12,0">
             <TextBlock Text="{Binding Title}" FontWeight="DemiBold" FontSize="18" Foreground="{StaticResource Ink}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}"/>
             <TextBlock Text="{Binding Sub}" Foreground="#696E68" FontSize="13" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
@@ -289,29 +233,23 @@
       <DataTrigger Binding="{Binding HasExperienceTime}" Value="False"><Setter TargetName="experienced" Property="Visibility" Value="Collapsed"/></DataTrigger>
     </DataTemplate.Triggers>
   </DataTemplate>
-  <DataTemplate x:Key="ShelfRow">
-    <ItemsControl ItemsSource="{Binding}">
-      <ItemsControl.ItemsPanel>
-        <ItemsPanelTemplate>
-          <UniformGrid Rows="1" Columns="{Binding Tag, RelativeSource={RelativeSource AncestorType=ListBox}}"/>
-        </ItemsPanelTemplate>
-      </ItemsControl.ItemsPanel>
-      <ItemsControl.ItemTemplate>
-        <DataTemplate>
-          <Button Tag="{Binding Id}" Padding="9,7" Background="Transparent" HorizontalContentAlignment="Stretch" AutomationProperties.Name="{Binding Title}" ToolTip="{Binding ShortReview}">
-            <StackPanel>
-              <Border CornerRadius="9" Background="#F4F2EB" Padding="10,7">
-                <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource Jacket}" Height="140"/>
-              </Border>
-              <TextBlock Text="{Binding Title}" FontWeight="DemiBold" FontSize="15" Margin="0,7,0,2" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}"/>
-              <TextBlock Text="{Binding Sub}" Foreground="#696E68" FontSize="12" TextTrimming="CharacterEllipsis" ToolTip="{Binding Sub}"/>
-              <Viewbox Height="21" Margin="0,2,0,0" HorizontalAlignment="Left" StretchDirection="DownOnly">
-                <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource MyScore}"/>
-              </Viewbox>
-            </StackPanel>
-          </Button>
-        </DataTemplate>
-      </ItemsControl.ItemTemplate>
-    </ItemsControl>
+  <DataTemplate x:Key="ShelfCard">
+    <Button x:Name="card" Tag="{Binding Id}" Padding="9,7" Background="Transparent" HorizontalContentAlignment="Stretch" AutomationProperties.Name="{Binding Title}" ToolTip="{Binding ShortReview}">
+      <StackPanel>
+        <Border CornerRadius="9" Background="#F4F2EB" Padding="10,7">
+          <Image Source="{Binding Jacket}" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" SnapsToDevicePixels="True" Height="140"/>
+        </Border>
+        <TextBlock Text="{Binding Title}" FontWeight="DemiBold" FontSize="15" Margin="0,7,0,2" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}"/>
+        <TextBlock Text="{Binding Sub}" Foreground="#696E68" FontSize="12" TextTrimming="CharacterEllipsis" ToolTip="{Binding Sub}"/>
+        <Viewbox Height="21" Margin="0,2,0,0" HorizontalAlignment="Left" StretchDirection="DownOnly">
+          <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource MyScore}"/>
+        </Viewbox>
+      </StackPanel>
+    </Button>
+    <DataTemplate.Triggers>
+      <DataTrigger Binding="{Binding}" Value="{x:Null}">
+        <Setter TargetName="card" Property="Visibility" Value="Hidden"/>
+      </DataTrigger>
+    </DataTemplate.Triggers>
   </DataTemplate>
 </ResourceDictionary>

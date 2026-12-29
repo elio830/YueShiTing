@@ -152,12 +152,13 @@ namespace Journal
         Action<Snapshot> RatingProgress(MatchItem m, byte[] thumbnail, CancellationToken token,bool reference)
         {
             var dispatcher=Dispatcher;
+            var request=active;
             Snapshot latest=null;
             return part=>{
                 if (token.IsCancellationRequested || Interlocked.Exchange(ref latest,part)!=null) return;
                 dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>{
                     var p=Interlocked.Exchange(ref latest,null);
-                    if (token.IsCancellationRequested || !Working || p==null || !Accepts(p.Item)) return;
+                    if (token.IsCancellationRequested || request!=active || !Working || p==null || !Accepts(p.Item)) return;
                     p.Pending=true;
                     p.ReferenceEdition=reference;
                     if(p.Thumbnail==null && p.Item.Key==m.Key)p.Thumbnail=thumbnail;
