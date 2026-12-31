@@ -94,6 +94,10 @@ namespace Journal
             var next = Experience.Again(current);
             next.Score = entered.Score;
             next.Date = entered.Date;
+            Data.Check(!entered.Cinema || CinemaVisit.Eligible(next.Kind,next.Form),
+                "原作类别不适用影院标签。请核对细分类，或另存为新作品。");
+            next.Cinema = entered.Cinema;
+            next.ReRelease = entered.ReRelease;
             next.Impression = entered.Impression;
             next.Notes = entered.Notes;
             // Keep pending file handles until JournalMedia.Commit installs the new files.
@@ -140,7 +144,8 @@ namespace Journal
                 var line = string.Join(" · ", new[] { match.Kind, WorkTypes.Of(match), match.Creator, m?.Year, m?.Publisher, m?.Isbn }.Where(Data.Filled));
                 var date = (Data.Filled(match.Date) ? "体验于 " + match.Date + " · " : "") +
                     "共" + (1 + (match.Experiences?.Count ?? 0)) + "次 · " + Experience.When(match.RecordedAt ?? match.RecordedOn) +
-                    (match.Score.HasValue ? " · " + Data.ScoreText(match.Score) + "分" : "");
+                    (match.Score.HasValue ? " · " + Data.ScoreText(match.Score) + "分" : "") +
+                    (match.Cinema ? " · " + CinemaVisit.Label(match.Cinema,match.ReRelease) : "");
                 var choice = Btn("再记一次", () => { repeat = match; dialog.DialogResult = true; }, true);
                 choice.VerticalAlignment = VerticalAlignment.Center;
                 list.Children.Add(Gap(Card(Ends(V(T(match.Title, 16, Ink, true), T(line, 12, Muted), T(date, 12, Muted)),
@@ -177,6 +182,7 @@ namespace Journal
                 w.Creator == work.Creator && w.Experiences != null).SelectMany(w => w.Experiences.Select((e,i) =>
                     new { w.Id, Index = i, Value = e })).Where(x => x.Value.RecordedAt == work.RecordedAt &&
                 x.Value.RecordedOn == work.RecordedOn && x.Value.Date == work.Date && x.Value.Score == work.Score &&
+                x.Value.Cinema == work.Cinema && x.Value.ReRelease == work.ReRelease &&
                 x.Value.Impression == work.Impression && x.Value.Notes == work.Notes).Take(2).ToList();
             if (entries.Count == 1) return Key(entries[0].Id, entries[0].Index);
             return "history/" + EntryDraftStore.Hash(work.Kind, work.Title, work.Creator, work.RecordedAt,

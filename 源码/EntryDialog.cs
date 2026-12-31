@@ -86,7 +86,8 @@ namespace Journal
             string line(string label, string value) => Data.Filled(value) ? label + "  " + value : null;
             var text = string.Join("\r\n\r\n", new[] { doc.Title,
                 string.Join(" · ", new[]{doc.Kind, doc.Creator, doc.Form}.Where(Data.Filled)),
-                line("体验时间", doc.Date), line("我的评分", doc.Score), doc.Impression, doc.Notes,
+                line("体验时间", doc.Date), line("观影标签", CinemaVisit.Label(doc.Cinema,doc.ReRelease)),
+                line("我的评分", doc.Score), doc.Impression, doc.Notes,
                 doc.Media.Count > 0 ? "附件 " + doc.Media.Count + " 个" : null,
                 line("附言", JournalMedia.Caption(doc.Media))
             }.Where(Data.Filled));

@@ -74,6 +74,7 @@ namespace Journal
         readonly EntryDraftStore store;
         readonly TextBox date, score, impression, notes;
         readonly AttachmentEditor media;
+        readonly CinemaPicker cinema;
         readonly List<JournalAttachment> originalMedia;
         readonly string mode;
         readonly bool capture;
@@ -93,7 +94,7 @@ namespace Journal
 
         internal EntryDraft(Window owner, string context, string mode, Work work,
             TextBox date, TextBox score, TextBox impression, TextBox notes, AttachmentEditor media,
-            Func<EntryDocument> identity, Action<EntryDocument> restoreIdentity, bool capture = false)
+            Func<EntryDocument> identity, Action<EntryDocument> restoreIdentity, CinemaPicker cinema, bool capture = false)
         {
             var desk = owner as Desk ?? owner.Owner as Desk;
             if (desk != null) store = new EntryDraftStore(desk.LibraryPath, context);
@@ -104,6 +105,7 @@ namespace Journal
             this.impression = impression;
             this.notes = notes;
             this.media = media;
+            this.cinema = cinema;
             originalMedia = work?.Attachments;
             this.identity = identity;
             this.restoreIdentity = restoreIdentity;
@@ -133,6 +135,8 @@ namespace Journal
             doc.Creator = Label(doc.Creator);
             doc.Form = Label(doc.Form);
             doc.Date = date.Text;
+            doc.Cinema = cinema.Cinema;
+            doc.ReRelease = cinema.ReRelease;
             doc.Score = score.Text;
             doc.Impression = impression.Text;
             doc.Notes = notes.Text;
@@ -140,7 +144,7 @@ namespace Journal
         }
 
         bool TextChanged(EntryDocument doc) => capture
-            ? new[] { doc.Creator, doc.Date, doc.Score, doc.Impression, doc.Notes }.Any(Data.Filled)
+            ? doc.Cinema || new[] { doc.Creator, doc.Date, doc.Score, doc.Impression, doc.Notes }.Any(Data.Filled)
             : !original.SequenceEqual(doc.Fields);
 
         internal bool Changed => !saved && (media.DraftBusy || media.ChangedFrom(originalMedia) || TextChanged(Text()));
@@ -339,6 +343,7 @@ namespace Journal
                 }
                 restoreIdentity(doc);
                 date.Text = doc.Date;
+                cinema.Set(doc.Cinema,doc.ReRelease);
                 score.Text = doc.Score;
                 impression.Text = doc.Impression;
                 notes.Text = doc.Notes;

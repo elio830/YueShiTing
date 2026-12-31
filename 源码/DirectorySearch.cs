@@ -198,7 +198,7 @@ namespace Journal
             {
                 string V(string k)=>S(Obj(row,k),"value"); string id=G(V("w"),@"/(Q[1-9]\d*)$");
                 var title=First(V("label")==id?null:V("label"),V("original"),V("cn")); if(!Data.Filled(id)||!Data.Filled(title)) continue;
-                a.Add(books?AuthorPick(h,id,V("id"),title,V("cn"),V("year")):new Pick{Kind="影视",Form="影视",Title=title,Local=V("cn"),By=First(h.Original,h.Name),
+                a.Add(books?AuthorPick(h,id,V("id"),title,V("cn"),V("year")):new Pick{Kind="影视",Form="影视",Title=title,Local=V("cn"),PublishedLocalTitle=ChineseTitles.Chinese(V("cn")),By=First(h.Original,h.Name),
                     Imdb=Is(V("id"),@"^tt\d{6,12}$")?V("id"):null,Year=V("year"),Url="https://www.wikidata.org/wiki/"+id});
                 OriginalTitle(a[a.Count-1],V("original"));
             }
@@ -213,11 +213,13 @@ namespace Journal
             bool book=h.Kind=="书籍"; var api="https://www.wikidata.org/w/api.php?format=json&";
             var j=await DirectoryJson(api+"action=query&list=search&srnamespace=0&srprop=&srlimit=150&srsearch="+E("haswbstatement:"+(book?"P50":"P57")+"="+h.Id),t).ConfigureAwait(false);
             var ids=Rows(Obj(j,"query"),"search").Select(row=>S(row,"title")).Where(id=>Is(id,@"^Q[1-9]\d*$")).Distinct().ToArray();
+            var locales=book ? "zh%7Czh-hans%7Czh-hant" : E(string.Join("|",filmLanguages));
             var portions=Enumerable.Range(0,(ids.Length+49)/50).Select(i=>Partial(async ()=>{
-                var entities=Entities(await DirectoryJson(api+"action=wbgetentities&props=labels&languages=en%7Czh%7Czh-hans%7Czh-hant%7Ces%7Cfr%7Cde%7Cit%7Cja%7Cru&ids="+E(string.Join("|",ids.Skip(i*50).Take(50))),t).ConfigureAwait(false));
-                var picks=new List<Pick>(); foreach(var w in entities){ var id=S(w,"id"); var cn=EntityName(w,"zh-hans","zh","zh-hant"); var title=EntityName(w,"en","es","fr","de","it","ja","ru","zh-hans","zh","zh-hant");
+                var entities=Entities(await DirectoryJson(api+"action=wbgetentities&props=labels&languages=en%7C"+locales+"%7Ces%7Cfr%7Cde%7Cit%7Cja%7Cru&ids="+E(string.Join("|",ids.Skip(i*50).Take(50))),t).ConfigureAwait(false));
+                var picks=new List<Pick>(); foreach(var w in entities){ var id=S(w,"id"); var cn=book?EntityName(w,"zh-hans","zh","zh-hant"):FilmLabel(w);
+                    var title=EntityName(w,"en","es","fr","de","it","ja","ru","zh-hans","zh","zh-hant")??cn;
                     if(!ids.Contains(id)||!Data.Filled(title)) continue;
-                    picks.Add(book?AuthorPick(h,id,null,title,cn,null):new Pick{Kind="影视",Form="影视",Title=title,Local=cn,By=First(h.Original,h.Name),Url="https://www.wikidata.org/wiki/"+id}); }
+                    picks.Add(book?AuthorPick(h,id,null,title,cn,null):new Pick{Kind="影视",Form="影视",Title=title,Local=cn,PublishedLocalTitle=ChineseTitles.Chinese(cn),By=First(h.Original,h.Name),Url="https://www.wikidata.org/wiki/"+id}); }
                 return picks;
             },t)); return (await Task.WhenAll(portions).ConfigureAwait(false)).SelectMany(x=>x).ToList();
         }
@@ -236,7 +238,12 @@ namespace Journal
         static bool AliasIdentity(Json w,MatchItem m)
         {
             if(m.Kind=="书籍")return true; // Shared title alias only, not an assertion that editions or their scores are interchangeable.
-            if(m.Kind=="影视" && Data.Filled(m.Imdb) && Claims(w,"P345").Any())return Claims(w,"P345").Contains(m.Imdb);
+            if(m.Kind=="影视")
+            {
+                if(m.ImdbChoices!=null || Data.Filled(m.Wikidata) && S(w,"id")!=m.Wikidata)return false;
+                if(Data.Filled(m.Imdb) && Claims(w,"P345").Any() ||
+                    Data.Filled(m.Douban) && Claims(w,"P4529").Any())return FilmEvidence(m,w);
+            }
             if(!Data.Filled(m.Year)||!ReleaseYears(w).Contains(m.Year))return false;
             if(m.Kind=="影视")return true;
             var types=Claims(w,"P31").ToArray(); var form=WorkTypes.FromMatch(m);
@@ -294,7 +301,7 @@ namespace Journal
             }
             return await NeoPage(q,kind,kind=="书籍"?"book":kind=="音乐"?"music":null,t,seconds).ConfigureAwait(false);
         }
-        // Alternate-language recall: a provider result must match both the returned work title and its credited creator before inheriting aliases.
+        // An alias requires a matching title and a creator match or an exact film ID.
         static async Task<List<MatchItem>> TranslatedWorks(string q,string kind,CancellationToken t)
         {
             var entities=await NamedEntities(q,t,false).ConfigureAwait(false);
@@ -304,16 +311,30 @@ namespace Journal
                 .Where(x=>x.Kind!=null && (kind==null||kind==x.Kind)).Take(3).ToList();
             var authors=await Wd(works.SelectMany(x=>Claims(x.w,x.Kind=="书籍"?"P50":x.Kind=="影视"?"P57":"P175").Take(2)),t,aliases:true).ConfigureAwait(false);
             var groups=await Task.WhenAll(works.Select(async x=>{
-                var w=x.w; var labels=EntityNames(w).Take(75).ToArray(); var names=labels.Select(SearchKey).ToArray();
+                var w=x.w; var labels=EntityNames(w).Take(75).ToArray();
                 var ids=Claims(w,x.Kind=="书籍"?"P50":x.Kind=="影视"?"P57":"P175").ToArray(); var by=authors.Where(p=>ids.Contains(S(p,"id"))).ToList();
-                var cn=EntityName(w,"zh-hans","zh","zh-hant"); var en=EntityName(w,"en"); string alt=ChineseTitles.Chinese(q)?en:cn;
+                var cn=x.Kind=="影视"?FilmLabel(w):EntityName(w,"zh-hans","zh","zh-hant");
+                if(x.Kind=="影视")
+                {
+                    // A regional release name can be absent from the current
+                    // Wikidata labels. Only borrow it from a verified paired ID.
+                    if(cn==null && !Claims(w,"P345").Distinct().Skip(1).Any())
+                        cn=FindFilmName(RefId(w,"P345"),S(w,"id"))?.Name;
+                    if(Data.Filled(cn) && !labels.Contains(cn))labels=new[]{cn}.Concat(labels).Take(75).ToArray();
+                }
+                var names=labels.Select(SearchKey).ToArray();
+                var en=EntityName(w,"en"); string alt=ChineseTitles.Chinese(q)?en:cn;
                 var results=new List<MatchItem>();
                 if(Data.Filled(alt) && SearchKey(alt)!=queryKey && SearchAvailable("neodb.social"))
                 {
                     var sources=await Partial(()=>NeoMatches(alt,x.Kind,t),t).ConfigureAwait(false);
                     var credits=new HashSet<string>(by.SelectMany(EntityNames).Select(PersonKey));
-                    foreach(var m in sources.Where(m=>Titles(m).Any(n=>names.Contains(SearchKey(n))) && AliasIdentity(w,m) && (m.Who??"").Split('、').Any(c=>credits.Contains(PersonKey(c)))))
+                    foreach(var m in sources.Where(m=>Titles(m).Any(n=>names.Contains(SearchKey(n))) && AliasIdentity(w,m)))
                     {
+                        bool exactFilm=x.Kind=="影视" && FilmEvidence(m,w);
+                        if(!exactFilm && !(m.Who??"").Split('、').Any(c=>credits.Contains(PersonKey(c))))continue;
+                        if(exactFilm && cn!=null && !ChineseTitles.Chinese(m.ChineseName) && !ChineseTitles.Chinese(m.Name))
+                            m.ChineseName=cn;
                         m.Aliases=Titles(m).Concat(labels).Distinct().Take(100).ToArray(); results.Add(m);
                     }
                 }
@@ -327,6 +348,7 @@ namespace Journal
                 else if(x.Kind=="影视" && Is(RefId(w,"P345"),@"^tt\d{6,12}$"))
                 {
                     var id=RefId(w,"P345"); results.Add(new MatchItem{Kind="影视",Form="影视",Name=First(cn,en,q),Original=en,ChineseName=cn,Aliases=labels,
+                        Year=ReleaseYears(w).OrderBy(y=>y).FirstOrDefault(),
                         Imdb=id,Key="/imdb/"+id,Wikidata=S(w,"id"),Who=by.Any()?EntityName(by[0],"zh-hans","zh","en"):null});
                 }
                 return results;

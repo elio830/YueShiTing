@@ -121,6 +121,7 @@ namespace Journal
                     foreach (var a in list) { Add(a.Name); Add(a.Caption); Add(a.GroupCaption); }
                 }
 
+                if(w.Cinema) Add(CinemaVisit.Label(true,w.ReRelease));
                 Add(w.Title); Add(Catalog.WrittenCredit(w)); Add(w.Form); Add(w.Impression); Add(w.Notes); Add(w.Date);
                 var m = w.External?.Item;
                 Add(m?.Original); Add(w.Discovered?.Title); Add(m?.Publisher);
@@ -132,6 +133,7 @@ namespace Journal
                     foreach (var e in w.Experiences)
                     {
                         token.ThrowIfCancellationRequested();
+                        if (e.Cinema) Add(CinemaVisit.Label(true,e.ReRelease));
                         Add(e.Date); Add(e.Impression); Add(e.Notes);
                         Media(e.Attachments);
                     }

@@ -8,6 +8,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
+using Json = System.Collections.Generic.Dictionary<string,object>;
 
 namespace Journal
 {
@@ -169,12 +170,14 @@ namespace Journal
         }
 
         internal static bool OpenEdition(MatchItem m) => m?.Kind=="书籍" && Is(m.Key,@"^/edition/OL[1-9]\d{0,12}M$");
-        internal static bool EditionCandidate(MatchItem m) => DoubanBook(m) || OpenEdition(m) ||
+        static bool IsbnEdition(MatchItem m) => m?.Kind=="书籍" && Is(m.Key,@"^/local/[0-9a-f]{64}$") && EditionIsbn(m.Isbn)!=null;
+        internal static bool EditionCandidate(MatchItem m) => DoubanBook(m) || OpenEdition(m) || IsbnEdition(m) ||
             (m?.Kind=="书籍" && NeoKey(m.Key,"书籍") &&
              (Data.Filled(m.Who) || Data.Filled(m.Publisher) || EditionIsbn(m.Isbn)!=null));
 
         internal static string EditionSource(MatchItem m) =>
-            OpenEdition(m) ? "Open Library" : NeoKey(m.Key,"书籍") ? "NeoDB" : "豆瓣读书";
+            OpenEdition(m) ? "Open Library" : IsbnEdition(m) && !DoubanBook(m) ? "ISBN 书目" :
+            NeoKey(m.Key,"书籍") ? "NeoDB" : "豆瓣读书";
         internal static string EditionId(MatchItem m) => DoubanBook(m) ? DbPage(m,m.Douban) : m.Key;
         internal static string FamilyId(MatchItem m) => WorkNumber(m.BookWork) ? "db:"+m.BookWork :
             Is(m.NeoWork,"^[a-zA-Z0-9]{15,32}$") ? "neo:"+m.NeoWork :
@@ -205,23 +208,36 @@ namespace Journal
 
         internal static List<MatchItem> OrderEditions(List<MatchItem> rows,string title,string year,MatchItem hint=null)
         {
+            if(rows.Count<=1)return rows;
             var authors=BookCreditsForOrder(hint?.Who);
+            // The work's first publication year is not a request for that printing.
+            // Keep explicit years and the reader's selection ahead of language preference.
+            var preferChinese=!Data.Filled(year) && (ChineseTitles.Chinese(title) || HasOpenWork(hint) ||
+                hint?.Key?.StartsWith("/wd/")==true);
             var requested=First(year,hint?.Year);
+            var known=new HashSet<string>(VerifiedBookEditions(hint,title).Select(EditionId));
             var hits=rows.Select(m=>new {
-                Item=m, Exact=QueryExact(m,title), Author=BookCredit(authors,m),
+                Item=m, Exact=QueryExact(m,title) || HasOpenWork(hint) && hint.Ol==m.Ol, Author=BookCredit(authors,m),
+                Verified=!Data.Filled(year) && known.Contains(EditionId(m)),
+                Chinese=preferChinese && (ChineseTitles.Chinese(m.Name) || m.Binding=="中文版"),
                 Date=Data.Filled(requested) && m.Year==requested,
                 Anchor=EditionCandidate(hint) && SameBookEdition(m,hint)
             });
             return hits.GroupBy(x=>FamilyId(x.Item))
                 .OrderByDescending(g=>g.Any(x=>x.Anchor))
+                .ThenByDescending(g=>g.Any(x=>x.Verified && x.Chinese))
                 .ThenByDescending(g=>g.Any(x=>x.Exact && x.Author))
+                .ThenByDescending(g=>g.Any(x=>x.Chinese && x.Exact && (authors.Count==0 || x.Author)))
+                .ThenByDescending(g=>g.Any(x=>x.Verified))
                 .ThenByDescending(g=>g.Any(x=>x.Exact && x.Date && (authors.Count==0 || x.Author)))
                 .ThenByDescending(g=>g.Any(x=>x.Exact))
                 .ThenByDescending(g=>g.Any(x=>x.Author))
                 .ThenByDescending(g=>g.Any(x=>x.Date))
                 .ThenByDescending(g=>g.Count()>1)
                 .SelectMany(g=>g.OrderByDescending(x=>x.Anchor)
+                    .ThenByDescending(x=>x.Verified && x.Chinese)
                     .ThenByDescending(x=>x.Exact && x.Author)
+                    .ThenByDescending(x=>x.Chinese && (x.Exact || x.Author))
                     .ThenByDescending(x=>x.Date)
                     .ThenByDescending(x=>x.Exact)
                     .ThenByDescending(x=>x.Author)
@@ -246,12 +262,41 @@ namespace Journal
         {
             // Retain complete previously seen editions if this request only returned a few.
             // Never transfer ratings or covers between candidates during this union.
-            var ids=new HashSet<string>(current.Where(EditionCandidate).Select(EditionId));
-            return current.Concat(cached.Where(m=>EditionCandidate(m) && ids.Add(EditionId(m)))).ToList();
+            var result=current.ToList();
+            var index=new Dictionary<string,int>();
+            for(int i=0;i<result.Count;i++)
+                if(EditionCandidate(result[i]))index[EditionId(result[i])]=i;
+            foreach(var item in cached.Where(EditionCandidate))
+            {
+                var id=EditionId(item);
+                if(!index.TryGetValue(id,out var at))
+                {
+                    index[id]=result.Count;
+                    result.Add(item);
+                    continue;
+                }
+                // A live search snippet for this exact edition can omit its ISBN
+                // even though the local bibliography already contains it.
+                var row=result[at];
+                if(ReferenceEquals(row,item) || EditionIsbn(row.Isbn)!=null || EditionIsbn(item.Isbn)==null || !SameBookEdition(row,item) ||
+                    Data.Filled(row.Year) && Data.Filled(item.Year) && row.Year!=item.Year)continue;
+                var copy=CopyCandidate(row);
+                copy.Isbn=EditionIsbn(item.Isbn);
+                copy.Publisher=First(copy.Publisher,item.Publisher);
+                copy.Translator=First(copy.Translator,item.Translator);
+                copy.Binding=First(copy.Binding,item.Binding);
+                copy.Year=First(copy.Year,item.Year);
+                copy.Who=First(copy.Who,item.Who);
+                result[at]=copy;
+            }
+            return result;
         }
 
         internal static List<MatchItem> WithCachedEditions(List<MatchItem> hits,string title,MatchItem hint,CancellationToken token)
         {
+            token.ThrowIfCancellationRequested();
+            var verified=VerifiedBookEditions(hint,title).ToList();
+            if(verified.Count>0)hits=KeepEditionChoices(hits,verified);
             var possible=new[]{hint}.Where(EditionCandidate).Concat(hits.Where(m=>EditionCandidate(m) &&
                 (Data.Filled(m.BookWork) || Data.Filled(m.NeoWork)) && QueryExact(m,title))).ToList();
             var found=new List<MatchItem>();
@@ -273,7 +318,8 @@ namespace Journal
         {
             if(hint?.Kind!="书籍" || ReferenceKey(title)!=null)return new List<MatchItem>();
             var authors=BookCreditsForOrder(hint.Who);
-            bool Work(MatchItem m)=>HasOpenWork(m) && m.Key=="/ol/"+m.Ol;
+            bool Work(MatchItem m)=>HasOpenWork(m) && Is(m.Ol,@"^OL[1-9]\d{0,12}W$") &&
+                (m.Key=="/ol/"+m.Ol || m==hint && !EditionCandidate(m) && (m.Key?.StartsWith("/wd/")==true || m.Key?.StartsWith("/local/")==true));
             return new[]{hint}.Concat(hits).Where(m=>Work(m) && (m==hint && QueryExact(m,title) ||
                 QueryExact(m,title) && BookCredit(authors,m)))
                 .GroupBy(m=>m.Ol).Select(g=>g.First()).OrderByDescending(m=>m==hint)
@@ -281,15 +327,87 @@ namespace Journal
                 .ThenBy(m=>Is(m.Year,@"^\d{4}$") ? m.Year : "9999",StringComparer.Ordinal).Take(2).ToList();
         }
 
-        internal static async Task<List<MatchItem>> ExtraEditions(List<MatchItem> hits,MatchItem hint,string title,CancellationToken token)
+        // Request an edition filtered *inside* a known work. The first 20 unfiltered
+        // printings often omit every Chinese translation of a widely published book.
+        internal static MatchItem OpenChineseRecord(Json result,MatchItem parent)
         {
-            if(hint==null || !SearchAvailable("openlibrary.org") || hits.Count(EditionCandidate)>=6)return hits;
+            if(!HasOpenWork(parent) || !Is(parent.Ol,@"^OL[1-9]\d{0,12}W$"))return null;
+            foreach(var work in Rows(result,"docs").Where(w=>S(w,"key")=="/works/"+parent.Ol))
+            foreach(var row in Rows(Obj(work,"editions"),"docs"))
+            {
+                if(!Strings(row,"language").Any(code=>code=="chi" || code=="zho" || code=="zh"))continue;
+                var m=Edition(row,parent);
+                if(m==null || m.Name.Length>300)continue;
+                var numbers=Strings(row,"isbn").Select(EditionIsbn).Where(Data.Filled).Distinct().Take(2).ToList();
+                var years=Strings(row,"publish_year").Where(y=>Is(y,@"^[12]\d{3}$")).Distinct().Take(2).ToList();
+                var cover=S(row,"cover_i");
+                m.Isbn=numbers.Count==1 ? numbers[0] : null;
+                m.Year=years.Count==1 ? years[0] : null;
+                m.Publisher=string.Join("、",Strings(row,"publisher").Take(2));
+                m.Binding="中文版";
+                m.Original=First(parent.Original,parent.Name,m.Name);
+                // Some Chinese-language records use pinyin. Keep the actual printed
+                // title available and never present a romanization as a translation.
+                if(ChineseTitles.Chinese(m.Name))m.ChineseName=m.Name;
+                if(Is(cover,@"^[1-9]\d{0,11}$"))m.Pic="https://covers.openlibrary.org/b/id/"+cover+"-M.jpg";
+                return m;
+            }
+            return null;
+        }
+
+        internal static async Task<MatchItem> ChineseOpenEdition(MatchItem parent,CancellationToken t)
+        {
+            t.ThrowIfCancellationRequested();
+            if(!HasOpenWork(parent) || !Is(parent.Ol,@"^OL[1-9]\d{0,12}W$") || !SearchAvailable("openlibrary.org"))return null;
+            const string url="https://openlibrary.org/search.json?lang=zh&limit=1&fields=key,editions,editions.key,editions.title,"+
+                "editions.language,editions.isbn,editions.publisher,editions.publish_year,editions.cover_i&q=";
+            try
+            {
+                var data=await DirectoryJson(url+E("key:/works/"+parent.Ol+" language:chi"),t,6).ConfigureAwait(false);
+                t.ThrowIfCancellationRequested();
+                return OpenChineseRecord(data,parent);
+            }
+            catch { t.ThrowIfCancellationRequested(); return null; }
+        }
+
+        internal static async Task<List<MatchItem>> ExtraEditions(List<MatchItem> hits,MatchItem hint,string title,CancellationToken token,
+            Action<List<MatchItem>> early=null)
+        {
+            if(hint==null || !SearchAvailable("openlibrary.org"))return hits;
             var seeds=OpenEditionSeeds(hits,hint,title);
             if(seeds.Count==0)return hits;
-            var pages=await Task.WhenAll(seeds.Select(seed=>Within(12,token,ct=>Editions(seed,0,ct)))).ConfigureAwait(false);
-            token.ThrowIfCancellationRequested();
-            var ids=new HashSet<string>(hits.Select(m=>m.Key));
-            return hits.Concat(pages.SelectMany(p=>p).Where(m=>ids.Add(m.Key))).ToList();
+            var translations=hits.Where(m=>EditionCandidate(m) && (ChineseTitles.Chinese(m.Name) || m.Binding=="中文版") &&
+                RelatedBook(hint,m)).Take(6).Count();
+            if(translations>=6)return hits;
+            async Task<List<MatchItem>> Chinese()
+            {
+                var match=await ChineseOpenEdition(seeds[0],token).ConfigureAwait(false);
+                return match==null ? new List<MatchItem>() : new List<MatchItem>{match};
+            }
+            // Up to two ordinary first pages plus one language-filtered request.
+            // Publish completed results without waiting for a slower sibling.
+            var pending=new List<Task<List<MatchItem>>>();
+            if(translations==0)pending.Add(Chinese());
+            pending.AddRange(seeds.Select(seed=>Within(10,token,ct=>Editions(seed,0,ct))));
+            while(pending.Count>0)
+            {
+                var first=await Task.WhenAny(pending).ConfigureAwait(false);
+                pending.Remove(first);
+                var page=await first.ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                if(page.Count==0)continue;
+                hits=KeepEditionChoices(hits,page);
+                early?.Invoke(hits);
+            }
+            return hits;
+        }
+
+        internal static async Task<byte[]> PublicationThumbnail(MatchItem m,bool online,CancellationToken t)
+        {
+            if(online && (IsbnEdition(m) || OpenEdition(m)) && !DoubanBook(m) && !Data.Filled(m.Pic) &&
+                EditionIsbn(m.Isbn)!=null && PublicOptions.Enabled("covers.openlibrary.org"))
+                return (await BookEditionCover(m,t).ConfigureAwait(false)).Bytes;
+            return await BookThumbnail(m,online,t).ConfigureAwait(false);
         }
 
         // Match siblings by the catalog work identifier. A title alone is ambiguous.
@@ -339,7 +457,7 @@ namespace Journal
         internal static async Task<List<MatchItem>> BookFamily(MatchItem seed,CancellationToken t)
         {
             if(!EditionCandidate(seed))return new List<MatchItem>();
-            if(OpenEdition(seed))return new List<MatchItem>{seed};
+            if(OpenEdition(seed) || IsbnEdition(seed) && !DoubanBook(seed))return new List<MatchItem>{seed};
             var found=await NeoFamily(seed,t).ConfigureAwait(false);
             return new[]{seed}.Concat(found).GroupBy(EditionId).Select(g=>g.First()).ToList();
         }

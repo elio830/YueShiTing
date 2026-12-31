@@ -88,7 +88,9 @@ namespace Journal
                 html.Append("<article id='w").Append(w.Id).Append("'><h2>").Append(H(w.Title)).Append("</h2><small>").Append(H(w.Kind+" · "+w.Creator)).Append("</small>");
                 foreach(var e in new[]{Experience.Current(w)}.Concat((w.Experiences??new List<Experience>()).AsEnumerable().Reverse()))
                 {
-                    html.Append("<section><p><small>体验时间：").Append(H(Experience.TimeLabel(e.Date))).Append(" · 记录于 ").Append(H(Experience.When(e.RecordedAt ?? e.RecordedOn))).Append("</small></p><p>我的评分：").Append(H(Data.ScoreText(e.Score))).Append("</p><h3>").Append(H(e.Impression)).Append("</h3><p>").Append(H(e.Notes)).Append("</p>");
+                    html.Append("<section><p><small>");
+                    if(e.Cinema) html.Append(H(CinemaVisit.Label(e.Cinema,e.ReRelease))).Append(" · ");
+                    html.Append("体验时间：").Append(H(Experience.TimeLabel(e.Date))).Append(" · 记录于 ").Append(H(Experience.When(e.RecordedAt ?? e.RecordedOn))).Append("</small></p><p>我的评分：").Append(H(Data.ScoreText(e.Score))).Append("</p><h3>").Append(H(e.Impression)).Append("</h3><p>").Append(H(e.Notes)).Append("</p>");
                     foreach(var file in e.Attachments??new List<JournalAttachment>())
                     {
                         var url=Uri.EscapeDataString(Path.GetFileName(folder))+"/"+file.File;

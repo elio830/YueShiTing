@@ -53,8 +53,8 @@ namespace Journal {
         var seen=new HashSet<string>();
         foreach(var row in rows){
             if(!Arr(row,"author_key").OfType<string>().Select(AuthorKey).Any(authors.Contains))continue;
-            var m=OpenLibraryWork(row);if(m==null || !seen.Add(m.Ol))continue;
-            var p=Pick.From(m);var n=Num(S(row,"ratings_average"));
+            var m=OpenLibraryWork(row);if(m==null || !seen.Add(m.Ol) || m.Name=="__None__")continue;
+            var p=Pick.From(m);AttachBookName(p);var n=Num(S(row,"ratings_average"));
             if(n>0 && n<=5)p.Initial=new Rating{Site="Open Library",Url=m.Page,Date=Data.Today,Value=decimal.Round(n.Value,2),Scale=5,Votes=Count(S(row,"ratings_count"))};
             page.Rows.Add(p);
         }

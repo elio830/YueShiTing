@@ -136,12 +136,15 @@ namespace Journal
                 return Data.Filled(p.Local) ? p.Local : p.Title;
             if (Chinese(p.Item?.ChineseName) && (p.ReferenceTitle || !Chinese(p.Local)))
                 return p.Item.ChineseName;
-            if (Chinese(p.Local) || p.PublishedLocalTitle && Data.Filled(p.Local))
-                return p.ReferenceTitle ? Reference(p.Local) : p.Local;
+            if (!p.ReferenceTitle && (Chinese(p.Local) || p.PublishedLocalTitle && Data.Filled(p.Local)))
+                return p.Local;
             if (Chinese(p.Title))
                 return p.Title;
             string k = Identity(p);
             if (originals.TryGetValue(k, out var known)) return known;
+            var indexed = p.Kind=="影视" ? Catalog.LocalFilmTitle(p) : Catalog.BookTitle(p);
+            if (indexed != null) return indexed;
+            if (p.ReferenceTitle && Chinese(p.Local)) return Reference(p.Local);
             var exact = BuiltName(p);
             if (exact != null) return exact;
             string tr = cached.GetOrAdd(k, _ =>
@@ -168,7 +171,23 @@ namespace Journal
             return tr.Length > 0 ? tr : null;
         }
 
-        public static string Caption(Pick p) => Known(p) ?? (Data.Filled(p.Local) ? p.Local : p.Title);
+        internal static string Suggested(Pick p)
+        {
+            var text = Catalog.TitleHint(p);
+            return text == null ? null : Reference(text);
+        }
+        // Filtering a whole directory must not start network or disk lookups for every row.
+        internal static string SearchName(Pick p)
+        {
+            if(p.Kind=="音乐")return null;
+            string key=Identity(p);
+            if(originals.TryGetValue(key,out var found))return found;
+            if(cached.TryGetValue(key,out var saved) && Data.Filled(saved))return saved.Replace("（参考译名）","");
+            if(Chinese(p.Local))return p.Local;
+            var anchored=p.Kind=="影视" ? Catalog.LocalFilmTitle(p) : Catalog.BookTitle(p);
+            return anchored ?? Catalog.TitleHint(p);
+        }
+        public static string Caption(Pick p) => Known(p) ?? Suggested(p) ?? (Data.Filled(p.Local) ? p.Local : p.Title);
         // A hand-entered title, even when it looks like a published work, is
         // private. A generic list URL does not establish a public catalog item.
         internal static bool PublicTitle(Pick p) =>
@@ -192,7 +211,7 @@ namespace Journal
                 if (known != null)
                     return known;
                 DateTime after;
-                if (retry.TryGetValue(k, out after) && after > DateTime.UtcNow)
+                if (!explicitPublicTitle && retry.TryGetValue(k, out after) && after > DateTime.UtcNow)
                     return null;
                 var z = await Catalog.EditionName(p, t).ConfigureAwait(false);
                 if (Chinese(z) && z.Length <= 300)
@@ -256,7 +275,7 @@ namespace Journal
                     var z = online ? await Get(p, mine.Token) : Known(p);
                     if (!mine.IsCancellationRequested)
                     {
-                        b.Text = Known(p) ?? z ?? (p.Title + "（暂无中文译名）");
+                        b.Text = Known(p) ?? z ?? Suggested(p) ?? p.Title;
                         SourceHint();
                     }
                 }
@@ -279,29 +298,28 @@ namespace Journal
     {
         internal static async Task<string> EditionName(Pick p, CancellationToken t)
         {
+            if (p.Kind=="影视") return await FilmTitleById(p,t).ConfigureAwait(false);
             var id = First(p.Item?.Wikidata, G(p.Url, @"^https://www\.wikidata\.org/wiki/(Q\d+)$"));
-            if (Is(id, @"^Q[1-9]\d{0,12}$"))
+            if (Is(id, @"^Q[1-9]\d{0,12}$") && PublicOptions.Enabled("www.wikidata.org"))
+            try
             {
                 var wd = (await Wd(new[] { id }, t).ConfigureAwait(false)).FirstOrDefault(x => S(x, "id") == id);
                 if (wd != null && (!Data.Filled(p.Imdb) || Claims(wd, "P345").Contains(p.Imdb)))
                 {
                     var labels = Obj(wd, "labels");
-                    var label = new[]
-                    {
-                        "zh-hans",
-                        "zh"
-                    }.Select(l => S(Obj(labels, l), "value")).FirstOrDefault(ChineseTitles.Chinese);
+                    var label = new[] { "zh-hans", "zh-cn", "zh", "zh-hant", "zh-tw", "zh-hk" }.Select(l => S(Obj(labels, l), "value")).FirstOrDefault(ChineseTitles.Chinese);
                     if (label != null)
                         return label;
                 }
             }
+            catch { t.ThrowIfCancellationRequested(); } // An unavailable WD label must not suppress an independent edition lookup.
 
             var work = First(G(p.Url, @"^https://openlibrary\.org/works/(OL\d+W)$"), p.Item?.Ol);
             if (p.Kind != "书籍" || !Is(work, @"^OL\d+W$"))
                 return null;
-            var j = await Get("https://openlibrary.org/search.json?lang=zh&limit=1&fields=key,editions,editions.title,editions.language&q=" + E("key:/works/" + work), t).ConfigureAwait(false);
-            var doc = Rows(j, "docs").FirstOrDefault(r => S(r, "key") == "/works/" + work);
-            return Rows(Obj(doc, "editions"), "docs").Where(r => Arr(r, "language").OfType<string>().Any(l => l == "chi" || l == "zho" || l == "zh")).Select(r => S(r, "title")).FirstOrDefault(ChineseTitles.Chinese);
+            var parent = p.Item ?? new MatchItem { Kind="书籍", Name=p.Title, Who=p.By, Key="/ol/"+work, Ol=work };
+            var edition = await ChineseOpenEdition(parent,t).ConfigureAwait(false);
+            return ChineseTitles.Chinese(edition?.Name) ? edition.Name : null;
         }
     }
 }

@@ -79,6 +79,8 @@ namespace Journal {
                     var fields=line.Split(creditColumns);
                     if(fields.Length<6)continue;
                     var title=MissingBookLabel(h,fields)?fields[4]:First(fields[5],fields[4]);
+                    if(h.Kind=="影视" && !ChineseTitles.Chinese(title))
+                        title=First(SupplementalFilmName(fields[2]),title);
                     if(!Data.Filled(title))continue;
                     sample.Examples+=(sample.Count==0?"":"、")+"《"+title+"》";
                 }
@@ -125,6 +127,9 @@ namespace Journal {
                     entry.DirectoryAliases=a[6].Split('|').Where(Data.Filled).Distinct().ToArray();
                 if(MissingBookLabel(h,a))
                     entry.DirectoryAliases=WorkAliases(entry).Concat(new[]{a[5]}).Distinct().ToArray();
+                if(h.Kind=="书籍") AttachBookName(entry);
+                if(h.Kind=="影视") AttachFilmName(entry);
+                if(h.Kind!="音乐") AttachTitleHint(entry);
                 works.Add(entry);
             }
         }

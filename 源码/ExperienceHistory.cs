@@ -55,7 +55,9 @@ namespace Journal
                     int entryIndex = count - offset - 1;
                     var entry = work.Experiences[entryIndex];
                     bool focused = entryIndex == selected;
-                    var indicator = $"第{entryIndex + 1}次" + (focused ? "  ·  来自足迹" : "");
+                    var indicator = $"第{entryIndex + 1}次" +
+                        (entry.Cinema ? "  ·  "+CinemaVisit.Label(entry.Cinema,entry.ReRelease) : "") +
+                        (focused ? "  ·  来自足迹" : "");
                     var time = "体验于 " + Experience.TimeLabel(entry.Date) + "  ·  记录于 " +
                         Experience.When(entry.RecordedAt ?? entry.RecordedOn);
                     var label = T(indicator, 13, GreenText, true);

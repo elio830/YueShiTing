@@ -404,7 +404,7 @@ namespace Journal
             else if (kind=="影视" && genres.Any(g=>Is(g,@"(?i)^(Documentary|纪录片|紀錄片)$"))) m.Form="纪录片";
             if (kind != "音乐")
             {
-                var zh = Rows(d, "localized_title").Where(a => Is(S(a, "lang"), @"(?i)^zh(?:[-_].*)?$") && ChineseTitles.Chinese(S(a, "text"))).OrderBy(a => Is(S(a, "lang"), @"(?i)hans|[-_]cn$") ? 0 : S(a, "lang") == "zh" ? 1 : 2).FirstOrDefault();
+                var zh = Rows(d, "localized_title").Where(a => Is(S(a, "lang"), @"(?i)^zh(?:[-_].*)?$") && ChineseTitles.Chinese(S(a, "text"))).OrderBy(a => kind=="影视" ? FilmLanguageRank(S(a,"lang")) : Is(S(a, "lang"), @"(?i)hans|[-_]cn$") ? 0 : S(a, "lang") == "zh" ? 1 : 2).FirstOrDefault();
                 m.ChineseName = S(zh, "text");
             }
 

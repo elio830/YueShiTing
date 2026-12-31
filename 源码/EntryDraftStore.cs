@@ -16,10 +16,11 @@ namespace Journal
     sealed class EntryDocument
     {
         [DataMember] internal string Mode, Title, Kind, Creator, Form, Date, Score, Impression, Notes;
+        [DataMember(EmitDefaultValue = false)] internal bool Cinema, ReRelease;
         [DataMember] internal List<JournalAttachment> Media;
         [DataMember] internal string[] Pending;
         internal string PreviewRoot; // runtime only, never serialized
-        internal string[] Fields => new[] { Title, Kind, Creator, Form, Date, Score, Impression, Notes };
+        internal string[] Fields => new[] { Title, Kind, Creator, Form, Date, Score, Impression, Notes, Cinema ? "1" : null, ReRelease ? "1" : null };
     }
 
     // Per user and per library, outside both the journal and the attachment store. Only

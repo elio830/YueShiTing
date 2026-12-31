@@ -12,9 +12,34 @@ namespace Journal
     {
         internal const string ChartUnmatched = "尚未核实平台条目，可点「换个版本」核对候选";
         internal const int DirectoryLookupVersion = 1;
-        internal static bool BookWorkDirectory(MatchItem m) => m?.Kind == "书籍" &&
+        internal static bool BookWorkDirectory(MatchItem m) => m?.Kind == "书籍" && m.Key!=null &&
             !Data.Filled(m.Douban) && !Data.Filled(m.Isbn) &&
             (m.Key.StartsWith("/local/") || m.Key.StartsWith("/wd/") || m.Key.StartsWith("/ol/") && m.Key.EndsWith("W"));
+        // Work-level entries may have a translated display name but no publication.
+        // Keep identifiers and the original title intact when searching Chinese editions.
+        internal static MatchItem BookLookupSeed(Pick pick)
+        {
+            var seed=ChartSeed(pick);
+            seed.Who=First(seed.Who,pick.By);
+            var translated=BookTitle(pick);
+            if(!Data.Filled(translated) && !pick.ReferenceTitle && ChineseTitles.Chinese(pick.Local))translated=pick.Local;
+            if(!Data.Filled(translated))
+            {
+                // Reuse a Chinese label resolved after this card was created.
+                // Reference translations never establish edition identity.
+                var resolved=ChineseTitles.Known(pick);
+                if(ChineseTitles.Chinese(resolved) && !resolved.EndsWith("（参考译名）",StringComparison.Ordinal))
+                    translated=resolved;
+            }
+            if(pick.ReferenceTitle && Data.Filled(pick.Title))
+            {
+                if(seed.Name==pick.Local)seed.Name=pick.Title;
+                if(seed.ChineseName==pick.Local)seed.ChineseName=null;
+            }
+            if(Data.Filled(translated))seed.ChineseName=translated;
+            return seed;
+        }
+
         internal static MatchItem ChartSeed(Pick pick)
         {
             var m = WithListLink(pick, Data.Copy(pick.Item ?? ChartItem(pick) ?? LocalItem(pick)));

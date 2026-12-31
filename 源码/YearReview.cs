@@ -17,7 +17,7 @@ using static Journal.UI;
 namespace Journal
 {
     // The summary window uses existing personal observations only. It never starts a lookup.
-    static class YearReview
+    static partial class YearReview
     {
         internal static string Title(TrailSummary s) => "我的" + (s.Kind ?? "书影音") + "年报";
         internal static string Number(decimal? d) => d.HasValue ?
@@ -28,7 +28,7 @@ namespace Journal
         internal static string Delta(decimal amount) => amount == 0 ? "持平" : Math.Abs(amount) < 0.01m ?
             (amount < 0 ? "低" : "高") + "不足0.01" : (amount < 0 ? "−" : "+") + Number(Math.Abs(amount));
 
-        internal static IEnumerable<KeyValuePair<string, string>> Chapters(TrailSummary s, bool names)
+        internal static IEnumerable<KeyValuePair<string, string>> Chapters(TrailSummary s, bool names, CinemaYear cinema = null)
         {
             var y = s.Timeline.Single();
             string subject = s.Kind == "书籍" ? "本书" : s.Kind == "影视" ? "部影视作品" :
@@ -43,6 +43,14 @@ namespace Journal
             yield return Pair("这一年", text);
             if (s.Kind == null)
                 yield return Pair("书影音", $"书籍{s.KindCounts[0]}部，影视{s.KindCounts[1]}部，音乐{s.KindCounts[2]}部。");
+            // A recording-year selection cannot identify when a film was seen.
+            // The interactive report passes a separate visit-year snapshot.
+            if (s.Kind == null || s.Kind == "影视")
+            {
+                if (cinema == null && s.ByExperience) cinema = new CinemaYear(s.Entries, s.Year);
+                if (cinema != null && cinema.Year == s.Year && cinema.Rows.Length > 0)
+                    yield return Pair("年度影院总结", cinema.Chapter);
+            }
             if (s.Year > 1 && s.PreviousCount > 0)
             {
                 int change = s.Entries.Length - s.PreviousCount;
@@ -97,7 +105,7 @@ namespace Journal
         static KeyValuePair<string, string> Pair(string title, string text) =>
             new KeyValuePair<string, string>(title, text);
 
-        internal static void Open(Window owner, List<TrailEntry> entries, TrailSummary current)
+        internal static void Open(Window owner, List<TrailEntry> entries, TrailSummary current, Action<TrailEntry> open = null)
         {
             var years = current.Years.Where(y => y > 0).ToArray();
             if (years.Length == 0) return;
@@ -122,7 +130,16 @@ namespace Journal
             var export = Small("导出年报…", null);
             export.ToolTip = "保存可以离线打开的HTML年报";
             export.IsEnabled = false;
-            var actions = H(year, Gap(kind, 7), Gap(export, 10), Gap(close, 7));
+            var cinema = Small("影院年报", () =>
+            {
+                if (year.SelectedIndex < 0) return;
+                var selected = ShowCinema(window, entries, years[year.SelectedIndex]);
+                if (selected == null) return;
+                window.Close();
+                OpenVisit(owner, selected, open);
+            });
+            cinema.ToolTip = "按实际观影日期回看这一年的影院片单和重映场次";
+            var actions = H(year, Gap(kind, 7), Gap(cinema, 9), Gap(export, 7), Gap(close, 7));
             Desk.DockTop(root, Gap(Ends(heading, actions), 0, 0, 0, 13));
             var body = Columns("42*", "16", "58*");
             var detail = V();
@@ -149,6 +166,7 @@ namespace Journal
             root.Children.Add(footer);
             root.Children.Add(body);
             TrailSummary view = null;
+            CinemaYear cinemaView = null;
             BitmapSource image = null;
             CancellationTokenSource job = null;
             bool closed = false, expanded = false;
@@ -183,6 +201,7 @@ namespace Journal
                     int y = years[year.SelectedIndex];
                     string k = kind.SelectedIndex == 0 ? null : Val(kind);
                     view = null;
+                    cinemaView = null;
                     export.IsEnabled = show.IsEnabled = false;
                     choices = Array.Empty<YearPoster.Listing>();
                     show.ItemsSource = new[] { anonymous };
@@ -194,6 +213,8 @@ namespace Journal
                     var data = current.Year == y && current.Kind == k ? current :
                         await Task.Run(() => new TrailSummary(entries, current.ByExperience, y, k, token, current.JoinCredits), token);
                     if (closed || job != pending || pending.IsCancellationRequested) return;
+                    if (k == null || k == "影视")
+                        cinemaView = new CinemaYear(entries, y);
                     if (data.Entries.Length == 0)
                     {
                         status.Text = "这个年份和类别没有记录。请切换年份或类别。";
@@ -206,7 +227,7 @@ namespace Journal
                     view = data;
                     export.IsEnabled = true;
                     detail.Children.Add(Gap(T($"{y}  /  {k ?? "书影音"}  ·  按{view.Basis}", 13, GreenText, true), 0, 3, 0, 9));
-                    foreach (var chapter in Chapters(view, true))
+                    foreach (var chapter in Chapters(view, true, cinemaView))
                     {
                         var p = T(chapter.Value, 14, Ink);
                         p.LineHeight = 24;
@@ -251,6 +272,7 @@ namespace Journal
             {
                 if (view == null) return;
                 var snapshot = view;
+                var visits = cinemaView;
                 var menu = new ContextMenu { PlacementTarget = export, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
                 void Choice(string label, bool names)
                 {
@@ -263,7 +285,7 @@ namespace Journal
                             var dialog = new SaveFileDialog { Filter = "HTML 年度报告 (*.html)|*.html", DefaultExt = ".html",
                                 AddExtension = true, FileName = snapshot.Year + "年 · " + Title(snapshot) + (names ? "（含名称）" : "（仅统计）") + ".html" };
                             if (dialog.ShowDialog(window) != true) return;
-                            ReportDocument.Save(snapshot, names, dialog.FileName);
+                            ReportDocument.Save(snapshot, names, dialog.FileName, visits);
                             status.Text = "已导出" + (names ? "含作品和创作者名称的年报" : "仅含汇总数据的年报") + "，可离线打开。";
                         }
                         catch (Exception ex) { status.Text = "导出失败，" + ex.Message; }

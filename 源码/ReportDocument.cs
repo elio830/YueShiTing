@@ -11,13 +11,13 @@ namespace Journal
     // the short ranked lists are written. There is no hidden source library or script.
     static class ReportDocument
     {
-        internal static void Save(TrailSummary summary, bool names, string path)
+        internal static void Save(TrailSummary summary, bool names, string path, CinemaYear cinema = null)
         {
-            var bytes = new UTF8Encoding(false).GetBytes(Html(summary, names));
+            var bytes = new UTF8Encoding(false).GetBytes(Html(summary, names, cinema));
             Data.AtomicExport(path, file => file.Write(bytes, 0, bytes.Length), ".html");
         }
 
-        internal static string Html(TrailSummary s, bool names)
+        internal static string Html(TrailSummary s, bool names, CinemaYear cinema = null)
         {
             var y = s.Timeline.Single();
             string Encode(string value) => WebUtility.HtmlEncode(value);
@@ -67,7 +67,7 @@ namespace Journal
                 }
                 html.Append("</section>");
             }
-            foreach (var chapter in YearReview.Chapters(s, names))
+            foreach (var chapter in YearReview.Chapters(s, names, cinema))
             {
                 if (chapter.Key == "我与大众评分") { Comparison(); continue; }
                 Chapter(chapter.Key, chapter.Value);

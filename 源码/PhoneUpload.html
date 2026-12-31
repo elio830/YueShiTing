@@ -1,96 +1,298 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<html lang="zh-CN"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>手机传入 · 阅视听</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#f6f5ee;color:#1d3835;font:16px/1.55 system-ui,sans-serif}main{max-width:520px;margin:auto;padding:26px 20px 40px}
-header{display:flex;align-items:center;gap:9px;font-size:17px;font-weight:650}header i{display:flex;align-items:center;justify-content:center;width:33px;height:33px;border-radius:10px;background:#245948;color:#fff;font:21px serif}
-#state{font-size:13px;font-weight:500;margin-left:auto;color:#386950;background:#e4eddf;border-radius:19px;padding:5px 11px}h1{font-size:28px;line-height:1.32;letter-spacing:-.7px;margin:34px 0 8px}p{margin:0 0 21px;font-size:14px;color:#51645c}
-section{border-radius:19px;padding:18px;background:#fffffc;border:1px solid #dfe4d8}
-button{display:block;width:100%;font:inherit;font-weight:650;color:#fff;background:#245948;padding:14px 8px;border:0;border-radius:12px;cursor:pointer}
-button:disabled{opacity:.55}button:active{transform:scale(.98)}#choose{background:#e5eee3;color:#245948}small{display:block;color:#5d6c62;margin:13px 1px 0;font-size:12px}#queue{padding:0;margin:0;list-style:none}li{display:flex;align-items:center;gap:11px;border-top:1px solid #edf0e9;padding:13px 0}li:first-child{border:0}li img,li b{flex:none;width:52px;height:58px;object-fit:contain;border-radius:7px;background:#eeefe8;display:grid;place-items:center;font-size:12px}li div{flex:1;min-width:0}li strong{display:block;font-size:14px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}li span{display:block;color:#536759;font-size:12px;overflow-wrap:anywhere}li button{width:42px;background:none;color:#a44b29;font-size:13px;padding:12px 0}progress{width:100%;height:7px;accent-color:#32624a}.err{color:#ac411b!important}#hint{margin:15px 1px 0}#send{margin-top:7px}[hidden]{display:none!important}footer{margin-top:25px;font-size:12px;color:#637268}footer strong{display:block;color:#375447;font-size:13px;margin-bottom:4px}
-</style></head><body><main>
-<header><i>阅</i>阅视听<span id="state">连接中…</span></header>
+*{box-sizing:border-box}
+:root{--paper:#f6f5ee;--card:#fffffc;--ink:#1d3835;--muted:#50645b;--green:#245948;--soft:#e5eee3;--line:#dfe4d8;--rust:#9d401f;--warm:#f8eade;--on:#fff}
+@media(prefers-color-scheme:dark){
+  :root{--paper:#162320;--card:#202f2b;--ink:#f6f4eb;--muted:#b7cbc0;--green:#98d6bd;--soft:#2a4940;--line:#39524b;--rust:#ffb692;--warm:#483229;--on:#112c23}
+}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+main{max-width:520px;margin:auto;padding:24px 18px 36px;padding-bottom:calc(36px + env(safe-area-inset-bottom))}
+header{display:flex;align-items:center;gap:9px;font-size:17px;font-weight:650}
+header i{display:grid;place-items:center;width:33px;height:33px;border-radius:10px;background:var(--green);color:var(--on);font:21px serif}
+#state{margin-left:auto;background:var(--soft);color:var(--green);font-size:13px;font-weight:500;border-radius:20px;padding:5px 11px}
+#state.err{background:var(--warm)}
+h1{font:700 26px/1.4 serif;margin:26px 0 7px;letter-spacing:-.6px}
+p{margin:0 0 18px;font-size:14px;color:var(--muted)}
+section,#notice{border-radius:17px;padding:16px;background:var(--card);border:1px solid var(--line)}
+#notice{background:var(--warm);border:none;color:var(--rust);margin:0 0 14px;font-size:14px}
+#pair{display:block;font:bold 29px/1.5 ui-monospace,monospace;letter-spacing:.14em}
+#limits{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 8px;color:var(--green);font-weight:600;font-variant-numeric:tabular-nums}
+#capacity{color:var(--rust)}
+#refresh{background:var(--soft);color:var(--green);margin-top:10px;font-size:14px}
+#notice button{background:var(--card);color:var(--rust);padding:10px;margin-top:12px}
+button{display:block;width:100%;font:inherit;font-weight:650;color:var(--on);background:var(--green);padding:13px 6px;border:0;border-radius:11px;cursor:pointer}
+button:disabled{opacity:.56;cursor:default}
+button:active:not(:disabled){transform:scale(.98)}
+#choose{background:var(--soft);color:var(--green)}
+small{display:block;color:var(--muted);margin:12px 0 0;font-size:12px}
+#queue{padding:0;margin:0;list-style:none}
+li{display:flex;align-items:center;gap:10px;border-top:1px solid var(--line);padding:12px 0}
+li:first-child{border:0}
+li img,li b{flex:none;width:46px;height:54px;object-fit:contain;border-radius:7px;background:var(--paper);display:grid;place-items:center;font-size:12px}
+li div{flex:1;min-width:0}
+li strong{display:block;font-size:14px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+li span{display:block;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+li button{width:42px;background:none;color:var(--rust);font-size:13px;padding:12px 0}
+progress{width:100%;height:7px;accent-color:var(--green)}
+.err{color:var(--rust)!important}
+#hint{margin:15px 1px 0}
+#send{margin-top:7px}
+[hidden],#hint:empty{display:none!important}
+footer{margin-top:24px;font-size:12px;color:var(--muted)}
+footer strong{display:block;color:var(--ink);font-size:13px;margin-bottom:4px}
+</style></head>
+<body><main>
+<header><i aria-hidden="true">阅</i>阅视听<span id="state" role="status">连接中…</span></header>
 <h1>传到电脑上的手记</h1>
-<p>选好照片和短视频，传过去就能在电脑上预览。</p>
+<p>选好照片或短视频，传完后在电脑上保存。</p>
+<div id="notice" hidden>
+  <strong id="pair" hidden></strong>
+  <div id="reason" aria-live="polite"></div>
+  <button id="retry" hidden>重新连接</button>
+</div>
 <section>
-<input type="file" id="files" multiple accept="image/*,video/*" hidden>
-<button id="choose" disabled>＋ 选择照片或视频</button>
-<small>最多 12 个附件，图片每张 20 MB 以内，视频每个 100 MB 以内。</small>
-<ul id="queue"></ul>
-<button id="send" hidden>传到电脑</button>
+  <input type="file" id="files" multiple accept="image/*,video/*" hidden>
+  <button id="choose" disabled>＋ 选择照片或视频</button>
+  <small id="limits"><span id="slots"></span><span id="validity" hidden></span></small>
+  <small>每张图片≤20 MB · 每个视频≤100 MB</small>
+  <small id="capacity" aria-live="polite" hidden></small>
+  <button id="refresh" hidden>刷新剩余名额</button>
+  <ul id="queue"></ul>
+  <button id="send" hidden>传到电脑</button>
 </section>
 <p id="hint" aria-live="polite"></p>
-<footer><strong>只传到当前打开的手记</strong>请保持此页面打开，传完后在电脑上保存手记。局域网直传不加密，请使用可信的 Wi-Fi 或个人热点。</footer>
+<footer><strong>只传到当前打开的手记</strong>请保持此页面打开。局域网直传未加密，请使用可信的Wi-Fi或个人热点。</footer>
 </main>
 <script>
 'use strict';
 const el=id=>document.getElementById(id);
-const key=location.hash.slice(1), choose=el('choose'),files=el('files'),queue=el('queue'),send=el('send'),hint=el('hint');
-let rows=[],busy=false,connected=false;
-function msg(text,error=false){hint.textContent=text;hint.className=error?'err':''}
+const key=location.hash.slice(1), state=el('state'), notice=el('notice'), retry=el('retry');
+const choose=el('choose'), files=el('files'), queue=el('queue'), send=el('send'), hint=el('hint');
+const slots=el('slots'), capacity=el('capacity'), refresh=el('refresh');
+let rows=[], busy=false, connected=false, checking=false, terminal=false, remaining=null;
+let retries=0, retryTimer, lastCheck=0, pairUntil=0, deadline=0, tick;
+const pair=el('pair'), validity=el('validity');
+function msg(text,error=false){hint.textContent=text; hint.className=error?'err':''}
 function request(file,progress){
   return new Promise(resolve=>{
     const x=new XMLHttpRequest();
-    x.open(file?'POST':'GET',file?'/media':'/ready');
-    x.timeout=file?300000:7000;
+    const path=file?'/media':'/ready';
+    x.open(file?'POST':'GET',path);
+    x.timeout=file?300000:6000;
     x.setRequestHeader('X-Session',key);
-    if(file){ x.setRequestHeader('X-Filename',encodeURIComponent(file.name));x.upload.onprogress=e=>{if(e.lengthComputable)progress(Math.round(e.loaded*100/e.total))}; }
-    x.onload=()=>resolve({ok:x.status===200,text:x.responseText||'请重新扫码'});
-    x.onerror=x.ontimeout=x.onabort=()=>resolve({ok:false,text:'连接中断，请重试或重新扫码'});
+    if(file){
+      x.setRequestHeader('X-Filename',encodeURIComponent(file.name));
+      x.upload.onprogress=e=>{if(e.lengthComputable)progress(Math.round(e.loaded*100/e.total))};
+    }
+    const failed=()=>resolve({status:0,text:'连接中断，请先在电脑上核对文件。'});
+    x.onerror=x.ontimeout=x.onabort=failed;
+    x.onload=()=>{
+      const text=x.responseText;
+      if(x.status===403||x.status===410){
+        resolve({status:x.status,text}); return;
+      }
+      if((x.responseURL && x.responseURL!==location.origin+path) ||
+         (x.status===200 && (file?text!=='已加入电脑草稿':text!=='ok')) ||
+         !/^text\/plain\b/i.test(x.getResponseHeader('Content-Type')||'')){
+        failed(); return;
+      }
+      const free=x.getResponseHeader('X-Remaining-Slots');
+      resolve({status:x.status,text,slots:/^(?:[0-9]|1[0-2])$/.test(free)?Number(free):null,
+        seconds:Number(x.getResponseHeader('X-Remaining-Seconds'))});
+    };
     x.send(file||null);
   });
 }
+function pending(){return rows.filter(r=>!r.done&&!r.invalid)}
 function update(){
-  const pending=rows.filter(r=>!r.done&&!r.invalid).length;
-  send.hidden=!pending;send.disabled=busy;
-  if(!busy)send.textContent=(rows.some(x=>x.failed)?'重试传输':'传到电脑')+' · '+pending+' 个';
-  choose.disabled=busy||!connected;
+  const waiting=pending().length;
+  const count=Math.min(waiting,remaining===null?12:remaining);
+  slots.textContent=!connected||remaining===null?'最多12个附件':remaining?'还可传'+remaining+'个':'附件已满';
+  slots.className=connected&&remaining===0&&waiting?'err':'';
+  const full=connected&&remaining===0;
+  const overflow=connected&&waiting>count;
+  capacity.hidden=busy||(!full&&!overflow)||(full&&!waiting&&rows.some(r=>r.done));
+  capacity.textContent=full?'可在电脑上移除部分附件，再刷新剩余名额。':
+    overflow?'已选'+waiting+'个，本次只发送前'+count+'个。其余留在本页。':'';
+  refresh.hidden=busy||!full;
+  choose.hidden=!refresh.hidden;
+  refresh.disabled=checking;
+  send.hidden=terminal||(!count&&!busy); send.disabled=busy||!connected||checking||!count;
+  if(!busy)send.textContent=(pending().some(r=>r.failed)?'重试传输':'传到电脑')+' · '+count+' 个';
+  choose.disabled=busy||!connected||full||waiting>=12;
+  retry.disabled=checking||busy;
   for(const r of rows)r.remove.disabled=busy;
 }
+function status(label,reason='',final=false){
+  terminal=final;
+  if(final){clearTimeout(retryTimer); clearInterval(tick); connected=false}
+  validity.hidden=!connected||!deadline;
+  pair.hidden=true;
+  state.textContent=label; state.className=reason?'err':'';
+  notice.hidden=!reason;
+  el('reason').textContent=reason+(final&&pending().length?' 重新扫码后可能要重选未收到的文件。':'');
+  retry.hidden=final;
+  update();
+}
+function expired(){return deadline>0 && Date.now()>=deadline}
+function clock(){
+  if(expired()){
+    if(busy)validity.textContent='正在完成当前文件';
+    else status('已到期','请核对电脑已收到的文件。要继续传入，请在电脑上换码重扫。',true);
+    return;
+  }
+  const seconds=Math.ceil((deadline-Date.now())/1000);
+  if(deadline)validity.textContent='接收剩余 '+Math.floor(seconds/60)+':'+('0'+seconds%60).slice(-2);
+  if(connected && Date.now()-lastCheck>=15000)connect();
+}
+function waitForApproval(code){
+  connected=false;
+  if(!pairUntil)pairUntil=Date.now()+60000;
+  status('等待核对','电脑显示相同数字时，点“允许本次”。');
+  pair.textContent=code; pair.hidden=false; retry.hidden=true;
+  if(!document.hidden)retryTimer=setTimeout(connect,2000);
+}
+function disconnected(result){
+  connected=false;
+  if(result.status===403||result.status===410){
+    if(result.text.includes('请先在电脑允许')){
+      status('请重新扫码','请确认电脑还在接收，重新扫码并在电脑上允许连接。',true); return;
+    }
+    if(result.text==='连接无效')status('连接被拒绝','请用系统相机重新扫码，在手机浏览器中打开。',true);
+    else status('请重新扫码','这次配对已失效。请在电脑上重新开启“手机传入”，再扫描新码。',true);
+    return;
+  }
+  clearTimeout(retryTimer);
+  const again=retries<2 && !document.hidden;
+  const help=again?'正在尝试恢复连接。':'请确认电脑仍在接收、手机和电脑在同一网络。校园网或访客网络可能隔离设备，可让电脑连手机热点再扫码。';
+  status('暂未连上',help+(pending().length?' 本页恢复后可继续发送，重新扫码可能要重选。':''));
+  if(again)retryTimer=setTimeout(connect,[1300,3200][retries++]);
+}
+async function connect(){
+  if(busy||checking||terminal||document.hidden)return;
+  if(expired()){clock(); return}
+  if(pairUntil && Date.now()>=pairUntil){
+    status('核对超时','请在电脑上换个码，重新扫码后在1分钟内核对并允许连接。',true);
+    return;
+  }
+  if(!/^[A-Za-z0-9_-]{32}$/.test(key)){
+    status('地址不完整','扫码地址缺少有效的配对信息。请用系统相机重新扫码，或在电脑上点“复制地址”，用手机浏览器打开完整链接。',true);
+    return;
+  }
+  clearTimeout(retryTimer);
+  checking=true;
+  if(!connected&&!pairUntil){state.textContent='连接中…'; state.className=''}
+  update();
+  const result=await request(null).catch(()=>({status:0}));
+  checking=false;
+  if(terminal)return;
+  if(result.status===202 && /^[0-9]{4}$/.test(result.text)){waitForApproval(result.text); return}
+  if(result.status!==200){disconnected(result); return}
+  const resumed=!connected;
+  pairUntil=0; connected=true; retries=0; lastCheck=Date.now();
+  remaining=result.slots;
+  clearInterval(tick);
+  deadline=result.seconds>0?Date.now()+result.seconds*1000:0;
+  tick=setInterval(clock,1000); clock();
+  status('已连接');
+  if(resumed && pending().some(r=>r.failed))msg('已重新连接。核对电脑草稿后，可重试未完成的文件。');
+}
+retry.onclick=()=>{retries=0; connect()};
+refresh.onclick=connect;
+function resume(){
+  if(!document.hidden && (!connected||Date.now()-lastCheck>5000)){
+    retries=0; connect();
+  }
+}
+document.addEventListener('visibilitychange',resume);
+window.addEventListener('online',resume);
+window.addEventListener('pageshow',e=>{if(e.persisted)resume()});
 function discard(r){
-  if(r.url)URL.revokeObjectURL(r.url);r.li.remove();rows=rows.filter(x=>x!==r);
+  if(r.url)URL.revokeObjectURL(r.url);
+  r.li.remove(); rows=rows.filter(x=>x!==r);
 }
 function add(file){
-  const li=document.createElement('li'),box=document.createElement('div'),label=document.createElement('strong'),note=document.createElement('span'),bar=document.createElement('progress'),remove=document.createElement('button');
-  const video=/\.(mp4|mov|wmv)$/i.test(file.name),image=/\.(png|jpe?g|bmp|gif)$/i.test(file.name);
-  const invalid=!video&&!image?(/\.hei[cf]$/i.test(file.name)?'请在相册导出为 JPG 后重试':'请选 JPG、PNG、GIF、BMP、MP4、MOV 或 WMV'):!file.size?'文件为空':file.size>(video?100:20)*1048576?'文件太大，请缩小后重试':'';
-  const row={file,li,note,bar,remove,invalid};rows.push(row);
-  if(image&&!invalid){const img=new Image();img.src=row.url=URL.createObjectURL(file);li.appendChild(img)}
-  else{const b=document.createElement('b');b.textContent=video?'视频':'文件';li.appendChild(b)}
-  label.textContent=file.name;note.textContent=invalid||Math.max(0.01,file.size/1048576).toFixed(2)+' MB';
-  bar.max=100;bar.hidden=true;remove.textContent='移除';remove.onclick=()=>{discard(row);update()};
+  const li=document.createElement('li'), box=document.createElement('div'), label=document.createElement('strong');
+  const note=document.createElement('span'), bar=document.createElement('progress'), remove=document.createElement('button');
+  const video=/\.(mp4|mov|wmv)$/i.test(file.name), image=/\.(png|jpe?g|bmp|gif)$/i.test(file.name);
+  const invalid=!video&&!image?(/\.hei[cf]$/i.test(file.name)?'请在相册导出为JPG后重试':'请选JPG、PNG、GIF、BMP、MP4、MOV或WMV'):
+    !file.size?'文件为空':file.size>(video?100:20)*1048576?'文件太大，请缩小后重试':'';
+  const row={file,li,note,bar,remove,invalid}; rows.push(row);
+  if(image&&!invalid){
+    const img=new Image(); img.src=row.url=URL.createObjectURL(file); img.alt=''; li.appendChild(img);
+  }else{
+    const b=document.createElement('b'); b.textContent=video?'视频':'文件'; li.appendChild(b);
+  }
+  label.textContent=file.name;
+  note.textContent=invalid||Math.max(0.01,file.size/1048576).toFixed(2)+' MB';
+  bar.max=100; bar.hidden=true;
+  remove.textContent='移除'; remove.onclick=()=>{discard(row);update();msg('')};
   if(invalid)note.className='err';
-  box.append(label,note,bar);li.append(box,remove);queue.appendChild(li);
+  box.append(label,note,bar); li.append(box,remove); queue.appendChild(li);
 }
 choose.onclick=()=>files.click();
 files.onchange=()=>{
   if(busy||!files.files.length)return;
-  rows.filter(x=>x.done).forEach(discard);msg('');
-  for(const f of files.files){if(rows.length>=12){msg('一次最多选 12 个文件。',true);break}add(f)}
-  files.value='';update();
+  rows.filter(x=>x.done).forEach(discard); msg('');
+  for(const f of files.files){
+    if(rows.length>=12){msg('一次最多选12个文件，超出的请稍后再选。',true); break}
+    add(f);
+  }
+  files.value=''; update();
 };
 send.onclick=async()=>{
-  if(busy)return;
-  busy=true;update();msg('正在发送，请保持此页面打开。');
-  const pending=rows.filter(x=>!x.done&&!x.invalid);
-  let sent=0;
-  for(const r of pending){
-    send.textContent='正在传入 '+(pending.indexOf(r)+1)+' / '+pending.length;
-    r.note.className='';r.note.textContent='准备发送…';r.bar.hidden=false;r.bar.value=0;
-  const result=await request(r.file,p=>{r.bar.value=p;r.note.textContent=p===100?'正在检查文件…':'发送中 '+p+'%'}).catch(()=>({ok:false,text:'无法发送，请检查文件或重新扫码'}));
-    r.bar.hidden=true;r.note.textContent=result.text;r.done=result.ok;r.failed=!result.ok;
-    if(r.done){sent++;r.remove.hidden=true}else r.note.className='err';
-    if(!result.ok&&result.text.includes('重新扫码'))break;
+  if(busy||!connected||checking||remaining===0)return;
+  if(expired()){clock(); return}
+  busy=true; update(); msg('正在发送，请保持此页面打开。');
+  const batch=pending().slice(0,remaining===null?12:remaining);
+  for(let i=0;i<batch.length && connected && remaining!==0 && !expired();i++){
+    const r=batch[i];
+    send.textContent='正在传入 '+(i+1)+' / '+batch.length;
+    r.note.className=''; r.note.textContent='准备发送…'; r.bar.hidden=false; r.bar.value=0;
+    const result=await request(r.file,p=>{
+      r.bar.value=p; r.note.textContent=p===100?'等待电脑确认…':'发送中 '+p+'%';
+    }).catch(()=>({status:0,text:'请核对电脑是否已收到。'}));
+    r.bar.hidden=true;
+    const code=result.status;
+    r.duplicate=code===409 && result.text.includes('已经有这个文件');
+    r.done=code===200||r.duplicate;
+    r.failed=!r.done;
+    r.uncertain=!code;
+    if(r.done){
+      r.remove.hidden=true;
+      r.note.textContent=r.duplicate?'电脑已有，已跳过':'已加入电脑草稿';
+      if(result.slots!=null)remaining=result.slots;
+      else if(code===200 && remaining!==null)remaining=Math.max(0,remaining-1);
+      lastCheck=Date.now(); update();
+      continue;
+    }
+    r.note.className='err';
+    if(!code||code===403||code===410){
+      r.note.textContent='未确认，请核对电脑草稿';
+      disconnected(result); break;
+    }
+    if(code===409 && result.text.includes('附件已满')){
+      remaining=0; r.note.textContent='电脑附件已满，未传入'; break;
+    }
+    r.note.textContent=result.text||'未传入，请重试';
+    if([400,413,415].includes(code))r.invalid=true;
+    else break;
   }
-  busy=false;update();
-  const failed=rows.some(r=>!r.done);
-  msg('已传入 '+sent+' 个。'+(failed?'请检查未传入的文件。':'请回到电脑确认并保存手记。'),failed);
+  busy=false; update();
+  if(expired())clock();
+  const added=rows.filter(r=>r.done&&!r.duplicate).length;
+  const duplicate=rows.filter(r=>r.duplicate).length;
+  const pendingCheck=rows.filter(r=>r.uncertain).length;
+  const unsent=rows.length-added-duplicate-pendingCheck;
+  const summary=(added?'已传入'+added+'个文件。':'')+
+    (duplicate?'电脑已有'+duplicate+'个文件，已跳过。':'');
+  const issues=(pendingCheck?pendingCheck+'个未确认，请核对电脑草稿。':'')+
+    (unsent?unsent+'个未传入。':'');
+  msg(summary+(issues||'请在电脑上保存手记。'),!!issues);
 };
-async function connect(){
-  const r=/^[a-zA-Z0-9_-]{32}$/.test(key)&&await request(null).catch(()=>null);
-  connected=!!r&&r.ok;el('state').textContent=connected?'已连接':'未连接';
-  if(!connected)msg('请确认手机和电脑在同一网络，回到电脑重新扫码。',true);
-  update();
-}
 connect();
 </script></body></html>

@@ -246,7 +246,8 @@ namespace Journal
                     }
                     bool wd=Data.Filled(x?.Wikidata) && Data.Filled(y?.Wikidata);
                     bool ol=Data.Filled(x?.Ol) && Data.Filled(y?.Ol);
-                    if(wd && x.Wikidata!=y.Wikidata || ol && x.Ol!=y.Ol)return false;
+                    if(wd && x.Wikidata!=y.Wikidata)return false;
+                    if(ol && x.Ol!=y.Ol)return SameCatalogBook(a,b);
                     if(wd || ol)return true;
                     if(Data.Filled(a.Year) && Data.Filled(b.Year) && a.Year!=b.Year)return false;
                     return TitlesFor(a).Overlaps(TitlesFor(b));
@@ -260,6 +261,7 @@ namespace Journal
                 }
                 foreach(var p in local.OrderByDescending(p=>Data.Filled(p.Item?.Ol)).ThenByDescending(p=>ChineseTitles.Chinese(p.Local)).Concat(online))
                 {
+                    AttachBookName(p);
                     var aliases=BookKeys(p).ToArray();
                     var existing=aliases.Where(slots.ContainsKey).SelectMany(k=>slots[k]).FirstOrDefault(b=>SameBook(b,p));
                     if(existing==null) {existing=p;books.Add(p);}
@@ -287,46 +289,62 @@ namespace Journal
             IEnumerable<string> FilmKeys(Pick p)
             {
                 if(p.SubjectKey() is string subject)yield return "id:"+subject;
-                if(Data.Filled(p.Imdb))yield return "i:"+p.Imdb;
-                if(Data.Filled(p.Item?.Wikidata))yield return "w:"+p.Item.Wikidata;
-                if(Data.Filled(p.Url) && p.Url.StartsWith("https://www.wikidata.org/wiki/Q"))yield return "w:"+p.Url.Substring(p.Url.LastIndexOf('/')+1);
-                foreach(var title in new[]{p.Title,p.Local}.Concat(p.Item?.Aliases??Array.Empty<string>()).Where(Data.Filled))
+                if(CreditFilmIds(p,out var imdb,out var wiki))
+                {
+                    if(imdb.Length!=0)yield return "i:"+imdb;
+                    if(wiki.Length!=0)yield return "w:"+wiki;
+                }
+                // A machine translation is a display hint, never proof of identity.
+                foreach(var title in new[]{p.Title,p.ReferenceTitle?null:p.Local}.Concat(p.Item?.Aliases??Array.Empty<string>()).Where(Data.Filled))
                     yield return "t:"+SearchKey(title);
             }
-            bool SameFilm(Pick x,Pick y)
+            MatchItem LinkedFilm(Pick p,string key)
             {
+                if(p.Item!=null)return p.Item;
+                return key!=null && (key.StartsWith("/douban/") || key.StartsWith("/bgm/")) ? ListCandidate(p) : null;
+            }
+            bool SameFilm(Pick x,Pick y,out bool linked)
+            {
+                linked=false;
+                var left=x.SubjectKey();var right=y.SubjectKey();
                 if(WorkTypes.ConflictingForms(x.Kind,x.Form,y.Form) ||
-                    ConflictingKeys(x.SubjectKey(),y.SubjectKey(),"影视"))return false;
-                if(x.Item!=null && y.Item!=null && LinkConflict(x.Item,y.Item))return false;
-                string Wiki(Pick p)=>First(p.Item?.Wikidata,
-                    p.Url?.StartsWith("https://www.wikidata.org/wiki/Q",StringComparison.Ordinal)==true ?
-                    p.Url.Substring(p.Url.LastIndexOf('/')+1) : null);
-                var xi=First(x.Imdb,x.Item?.Imdb);var yi=First(y.Imdb,y.Item?.Imdb);
-                var xw=Wiki(x);var yw=Wiki(y);
+                    ConflictingKeys(left,right,"影视"))return false;
+                if(LinkedFilm(x,left) is MatchItem a1 && LinkedFilm(y,right) is MatchItem b1 && LinkConflict(a1,b1))return false;
+                if(!CreditFilmIds(x,out var xi,out var xw) || !CreditFilmIds(y,out var yi,out var yw))return false;
                 bool imdb=xi.Length>0 && yi.Length>0, wiki=xw.Length>0 && yw.Length>0;
                 if(imdb && xi!=yi || wiki && xw!=yw)return false;
-                if(imdb || wiki)return true;
-                // An undated series can share a localized title with a film.
-                // Unrelated provider IDs alone cannot connect those two records.
-                if((xi.Length>0 && yw.Length>0 || yi.Length>0 && xw.Length>0) &&
-                    (!Data.Filled(x.Year) || !Data.Filled(y.Year)))return false;
-                if(!Data.Filled(x.Year) || !Data.Filled(y.Year) || x.Year==y.Year)return true;
+                linked=imdb || wiki || left!=null && left==right;
+                if(linked)return true;
+                // Different versions may share a title, including an undated series.
+                if(!Data.Filled(x.Year) || !Data.Filled(y.Year))return false;
+                if(x.Year==y.Year)return true;
                 // Festival and theatrical years can differ. Require the long original title,
                 // the localized title and a single verified identifier before joining them.
                 return Data.Filled(x.Imdb)!=Data.Filled(y.Imdb) && int.TryParse(x.Year,out var a) &&
                     int.TryParse(y.Year,out var b) && Math.Abs((long)a-b)==1 && SearchKey(x.Title).Length>=12 &&
-                    SearchKey(x.Title)==SearchKey(y.Title) && ChineseTitles.Chinese(x.Local) && SearchKey(x.Local)==SearchKey(y.Local);
+                    SearchKey(x.Title)==SearchKey(y.Title) && !x.ReferenceTitle && !y.ReferenceTitle && ChineseTitles.Chinese(x.Local) && SearchKey(x.Local)==SearchKey(y.Local);
             }
             foreach(var film in local.OrderByDescending(p=>p.Initial!=null).Concat(online))
             {
+                AttachFilmName(film,directory:true);
                 var aliases=FilmKeys(film).Distinct().ToArray();
-                var known=aliases.Where(seen.ContainsKey).SelectMany(k=>seen[k]).FirstOrDefault(p=>SameFilm(p,film));
+                bool linked=false;
+                var known=aliases.Where(seen.ContainsKey).SelectMany(k=>seen[k]).FirstOrDefault(p=>SameFilm(p,film,out linked));
                 if(known==null){films.Add(film);known=film;}
                 else
                 {
                     KeepAliases(known,film);
-                    if(!Data.Filled(known.Imdb))known.Imdb=film.Imdb;
-                    if(!ChineseTitles.Chinese(known.Local)&&ChineseTitles.Chinese(film.Local))known.Local=film.Local;
+                    var page=known.SubjectKey();
+                    if(linked && known.Item==null && Data.Filled(film.Item?.Key) && !DirectoryOnly(film.Item) &&
+                        (page==null || page==film.Item.Key || page.StartsWith("/wd/") || page.StartsWith("/imdb/")))
+                        known.Item=LibraryItemCopy(film.Item);
+                    if(!Data.Filled(known.Imdb))known.Imdb=film.Imdb??film.Item?.Imdb;
+                    if((known.ReferenceTitle || !ChineseTitles.Chinese(known.Local)) && !film.ReferenceTitle && ChineseTitles.Chinese(film.Local))
+                    {
+                        known.Local=film.Local;
+                        known.PublishedLocalTitle=film.PublishedLocalTitle;
+                        known.ReferenceTitle=false;
+                    }
                     if(!Data.Filled(known.Year))known.Year=film.Year;
                 }
                 foreach(var key in aliases)

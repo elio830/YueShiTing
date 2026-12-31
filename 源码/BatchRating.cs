@@ -16,7 +16,7 @@ namespace Journal
             public Pick Pick;
             public string Rank, Search, Score = "";
             public Work Existing;
-            public bool Selected;
+            public bool Selected, Cinema, ReRelease;
             public byte[] Cover;
             public bool CoverChecked;
             public decimal? ReadScore()
@@ -82,15 +82,41 @@ namespace Journal
             return !Edition(a) || !Edition(b) || Catalog.ChartLink(a, b);
         }
 
+        // Only for a newly discovered book. Never rename an existing journal
+        // entry, promote a reference translation, or replace a Chinese title.
+        static string NewBookTitle(Pick pick,MatchItem edition,string current)
+        {
+            if(ChineseTitles.Chinese(current))return current;
+            if(Catalog.EditionCandidate(edition))
+            {
+                if(ChineseTitles.Chinese(edition.Name) && !(pick.ReferenceTitle && pick.Local==edition.Name))
+                    return edition.Name;
+                var published=Catalog.BookTitle(Pick.From(edition));
+                if(Data.Filled(published))return published;
+            }
+            return ChineseTitles.PublicTitle(pick) ? Catalog.BookTitle(pick) ?? current : current;
+        }
+
         static Work NewChartWork(Pick pick, Snapshot snapshot, string recordedAt = null)
         {
             snapshot = snapshot ?? EmbeddedChartSnapshot(pick);
             var source = Data.Copy(pick);
             if (snapshot != null) source.Item = snapshot.Item;
+            var title=pick.Kind != "音乐" && (!ChineseTitles.Chinese(pick.Local) || pick.ReferenceTitle) ? pick.Title : pick.Display;
+            if(pick.Kind=="书籍")
+            {
+                var published=NewBookTitle(pick,snapshot?.ReferenceEdition==true ? null : snapshot?.Item,title);
+                if(published!=title)
+                {
+                    title=source.Local=published;
+                    source.PublishedLocalTitle=true;
+                    source.ReferenceTitle=false;
+                }
+            }
             return new Work
             {
                 Kind = pick.Kind, Creator = pick.By, Form = pick.Form, Date = "", RecordedAt = recordedAt ?? Experience.Now,
-                Title = pick.Kind != "音乐" && (!ChineseTitles.Chinese(pick.Local) || pick.ReferenceTitle) ? pick.Title : pick.Display,
+                Title = title,
                 External = snapshot, Discovered = source
             };
         }
@@ -133,6 +159,8 @@ namespace Journal
                     var work = NewChartWork(pick, BatchSnapshot(pick), recordedAt);
                     work.Score = value;
                     work.Date = date;
+                    work.Cinema = entry.Row.Cinema;
+                    work.ReRelease = entry.Row.ReRelease;
                     if (Data.Link(set.Url))
                         work.ChartOrigin = new Reference { Site = set.Site ?? set.Name, Label = set.Name + " · " + entry.Row.Rank, Url = set.Url };
                     work.ChartLookupQueued = online && NeedsChartLookup(work);
@@ -202,6 +230,12 @@ namespace Journal
             date.Width = 160;
             DockTop(panel, Wrap(T("作品名或创作者", 13), search, chosen));
             DockTop(panel, Gap(Wrap(T("新增记录的体验时间（可留空）", 13), date, EntryDate.Shortcuts(date)), 0, 4));
+            var cinemaHint = T("填完整日期可将所选影院场次计入年度影院总结", 12, Muted);
+            cinemaHint.Visibility = Visibility.Collapsed;
+            DockTop(panel,cinemaHint);
+            void CheckDate() => cinemaHint.Visibility = !TrailDate.Experienced(date.Text.Trim()).Exact &&
+                rows.Any(r=>r.Selected && r.Cinema) ? Visibility.Visible : Visibility.Collapsed;
+            date.TextChanged += (s,e) => CheckDate();
             var selectPage = Small("勾选本页", null);
             selectPage.HorizontalAlignment = HorizontalAlignment.Left;
             var prev = Small("上一页", null);
@@ -250,6 +284,7 @@ namespace Journal
             }
             void UpdateCount()
             {
+                CheckDate();
                 var n = rows.Count(r => r.Selected);
                 count.Text = "已选 " + n + "   ·   已填分 " + rows.Count(r => r.Selected && Data.Filled(r.Score));
                 save.IsEnabled = n > 0;
@@ -299,7 +334,18 @@ namespace Journal
                     score.IsReadOnly = locked;
                     fields.Add(r, score);
                     var scoreLabel = r.Existing == null ? "我的评分" : locked ? "已入库" : "补评分";
-                    var tile = Card(Ends(label, H(T(scoreLabel, 12, Muted), Gap(score, 6))), White, 8);
+                    var inputs = V(H(T(scoreLabel, 12, Muted), Gap(score, 6)));
+                    // A list can contain both home and cinema viewings. Apply the
+                    // tags only to the chosen row, never to a score-only update.
+                    CinemaPicker screening = null;
+                    if(r.Existing==null && CinemaVisit.Eligible(r.Pick.Kind,r.Pick.Form))
+                    {
+                        screening = new CinemaPicker(null);
+                        screening.UpdateKind(r.Pick.Kind,r.Pick.Form);
+                        screening.Set(r.Cinema,r.ReRelease);
+                        inputs.Children.Add(screening);
+                    }
+                    var tile = Card(Ends(label, inputs), White, 8);
                     void PaintRow()
                     {
                         tile.Background = B(r.Selected ? "#E5F1E6" : locked ? "#F0F0EA" : White);
@@ -307,9 +353,23 @@ namespace Journal
                     }
                     PaintRow();
                     body.Children.Add(Gap(tile, 0, 0, 4, 5));
+                    if(screening!=null)
+                        screening.Changed += () =>
+                        {
+                            r.Cinema = screening.Cinema;
+                            r.ReRelease = screening.ReRelease;
+                            if(r.Cinema) { check.IsChecked = true; r.Selected = true; }
+                            PaintRow();
+                            UpdateCount();
+                        };
                     check.Click += (o, e) =>
                     {
                         r.Selected = check.IsChecked == true;
+                        if(!r.Selected && screening!=null)
+                        {
+                            screening.Set(false,false);
+                            r.Cinema = r.ReRelease = false;
+                        }
                         if (chosen.IsChecked == true && !r.Selected) Draw();
                         else { PaintRow(); UpdateCount(); }
                     };

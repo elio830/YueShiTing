@@ -131,7 +131,7 @@ namespace Journal
 
         static string EntryLine(Work w)
         {
-            return string.Join("  ·  ",new[]{WorkTypes.Of(w) ?? w.Kind,w.Creator,
+            return string.Join("  ·  ",new[]{WorkTypes.Of(w) ?? w.Kind,CinemaVisit.Summary(w),w.Creator,
                 w.External?.Item?.Year,w.External?.Item?.Publisher,
                 w.Score.HasValue ? "我评 "+Data.ScoreText(w.Score) : "未评分"}.Where(Data.Filled));
         }

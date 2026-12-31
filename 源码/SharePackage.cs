@@ -144,9 +144,9 @@ namespace Journal
             Data.Check(payload.Works != null && payload.Works.Count > 0, "没有可分享的作品。");
             foreach (var w in payload.Works)
                 Data.Validate(w);
-            if(payload.Works.Any(w=>Experience.AllMedia(w).Any()))
+            if(payload.Works.Any(w=>w.Cinema || w.Experiences?.Any(e=>e.Cinema)==true || Experience.AllMedia(w).Any()))
             {
-                // Do not serialize private filenames or captions even through the low-level export entry points.
+                // Keep cinema visits and private media out of ordinary sharing, including low-level exports.
                 payload=new SharePayload{Type=payload.Type,Created=payload.Created,
                     Works=payload.Works.Select(w=>Selection(w,w.External,true,true,true,true)).ToList()};
             }
@@ -163,6 +163,18 @@ namespace Journal
                     }
                     return output.ToArray();
                 }
+            }
+        }
+
+        static void ExcludePrivateFields(Work w)
+        {
+            w.Cinema = w.ReRelease = false;
+            w.Attachments = null;
+            if (w.Experiences == null) return;
+            foreach (var e in w.Experiences)
+            {
+                e.Cinema = e.ReRelease = false;
+                e.Attachments = null;
             }
         }
 
@@ -188,8 +200,7 @@ namespace Journal
                 foreach (var w in payload.Works)
                 {
                     Data.Validate(w);
-                    w.Attachments = null;
-                    foreach(var e in w.Experiences ?? new List<Experience>()) e.Attachments=null;
+                    ExcludePrivateFields(w);
                 }
                 return payload;
             }
@@ -264,8 +275,7 @@ namespace Journal
                 }
 
                 var copy = Data.Copy(incoming);
-                copy.Attachments = null;
-                foreach(var e in copy.Experiences ?? new List<Experience>())e.Attachments=null;
+                ExcludePrivateFields(copy);
                 if (!ids.Add(copy.Id))
                 {
                     copy.ShareOriginId = copy.ShareOriginId ?? copy.Id;

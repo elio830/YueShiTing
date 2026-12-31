@@ -130,7 +130,7 @@ namespace Journal
         static string Done(string k) => k == "影视" ? "看过" : k == "音乐" ? "听过" : "读过";
         static string WorkTimes(Work w, bool includeTime = false) => string.Join("   ·   ", new[] {
             Data.Filled(w.RecordedAt ?? w.RecordedOn) ? "记录于 " + (includeTime ? Experience.When(w.RecordedAt ?? w.RecordedOn) : Experience.RecordedDay(w.RecordedAt ?? w.RecordedOn)) : null,
-            Data.Filled(w.Date) ? "体验于 " + w.Date : null }.Where(Data.Filled));
+            Data.Filled(w.Date) ? "体验于 " + w.Date : null, includeTime ? null : CinemaVisit.Label(w.Cinema,w.ReRelease) }.Where(Data.Filled));
 
         // These snapshots come from the version selected in Lens, not from a fuzzy title match.
         void RememberPreview(Pick pick, Snapshot snapshot, Work original)
@@ -229,13 +229,15 @@ namespace Journal
             bool changedEdition=false;
             string context = existing == null ? EntryMatch.DiscoveryKey(pick) : NoteContext(work);
             var fields = Forms.ExperienceFields(this, work, out var apply, out var draft, context, "发现 · " + headerText);
-            if(work.Kind=="书籍" && online && !again)
+            if(work.Kind=="书籍" && !again)
             {
                 var originalEdition=snapshot ?? work.External;
                 var m=originalEdition?.Item;
                 var choice=V();
                 Grid header=null;
-                var choose=Small(Catalog.EditionCandidate(m) ? "换个版本" : "查找版本",()=>{
+                bool hasEdition=Catalog.EditionCandidate(m);
+                var known=hasEdition ? new List<MatchItem>() : Catalog.VerifiedBookEditions(Catalog.BookLookupSeed(pick),pick.Title).ToList();
+                var choose=Small(hasEdition ? "换个版本" : known.Count>0 ? "选择版本" : "查找版本",()=>{
                     if(editions==null)
                     {
                         editions=new Lens(this,online);
@@ -250,18 +252,19 @@ namespace Journal
                         choice.Children.Add(new ScrollViewer {Content=editions,MaxHeight=420,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
                             VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
                         editions.MatchChanged+=value=>changedEdition=value!=null && value.Key!=m?.Key;
-                        if(Catalog.EditionCandidate(m))
-                        {
-                            editions.ChooseBook(m);
-                        }
-                        else editions.Search(Catalog.LookupTitle(Data.Filled(pick.Local)?pick.Local:pick.Title),"书籍",pick.By,true,seed:Catalog.ChartSeed(pick));
+                        if(hasEdition)editions.ChooseBook(m);
+                        else editions.SearchBook(pick);
                     }
                     choice.Visibility=Visibility.Visible;
                     choice.BringIntoView();
                 });
-                var summary=V(T(Catalog.EditionCandidate(m) ? Catalog.EditionSource(m)+" · "+m.Line : "请核对作品名称和作者",12,Muted));
+                var description=hasEdition ? Catalog.EditionSource(m)+" · "+m.Line : "请核对作品名称和作者";
+                if(known.Count>0)
+                    description="可选版本  ·  "+string.Join("  ·  ",new[]{known[0].Publisher,known[0].Year,known[0].Binding,
+                        known.Count>1 ? "共 "+known.Count+" 版" : "ISBN "+known[0].Isbn}.Where(Data.Filled));
+                var summary=V(T(description,12,Muted));
                 header=Ends(summary,choose);
-                if(Catalog.EditionCandidate(m))
+                if(hasEdition)
                 {
                     var cover=originalEdition.Thumbnail;
                     if(cover==null && Catalog.SameBookEdition(m,pick.Item))directoryCovers.TryGetValue(PickKey(pick),out cover);
@@ -288,7 +291,7 @@ namespace Journal
                 if (page.Content != root) return;
                 try
                 {
-                    apply();
+                    if (!apply()) return;
                     if (existing == null)
                     {
                         work.ChartLookupQueued = online && NeedsChartLookup(work);
@@ -323,8 +326,9 @@ namespace Journal
                         // edition's name behind if the user retracts the choice.
                         candidate = Data.Copy(work);
                         candidate.Attachments = work.Attachments;
-                        candidate.Title = selected.Item.Name;
-                        candidate.Creator = selected.Item.Who;
+                        candidate.Title = Catalog.RelatedBook(Catalog.BookLookupSeed(pick),selected.Item) ?
+                            NewBookTitle(pick,selected.Item,work.Title) : selected.Item.Name;
+                        candidate.Creator = Data.Filled(selected.Item.Who) ? selected.Item.Who : work.Creator;
                     }
                     var chosen = candidate;
                     if (existing == null && !separate && !EntryMatch.Prepare(this, candidate, out chosen,
@@ -744,7 +748,8 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                 {
                     var stored = Experienced(x)?.External;
                     if (stored == null) previewSnapshots.TryGetValue(PickKey(x), out stored);
-                    if (stored?.Item != null && !Catalog.BookWorkDirectory(stored.Item) && !Catalog.DirectoryOnly(stored.Item))
+                    if (stored?.Item != null && !Catalog.BookWorkDirectory(stored.Item) && !Catalog.DirectoryOnly(stored.Item) &&
+                        !(recorded==null && x.Kind=="书籍" && stored.ReferenceEdition))
                     {
                         lens.Visibility = Visibility.Visible; status.Visibility = Visibility.Collapsed;
                         ShowSelectedCover(stored);
@@ -754,13 +759,11 @@ new Selection{Id="pfindie100",Kind="音乐",Form="专辑",Name="Pitchfork · 史
                     }
                     // A background score look-up can return a reference edition.
                     // Opening the list must still let the reader choose their printing.
-                    if(canFetch && x.Kind=="书籍" && set!=null && recorded==null &&
-                        (x.Item==null || Catalog.BookWorkDirectory(x.Item)))
+                    if(x.Kind=="书籍" && recorded==null && (x.Item==null || Catalog.BookWorkDirectory(x.Item)))
                     {
-                        var seed=Catalog.ChartSeed(x);
                         lens.Visibility=Visibility.Visible;
                         status.Visibility=Visibility.Collapsed;
-                        lens.Search(Catalog.LookupTitle(Data.Filled(x.Local)?x.Local:x.Title),"书籍",x.By,true,seed:seed);
+                        lens.SearchBook(x);
                         return;
                     }
                     matched.TryGetValue(PickKey(x), out var m);

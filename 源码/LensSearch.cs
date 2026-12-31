@@ -201,6 +201,16 @@ namespace Journal
                 var title = query;
                 var hint=editionHint;
                 var report = new SearchReport { BookHint=hint };
+                if(hint!=null && reference==null)
+                {
+                    // Do not make an identified edition wait for a cold title index.
+                    available=FilterMusic(Catalog.VerifiedBookEditions(hint,title).ToList());
+                    if(available.Count>0)
+                    {
+                        status.Text="本地出版资料 · 可先选择，正在核对其他版本…";
+                        RefreshCandidates(available,true);
+                    }
+                }
                 if(EntryDraft && reference==null && hint==null)
                 {
                     var cached=await Task.Run(()=>Catalog.CachedTitle(title,k,t),t);
@@ -238,23 +248,39 @@ namespace Journal
                         reference!=null ? "正在联网核对条目编号…" : "正在搜索在线目录…";
                 }
                 bool resultsDone = false;
-                void ShowFirst(List<MatchItem> first)
+                void ShowEarly(List<MatchItem> first,bool editionsOnly)
                 {
                     Dispatcher.BeginInvoke(new Action(() =>
                     {
                         if (t.IsCancellationRequested || resultsDone || !Working) return;
                         var ready = FilterMusic(first);
                         if (ready.Count==0) return;
-                        if(reference==null)ready=KeepVisibleChoices(ready,local,title);
-                        if(k=="书籍" && reference==null)ready=Catalog.KeepEditionChoices(ready,available);
+                        if(editionsOnly)
+                        {
+                            ready=Catalog.KeepEditionChoices(available,ready);
+                            if(ready.SequenceEqual(available))return;
+                        }
+                        else if(reference==null)
+                        {
+                            ready=KeepVisibleChoices(ready,local,title);
+                            if(k=="书籍")ready=Catalog.KeepEditionChoices(ready,available);
+                        }
                         available = ready;
                         status.Text = "已有匹配，可先选择。正在核对其他目录…";
                         RefreshCandidates(ready,true);
                     }));
                 }
-                if(k=="书籍" && reference==null)report.FirstEditions=ShowFirst;
+                void ShowFirst(List<MatchItem> first)=>ShowEarly(first,false);
+                Task<List<MatchItem>> openEditions=null;
+                if(k=="书籍" && reference==null)
+                {
+                    report.FirstEditions=ShowFirst;
+                    // An explicit work ID is already sufficient. Start this lookup
+                    // alongside title search, after the same network/cancellation gate.
+                    if(connected && Catalog.HasOpenWork(seed) && !Catalog.EditionCandidate(seed))
+                        openEditions=Task.Run(()=>Catalog.ExtraEditions(local,seed,title,t,rows=>ShowEarly(rows,true)),t);
+                }
                 var list = connected ? await Task.Run(()=>Catalog.Search(title,k,t,ShowFirst,report),t) : local;
-                resultsDone = true;
                 if (t.IsCancellationRequested)
                     return;
                 list = FilterMusic(list);
@@ -263,16 +289,26 @@ namespace Journal
                 if(reference==null && k=="书籍")
                 {
                     list=Catalog.KeepEditionChoices(list,local);
-                    if(connected && seed!=null && list.Count(Catalog.EditionCandidate)<6)
+                    if(connected && seed!=null && PublicOptions.Enabled("openlibrary.org") &&
+                        (openEditions!=null || list.Any(Catalog.HasOpenWork)))
                     {
-                        available=list;
-                        status.Text="正在核对 Open Library 出版版本…";
-                        RefreshCandidates(list,true);
-                        list=await Catalog.ExtraEditions(list,seed,title,t);
+                        if(openEditions==null)
+                        {
+                            var hits=list;
+                            openEditions=Task.Run(()=>Catalog.ExtraEditions(hits,seed,title,t,rows=>ShowEarly(rows,true)),t);
+                        }
+                        if(!openEditions.IsCompleted)
+                        {
+                            available=Catalog.KeepEditionChoices(list,available);
+                            status.Text="正在核对 Open Library 出版版本…";
+                            RefreshCandidates(available,true);
+                        }
+                        var expanded=await openEditions;
                         t.ThrowIfCancellationRequested();
-                        list=FilterMusic(list);
+                        list=Catalog.KeepEditionChoices(list,FilterMusic(expanded));
                     }
                 }
+                resultsDone=true;
                 if(reference==null && seed!=null && Accepts(seed)){ if(!list.Any(m=>m.Key==seed.Key))list.Add(seed);
                     list=list.OrderByDescending(m=>!Catalog.DirectoryOnly(m) && m.Who!=null && Catalog.CreatorKeys(m.Who).Intersect(Catalog.CreatorKeys(who)).Any()).ToList(); }
                 var best = options || reference!=null || reader.Reading && body.Children.Count>0 ? null : Catalog.Auto(list, query, who);
@@ -340,6 +376,7 @@ namespace Journal
         {
             ChoosingBook=false;
             var target=body;
+            if(kind=="书籍")list=ShowCollections(list).ToList();
             var editions=list.Where(Catalog.EditionCandidate).GroupBy(Catalog.EditionId).Select(g=>g.First()).ToList();
             if(editions.Count>0 || kind=="书籍" && (!pending && editionHint!=null || Data.Filled(editionFilter)))
             {

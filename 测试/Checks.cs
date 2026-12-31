@@ -1343,7 +1343,9 @@ namespace Journal {
                 "numeric titles, explicit reissue year and numeric spelling remain searchable");
             var ogawa=Catalog.LocalCredits(Catalog.LocalCreatorReference("Q7497768","影视").Single()).FirstOrDefault(p=>p.Title.Contains("三里塚"));
             Require(ogawa!=null && !Data.Filled(ogawa.Url) && !Data.Filled(ogawa.Imdb) &&
-                Catalog.LocalSearch("三里塚","影视").Any(m=>m.Name.Contains("第二砦") && !Data.Filled(m.Imdb) && !Data.Filled(m.Wikidata)),
+                new[]{"三里塚","三里冢第二道防线的人们"}.All(q=>Catalog.LocalSearch(q,"影视").Any(m=>
+                    m.Name=="三里冢第二道防线的人们" && m.Original==ogawa.Title && m.Original.Contains("第二砦") &&
+                    m.Key.StartsWith("/local/") && !Data.Filled(m.Imdb) && !Data.Filled(m.Wikidata))),
                 "a documentary without a verified external ID has no borrowed link");
             var altay=Catalog.LocalCredits(Catalog.LocalCreatorReference("Q98079078","书籍").Single()).FirstOrDefault(p=>p.Title=="我的阿勒泰");
             Require(altay!=null && altay.Item.Key.StartsWith("/local/") && !Data.Filled(altay.Url) &&
@@ -1531,9 +1533,213 @@ namespace Journal {
             Require(Catalog.SourcePage(partialPage, "豆瓣")==null && statusLine.Contains("长评摘录 1") &&
                 statusLine.Contains("访问受限"), "资料卡未就绪时保留先返回的评论和来源状态");
         }
+        static void CheckPhoneTransfer()
+        {
+            // Synthetic network identities only. No physical interface is queried or contacted.
+            System.Net.IPAddress IP(string address) => System.Net.IPAddress.Parse(address);
+            PhoneNetwork Adapter(string id, string address, string gateway) => new PhoneNetwork {
+                AdapterId=id, Address=IP(address), Mask=IP("255.255.255.0"), Gateway=IP(gateway), IsWifi=true
+            };
+            var first=Adapter("alpha","10.23.1.2","10.23.1.1");
+            var wifi=Adapter("beta","10.23.2.2","10.23.2.1");
+            var refreshed=Adapter("beta","10.23.2.2","10.23.2.1");
+            var moved=Adapter("beta","10.23.2.2","10.23.2.254");
+            Require(PhoneNetwork.Select(new List<PhoneNetwork>{first,refreshed},wifi)==1,
+                "刷新网卡列表后保留用户选择");
+            Require(!wifi.SameLink(moved) && PhoneNetwork.Select(new List<PhoneNetwork>{first,moved},wifi)==1,
+                "网关变化时重新识别原网卡");
+            Require(PhoneNetwork.HotspotCandidate(new[]{wifi},new[]{first,moved},false)==null,
+                "出现多个新无线连接时不自动切换");
+
+            var pairing=new PhonePairing(wifi);
+            var now=new DateTime(2026,1,1,0,0,0,DateTimeKind.Utc);
+            var local=IP("10.23.2.9");
+            var remote=IP("10.23.3.9");
+            var another=IP("10.23.3.10");
+            Require(pairing.Allowed(local) && !pairing.MayOpen(remote,now) &&
+                pairing.OtherSubnet && pairing.Ask(remote,now)==null,"默认不接收其他网段的请求");
+            pairing.Begin(now);
+            Require(!pairing.MayOpen(IP("192.0.2.1"),now) && !pairing.MayOpen(System.Net.IPAddress.Loopback,now),
+                "配对期间仍排除非局域网来源和本机回环");
+            var pending=pairing.Ask(remote,now);
+            Require(pending!=null && pending.Digits.Length==4 && pending.Digits.All(char.IsDigit) &&
+                pairing.MayOpen(remote,now) && !pairing.Allowed(remote) && !pairing.MayOpen(another,now),
+                "核对期间只接受一个配对请求，等待确认时不能上传");
+            pairing.Cancel();
+            Require(pairing.Pending(now)==null && !pairing.Approve(pending,now) && !pairing.Allowed(remote),
+                "取消后原配对请求失效");
+            pairing.Begin(now);
+            var expired=pairing.Ask(remote,now);
+            now=now.AddSeconds(60);
+            Require(!pairing.Approve(expired,now) && !pairing.MayOpen(remote,now),"到期的配对请求不能获准");
+            pairing.Begin(now);
+            var current=pairing.Ask(remote,now);
+            Require(!pairing.Approve(expired,now) && pairing.Approve(current,now) &&
+                pairing.Allowed(remote) && pairing.Allowed(local) && !pairing.Allowed(another) &&
+                !new PhonePairing(wifi).Allowed(remote),"只为当前会话允许经核对的额外设备");
+
+            // Bind only to loopback, even when exercising the retry ports.
+            var loop=new PhoneNetwork { Address=System.Net.IPAddress.Loopback, Mask=IP("255.0.0.0") };
+            PhoneTransfer Open(int previous) => new PhoneTransfer(loop,(s,file)=>"未预期的文件",(s,text)=>{},60,previous);
+            int oldPort;
+            string oldKey;
+            using(var old=Open(0))
+            {
+                oldPort=old.Port;
+                oldKey=new Uri(old.Url).Fragment.Substring(1);
+                Require(old.CheckLocal().GetAwaiter().GetResult() && !old.PageOpened && !old.Connected && !old.Reached,
+                    "接收端自检不会误报手机已连接");
+            }
+            using(var retry=Open(oldPort))
+            using(var http=new System.Net.Http.HttpClient(new System.Net.Http.HttpClientHandler {
+                UseProxy=false, AllowAutoRedirect=false, UseCookies=false
+            }) { Timeout=TimeSpan.FromSeconds(5) })
+            {
+                var link=new Uri(retry.Url);
+                Require(retry.Port!=oldPort && retry.Endpoint==link.Authority &&
+                    link.Host==loop.Address.ToString(),"同网重试切换端口，界面只显示接收地址");
+                var root=link.GetLeftPart(UriPartial.Authority);
+                Require(http.GetStringAsync(root+"/?from=scanner").GetAwaiter().GetResult().Contains("选择照片") &&
+                    !retry.Connected,"打开上传页及附加查询参数不会完成配对");
+                int Ready(string key)
+                {
+                    using(var request=new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get,root+"/ready"))
+                    {
+                        request.Headers.Add("X-Session",key);
+                        using(var response=http.SendAsync(request).GetAwaiter().GetResult())
+                            return (int)response.StatusCode;
+                    }
+                }
+                Require(Ready(oldKey)==403 && !retry.Connected,"新会话拒绝旧二维码");
+                Require(Ready(link.Fragment.Substring(1))==200 &&
+                    System.Threading.SpinWait.SpinUntil(()=>retry.Connected,2000) && !retry.InvalidLink,
+                    "重试后可以用新二维码配对");
+                using(var other=Open(oldPort))
+                    Require(other.Port!=retry.Port && retry.CheckLocal().GetAwaiter().GetResult(),
+                        "常用端口冲突时保留已有接收会话");
+            }
+        }
+
+        static void CheckChineseCatalog()
+        {
+            var title=new Pick{Kind="书籍",Title="By Night in Chile",By="Roberto Bolaño",
+                Item=new MatchItem{Kind="书籍",Ol="OL712021W",Wikidata="Q432236"}};
+            Catalog.AttachBookName(title);
+            Require(title.Local=="智利之夜" && title.PublishedLocalTitle,"按同一原作归并中外文题名");
+            Require(Catalog.VerifiedBookEditions(title.Item,title.Title).Any(x=>x.Isbn=="9787208131033" &&
+                x.Translator=="徐泉" && x.Year=="2018"),"原作和译本分别保留出版信息");
+            Require(Catalog.BookTitle(new Pick{Kind="书籍",Title=title.Title,By="同名异作"})==null,
+                "同名异作者不套用译名");
+            title.Item.Wikidata="Q4777474";
+            Require(Catalog.BookTitle(title)==null,"两个作品编号冲突时拒绝自动关联");
+            var film=new Pick{Kind="影视",Title="Inception",Item=new MatchItem{Kind="影视",Wikidata="Q25188",Imdb="tt1375666"}};
+            Require(Catalog.LocalFilmTitle(film)=="盗梦空间","影视按同一影片编号取中文名");
+            film.Item.Imdb="tt0468569";
+            Require(Catalog.LocalFilmTitle(film)==null,"拒绝冲突的影片编号");
+            var hint=new Pick{Kind="影视",Title="Sample",Item=new MatchItem{Kind="影视",Wikidata="Q124819520",Imdb="tt6386412"}};
+            Require(Catalog.TitleHint(hint)=="盗窃" && !hint.PublishedLocalTitle,"参考译名不冒充正式片名");
+            hint.Kind="音乐";
+            Require(Catalog.TitleHint(hint)==null,"音乐保留原题名");
+        }
+        static void CheckCinema()
+        {
+            string root = Path.Combine(Path.GetTempPath(),"journal-cinema-"+Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                Work Film(string date, decimal? score, bool replay=false) => new Work {
+                    Title="样片", Kind="影视", Form="电影", Cinema=true, ReRelease=replay,
+                    Date=date, RecordedOn="2026-02-01", Score=score };
+                bool Invalid(Work w)
+                {
+                    try { Data.Validate(w); return false; }
+                    catch(InvalidDataException) { return true; }
+                }
+                var input=new TextBox();
+                var picker=new CinemaPicker(input);
+                picker.UpdateKind("影视","电影");
+                Require(!picker.Cinema && !picker.ReRelease,"新记录默认不勾选影院和重映");
+                picker.Replay.IsChecked=true;
+                Require(picker.Cinema && picker.ReRelease,"重映一键联动影院");
+                picker.Replay.IsChecked=false;
+                Require(picker.Cinema && !picker.ReRelease,"取消重映保留影院");
+                picker.Replay.IsChecked=true;
+                picker.Theater.IsChecked=false;
+                Require(!picker.Cinema && !picker.ReRelease,"取消影院同时取消重映");
+                picker.Set(true,true);
+                foreach(string kind in new[]{"书籍","音乐"})
+                {
+                    picker.UpdateKind(kind,null);
+                    Require(!picker.Cinema && !picker.ReRelease && picker.Visibility==Visibility.Collapsed,kind+"不显示或保存影院标签");
+                }
+                foreach(string excluded in new[]{"电视剧","动画剧集","综艺",WorkTypes.Musical})
+                    Require(!CinemaVisit.Eligible("影视",excluded),excluded+"不会误计观影场次");
+                picker.UpdateKind("影视","电影");
+                var first=Film("2024-02-29",8m);
+                picker.Apply(first);
+                Require(first.Cinema && first.ReRelease,"暂时切换识别结果后能还原勾选");
+                first.ReRelease=false;
+                var repeat=Experience.Again(first);
+                Require(!repeat.Cinema && !repeat.ReRelease && repeat.Experiences.Single().Cinema &&
+                    !repeat.Experiences[0].ReRelease && first.Experiences==null,"再记一次保留旧标记，新场次独立");
+                repeat.Date="2024-12-31";repeat.Score=9m;repeat.RecordedAt=null;repeat.RecordedOn="2026-02-01";
+                picker.Apply(repeat);
+                var home=Experience.Again(repeat);
+                home.Date="2024-12-31";home.Score=10;home.RecordedAt=null;home.RecordedOn="2026-02-01";
+                Require(CinemaVisit.Summary(home)=="影院2场 · 重映1场" && !home.Cinema,"最近一次在家，作品库仍显示历史影院场次");
+                var other=Film("2024-02-29",null);
+                var later=Film("2025-01-01",0m,true);
+                var book=new Work{Title="读本",Kind="书籍",Date="2024-03-01"};
+                var lib=new Library{Works=new List<Work>{home,other,later,book,
+                    Film("2024-3-12",8m),Film("2024年",7m),Film("",9m,true),Film("2024-02-30",6m)}};
+                var rows=TrailEntry.Read(lib.Works);
+                var year=new CinemaYear(rows,2024);
+                Require(year.Rows.Length==3 && year.FilmCount==2 && year.Days==2 && year.RepeatFilms==1,"同名异片、多刷、闰日同日两场及居家记录分别统计");
+                Require(year.ReReleaseCount==1 && year.ReReleases[11]==1 && year.Months[1]==2 && year.Months[11]==1,"按实际日期归月，重映计入影院总数且不重复");
+                Require(year.Best.Single().Score==9m && year.Rated==2 && year.Average==8.5m,"均分排除未评场次，佳片按每部最后一次有效观影评分");
+                Require(year.Undated.Length==4 && new CinemaYear(rows,2026).Rows.Length==0,"非完整日期进入待补，不借用记录日期");
+                Require(new CinemaYear(rows,2025).Average==0m && new CinemaYear(rows,2023).Average==null,"区分零分和无评分");
+                Require(new TrailSummary(rows,false,2026,"影视").Entries.Length==9,"原记录足迹仍保留所有体验");
+                var view=new TrailSummary(rows,true,2024,null);
+                Require(YearReview.Chapters(view,true,year).Single(x=>x.Key=="年度影院总结").Value==year.Chapter,"普通年报展示独立观影摘要");
+                Require(!YearReview.Chapters(new TrailSummary(rows,true,2024,"书籍"),true,year).Any(x=>x.Key=="年度影院总结"),"书籍年报不混入影院");
+                var library=new LibraryView(lib);
+                Require(library.Find("影视","影院",0,WorkTypes.All).Count()==7 &&
+                    library.Find(null,"重映",0,WorkTypes.All).Contains(home),"作品库可检索历史影院与重映");
+                Require(rows.Count(new TrailQuery(TrailArea.Screenings,"重映").Matches)==3 &&
+                    rows.Count(new TrailQuery(TrailArea.Screenings,"待补日期").Matches)==4,"观影标签搜索精确到场次");
+                string path=Path.Combine(root,"library.json"), backup=Path.Combine(root,"all.ystbackup"),
+                    html=Path.Combine(root,"notes.html"), share=Path.Combine(root,"work.ystshare");
+                Data.Write(path,new Library{Works=new List<Work>{book}},false,true);
+                Require(!File.ReadAllText(path).Contains("\"Cinema\"") && !Data.Read(path).Works.Single().Cinema,"旧记录缺少可选字段时仍兼容");
+                Data.Write(path,lib,false,true);
+                bool Roundtrip(Library sample) => sample.Works.First().Experiences[1].ReRelease &&
+                    !sample.Works.First().Cinema && sample.Works[2].ReRelease &&
+                    new CinemaYear(TrailEntry.Read(sample.Works),2024).Rows.Length==3;
+                Require(Roundtrip(Data.Read(path)),"当前与历史影院标签写入后读回一致");
+                JournalBackup.Export(backup,path,lib);
+                Require(Roundtrip(JournalBackup.Read(backup)),"完整备份保留观影记录");
+                PersonalArchive.Export(html,path,lib);
+                Require(System.Net.WebUtility.HtmlDecode(File.ReadAllText(html)).Contains("影院 · 重映"),"私人手记归档保留重映标签");
+                File.WriteAllBytes(share,SharePackage.LibraryBytes(lib));
+                var shared=SharePackage.ReadFile(share);
+                Require(!TrailEntry.Read(shared.Works).Any(e=>e.Cinema || e.ReRelease) &&
+                    shared.Works.First().Experiences.Count==2 && Roundtrip(lib),"普通分享不传递观影标签，也不改动原记录");
+                var malformed=Data.Copy(home);
+                malformed.Experiences[1].Cinema=false;
+                Require(Invalid(malformed),"历史重映必须同时标为影院");
+                malformed=Data.Copy(home); malformed.Kind="书籍";malformed.Form=null;
+                Require(Invalid(malformed),"分类不适用时拒绝残留观影记录");
+                CinemaVisit.ClearInvalid(malformed);
+                Require(!Invalid(malformed) && malformed.Experiences[1].Score==9m && Roundtrip(lib),"确认更改分类后只清除副本中的观影标签");
+            }
+            finally { Directory.Delete(root,true); }
+        }
+
         static void CheckLibraryViews() {
             var app = new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
             UI.Resources(app);
+            CheckCinema();
             System.Threading.SynchronizationContext.SetSynchronizationContext(
                 new System.Windows.Threading.DispatcherSynchronizationContext(app.Dispatcher));
             var data = new Library();
@@ -1668,6 +1874,8 @@ namespace Journal {
             if (!args.Contains("--nine-model")) Catalog.CheckCreditLoading(Require);
             CheckNineModel();
             if (args.Contains("--nine-model")) return;
+            CheckPhoneTransfer();
+            CheckChineseCatalog();
             MatchItem Edition(string id,string parent,string year) => new MatchItem {
                 Name="同名书",Kind="书籍",Who="测试作者",Year=year,Publisher="样例社",
                 Key="/book/"+id,NeoWork=parent,Pic="https://neodb.social/m/item/book/test.jpg"

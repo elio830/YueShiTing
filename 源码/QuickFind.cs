@@ -101,6 +101,9 @@ namespace Journal
                 results.Children.Add(Gap(line,0,0,0,5));
             }
 
+            const string cinemaTitle="年度影院总结", cinemaHint="按观影日期回顾影院、重映和年度片单";
+            bool CinemaShortcut(string term) => term=="影院" || term=="重映" || term=="年度影院" || term==cinemaTitle;
+
             void Commands(string term)
             {
                 var q=Data.Filled(term)?new SearchText(term):null;
@@ -117,6 +120,7 @@ namespace Journal
                 Item("我的足迹","年度报告、统计、个人评分和海报",ShowFootprints);
                 if (q != null)
                 {
+                    if (!CinemaShortcut(term)) Item(cinemaTitle,cinemaHint,()=>ShowCinema());
                     Item("记录足迹","按手记日期查看月度记录和日历",()=>OpenFootprints(false, experience:false));
                     Item("体验足迹","按实际体验日期查看月度足迹和日历",()=>OpenFootprints(false, experience:true));
                 }
@@ -167,8 +171,9 @@ namespace Journal
                     }
                     finally {homeWorker.Release();}
                     if(token.IsCancellationRequested || closed)return;
+                    if(CinemaShortcut(term)) Choice(cinemaTitle,cinemaHint,()=>ShowCinema());
                     foreach(var row in hits.Rows)
-                        Choice(row.Title,EntryLine(row),()=>{
+                        Choice(RecordCaption(row),EntryLine(row),()=>{
                             if(lib.Works.Any(w=>w.Id==row.Id))ShowDetail(row.Id);
                             else Notify("这条记录已改变，请重新查找。");
                         });

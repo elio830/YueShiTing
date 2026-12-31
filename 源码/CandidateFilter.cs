@@ -31,7 +31,7 @@ namespace Journal
                 {
                     var p = pick = item as Pick;
                     var m = p.Item;
-                    text = new[] { p.Title, p.Local, p.By, p.Year, m?.Original, m?.ChineseName,
+                    text = new[] { p.Title, p.Local, ChineseTitles.SearchName(p), p.By, p.Year, m?.Original, m?.ChineseName,
                         m?.CollectionName, m?.Publisher, m?.Translator, m?.Isbn }.Concat(Catalog.WorkAliases(p));
                 }
                 plain = text.Where(Data.Filled).Select(SearchText.TitleKey).Distinct().ToArray();
@@ -129,7 +129,7 @@ namespace Journal
                 results = null;
                 return true;
             }
-            int revision = Catalog.CreditRevision;
+            int revision = unchecked(Catalog.CreditRevision * 397 + ChineseTitles.Revision);
             if (snapshot != null && !Unchanged(entries)) Invalidate();
             if (text == term && snapshot != null && (job != null || revision == index.Revision)) return job == null;
             job?.Cancel();

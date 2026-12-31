@@ -174,14 +174,15 @@ namespace Journal
         FrameworkElement EntryRow(TrailEntry entry)
         {
             var w = entry.Work;
-            var lines = V(LineOf(w.Title, 15, Ink, true), Gap(LineOf(Join(entry.Recorded.Label, w.Creator), 12, Muted), 0, 3));
+            var caption = Desk.RecordCaption(w);
+            var lines = V(LineOf(caption, 15, Ink, true), Gap(LineOf(Join(entry.Recorded.Label, w.Creator), 12, Muted), 0, 3));
             var mark = Icon(w.Kind, Accent(w.Kind), 16);
             var points = T(Data.ScoreText(entry.Score), 14, entry.High ? Rust : Muted, true);
             var row = Columns("26", "*", "Auto");
             At(row, mark, 0);
             At(row, lines, 1);
             At(row, Gap(points, 9), 2);
-            return Flat("查看记录 · " + w.Title, row, () => { Record = entry; window.Close(); });
+            return Flat("查看记录 · " + caption, row, () => { Record = entry; window.Close(); });
         }
     }
 }

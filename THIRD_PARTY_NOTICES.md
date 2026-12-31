@@ -29,3 +29,9 @@ IMDb、豆瓣、Pitchfork、Rate Your Music、NeoDB、Discogs 等为外部站点
 ## 署名与译名
 
 人物目录采用 [Wikidata 结构化数据](https://www.wikidata.org/wiki/Wikidata:Licensing)（CC0），按P50（作者）、P57（导演）和P175（表演者）整理部分公开署名，结合人物别名和作品编号核对。莱姆中文书名参考[中国作家网访谈](https://www.chinawriter.com.cn/n1/2021/1018/c405057-32256755.html)。这些数据供检索使用，可能有遗漏、异译、合著和不同版本。
+
+## 中文检索与版本
+
+《智利之夜》等作品的原名、常见中文译名、作者与出版信息可按[Wikidata作品编号](https://www.wikidata.org/wiki/Q432236)、[Open Library原作编号](https://openlibrary.org/works/OL712021W)和ISBN核对。书目表仅提供版本识别信息，不包含书籍正文、图片或评论。
+
+“参考译名.tsv”供检索内置公开目录中的书籍和影片，部分名称由[Helsinki-NLP/opus-mt-en-zh](https://huggingface.co/Helsinki-NLP/opus-mt-en-zh)辅助翻译，可能有误。程序未包含模型权重或IMDb数据集。

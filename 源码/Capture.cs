@@ -36,6 +36,7 @@ namespace Journal
             var attachments = new AttachmentEditor(window);
             var reflection = Field(JournalMedia.Reflection(startKind), notes);
             var date = Box();
+            var cinema = new CinemaPicker(date);
             var lens = new Lens(window, online){EntryDraft=true};
             var form = new ComboBox();
             string activeKind = null;
@@ -82,6 +83,7 @@ namespace Journal
             form.SelectionChanged += (o,e) =>
             {
                 if (updatingType || restoring) return;
+                cinema.UpdateKind(activeKind,Val(form));
                 manualType=Val(form)!=WorkTypes.Auto;
                 var filter=Val(kind)=="音乐" && manualType ? Val(form) : null;
                 var medium=Val(kind)=="影视" && manualType ? Val(form) : null;
@@ -111,6 +113,7 @@ namespace Journal
                     activeKind=k;
                 }
                 updatingType=false;
+                cinema.UpdateKind(k,Val(form));
                 form.IsEnabled = Data.Kinds.Contains(k);
                 form.ToolTip = WorkTypes.FromMatch(m) ?? "选择作品或类别后可指定细分类";
             }
@@ -161,6 +164,8 @@ namespace Journal
                     }
                 }
                 finally { restoring = false; }
+                cinema.UpdateKind(Val(kind),Val(form));
+                if(doc==null)cinema.Set(false,false);
                 lookup();
                 title.Focus();
             }
@@ -173,7 +178,7 @@ namespace Journal
                         Title = SavedTitle(m), Kind = m?.Kind ?? Val(kind),
                         Creator = stage() ? stageCreator.Text : "", Form = Val(form)
                     };
-                }, SetIdentity, true);
+                }, SetIdentity, cinema, true);
             draft.Attach(window);
             var cancel = Btn("取消", () => window.Close());
             var desk = owner as Desk;
@@ -207,6 +212,8 @@ namespace Journal
                         External = m == null || lens.Current == null ? null : Data.Copy(lens.Current)
                     };
                     Data.Check(m==null || !WorkTypes.ConflictingForms(k,w.Form,WorkTypes.FromMatch(m)), "所选版本与细分类不符，请换一个版本。");
+                    cinema.UpdateKind(k,w.Form);
+                    cinema.Apply(w);
                     Data.Validate(w);
                     if (!EntryMatch.Prepare(window, w, out var chosen)) return;
                     chosen.RecordedAt = Experience.Now;
@@ -262,7 +269,7 @@ namespace Journal
                 input.TabIndex = tab++;
             var time = Field("体验时间（可留空）", date);
             var personal = V(draft.Bar, stageCreatorField, Pair(Field("我的评分（0–10）", score), time),
-                Pair(EntryRating.For(score), EntryDate.UnderField(date)),
+                Pair(EntryRating.For(score), EntryDate.UnderField(date)), cinema,
                 Field("一句话短评", impression), reflection, attachments);
             window.SizeChanged += (s,e) =>
             {

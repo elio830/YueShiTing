@@ -24,6 +24,30 @@ namespace Journal
 
         void ShowFootprints() => OpenFootprints(false);
         void ShowTaste() => OpenFootprints(false, true);
+
+        void ShowCinema(int year=0)
+        {
+            try { YearReview.OpenCinema(this, TrailEntry.Read(lib.Works), null, OpenCinemaEntry, year); }
+            catch (Exception e) { Warn(this,e); }
+        }
+
+        internal void OpenCinemaEntry(TrailEntry entry)
+        {
+            string id=entry.Work.Id;
+            int ordinal=entry.Ordinal, originalYear=entry.Experienced.Year;
+            OpenEntryDetail(entry,libraryGeneration,"‹  返回年度影院",() =>
+            {
+                // A corrected or newly completed date can move the visit into
+                // a different year. Follow the same entry across a save.
+                var work=lib.Works.FirstOrDefault(w=>w.Id==id);
+                int count=work?.Experiences?.Count ?? 0;
+                var saved=ordinal<count ? work.Experiences[ordinal] :
+                    work!=null && ordinal==count ? Experience.Current(work) : null;
+                var date=TrailDate.Experienced(saved?.Date);
+                OpenFootprints(true);
+                ShowCinema(saved?.Cinema==true && date.Exact ? date.Year : originalYear);
+            });
+        }
         void BackToTrailList() => OpenFootprints(true);
 
         internal void MoreByCreator(string role, string name)
@@ -394,15 +418,24 @@ namespace Journal
             var report = Btn("年度报告", () =>
             {
                 if (job == null && !stopped)
-                    try { YearReview.Open(owner, index, summary); }
+                    try { YearReview.Open(owner, index, summary, owner.OpenCinemaEntry); }
                     catch (Exception ex) { Warn(owner, ex); }
             }, true);
             report.IsEnabled = canReport;
             report.ToolTip = canReport ? "阅读年度回顾，制作分享海报" : summary.ByExperience ? "请先填写完整的体验日期" : "请先补充记录日期";
             ToolTipService.SetShowOnDisabled(report, true);
+            var cinema = Btn("年度影院", () =>
+            {
+                if (job != null || stopped) return;
+                try { YearReview.OpenCinema(owner, index, summary, owner.OpenCinemaEntry); }
+                catch (Exception ex) { Warn(owner, ex); }
+            });
+            cinema.ToolTip = "按观影日期回顾影院场次、重映和片单";
+            cinema.Content = H(Icon("影视", GreenText, 16),Gap(T("年度影院",14,GreenText,true),7));
+            AutomationProperties.SetName(cinema,"年度影院");
             // The two timelines have dedicated tabs. Only the portrait needs a basis picker.
             basis.Visibility = state.Portrait ? Visibility.Visible : Visibility.Collapsed;
-            var top = PairAt(HeadingText("我的足迹", 29), H(basis, Gap(year, 7), Gap(report, 8)), state.Portrait ? 510 : 390, sizeToRight:true);
+            var top = PairAt(HeadingText("我的足迹", 29), H(basis, Gap(year, 7), Gap(cinema, 8), Gap(report, 8)), state.Portrait ? 680 : 540, sizeToRight:true);
             basis.SelectionChanged += (o, e) =>
             {
                 if (basis.SelectedIndex < 0 || stopped) return;

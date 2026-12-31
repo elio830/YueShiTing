@@ -2474,30 +2474,57 @@
 +	Q5900491	OL857586W		Secret story of a novel	Secret story of a novel	Historia secreta de una novela
 +	Q5979860		1959	Los jefes	Los jefes
 +	Q5721693			Bases para una interpretación de Rubén Darío	Bases para una interpretación de Rubén Darío
-@	Q297532	书籍	罗贝托·波拉尼奥	Roberto Bolaño	波拉尼奥|ロベルト・ボラーニョ|로베르토 볼라뇨	OL6493404A|OL56795A
-+	Q219437	OL16071085W	2004	2666	2666
-+	Q898056	OL712032W	1998	The Savage Detectives	荒野侦探	Los detectives salvajes
-+	Q4748942	OL712012W	1999	Amulet	护身符 (小说)	Amuleto|護身符|护身符
-+	Q3972947	OL712028W	1996	Distant Star	遥远星辰	Estrella distante
-+	Q6983393	OL9109240W	1996	Nazi Literature in the Americas	美洲纳粹文学	La literatura nazi en América
-+	Q3667421	OL712031W	1997	Llamadas telefónicas	地球上最后的夜晚
-+	Q112967205			Last Evenings on Earth	地球上最后的夜晚
-+	Q1877296	OL712024W	2002	A Little Lumpen Novelita	A Little Lumpen Novelita
-+	Q3227858	OL15413754W	2010	The Third Reich	The Third Reich	El Tercer Reich
-+	Q432236	OL712026W	2000	By Night in Chile	By Night in Chile	Nocturno de Chile
-+	Q4777474	OL712011W	2002	Antwerp	Antwerp	Amberes
-+	Q9019517	OL712030W	1993	The Skating Rink	The Skating Rink	La pista de hielo
-+	Q27555056	OL17594017W	2016	The Spirit of Science Fiction	The Spirit of Science Fiction	El espíritu de la ciencia-ficción
-+	Q5965405	OL8034446W	2007	The Unknown University	The Unknown University
-+	Q5981201	OL16016947W	2011	Woes of the True Policeman	Woes of the True Policeman	Los sinsabores del verdadero policía
-+	Q6902555	OL15316414W	1982	Monsieur Pain	Monsieur Pain
-+	Q7761422	OL16952275W	1994	The Romantic Dogs	The Romantic Dogs	Los perros románticos
-+	Q7838699	OL712023W	2000	Tres	Tres
-+	Q7760386	OL15316413W	2010	The Return	The Return
-+	Q3794095		2003	The Insufferable Gaucho	The Insufferable Gaucho	El gaucho insufrible
-+	Q34020616		2017	Cowboy Graves	Cowboy Graves	Sepulcros de vaqueros
-+	Q551490		2001	Murdering Whores	Murdering Whores	Putas asesinas
-+	Q7763136		2007	The Secret of Evil	The Secret of Evil	El secreto del mal
+@	Q297532	书籍	罗贝托·波拉尼奥	Roberto Bolaño	波拉尼奥|ロベルト・ボラーニョ|로베르토 볼라뇨|博拉紐|羅貝托·博拉紐|罗伯托·波拉尼奥|波拉尼奧	OL6493404A|OL56795A
++	Q219437	OL712025W	2004	2666	2666
++	Q898056	OL712032W	1998	The Savage Detectives	荒野侦探	Los detectives salvajes|荒野偵探|狂野追尋|狂野追寻
++	Q4748942	OL712012W	1999	Amulet	护身符	Amuleto|護身符
++	Q3972947	OL712028W	1996	Distant Star	遥远的星辰	Estrella distante|遥远星辰|遙遠的星辰
++	Q6983393	OL9109240W	1996	Nazi Literature in the Americas	美洲纳粹文学	La literatura nazi en América|美洲納粹文學
++	Q3667421	OL712031W	1997	Llamadas telefónicas	通话	通話
++	Q112967191	OL11481064W	2006	Last Evenings on Earth	地球上最后的夜晚	地球上最後的夜晚
++	Q1877296	OL712024W	2002	A Little Lumpen Novelita	A Little Lumpen Novelita	Una novelita lumpen|一部流氓小說|一部流氓小说
++	Q3227858	OL15193532W	2010	The Third Reich	帝国游戏	El Tercer Reich|第三帝国|帝國遊戲
++	Q432236	OL712021W	2000	By Night in Chile	智利之夜	Nocturno de Chile
++	Q4777474	OL712011W	2002	Antwerp	安特卫普	Amberes|安特衞普|安特衛普
++	Q9019517	OL712030W	1993	The Skating Rink	The Skating Rink	La pista de hielo|溜冰場|溜冰场
++	Q27555056	OL17594017W	2016	The Spirit of Science Fiction	科幻精神	El espíritu de la ciencia-ficción
++	Q5965405	OL8034446W	2007	The Unknown University	未知大学	La universidad desconocida|未知大學
++	Q5981201	OL16016947W	2011	Woes of the True Policeman	Woes of the True Policeman	Los sinsabores del verdadero policía|真正警察的烦恼|真警察的烦恼|真正的警察的煩惱|真正的警察的烦恼
++	Q6902555	OL712019W	1982	Monsieur Pain	佩恩先生
++	Q7761422	OL712018W	1994	The Romantic Dogs	浪漫主义狗	Los perros románticos|浪漫的狗|浪漫主義狗|Los perros románticos
++	Q7838699	OL712023W	2000	Tres	三
++	Q7760386	OL15316413W	2010	The Return	重返暗夜	El Retorno
++	Q3794095	OL712014W	2003	The Insufferable Gaucho	令人难以忍受的高乔人	El gaucho insufrible|令人難以忍受的高喬人
++	Q34020616	OL21253413W	2017	Cowboy Graves	Cowboy Graves	Sepulcros de vaqueros|牛仔之墓
++	Q551490	OL8034451W	2001	Murdering Whores	行凶的婊子	Putas asesinas
++	Q7763136	OL8034439W	2007	The Secret of Evil	邪恶的秘密	El secreto del mal|邪惡的秘密
++	Q112835603	OL44719362W	1997	Sensini	圣西尼
++	Q112835735		1997	Henri Simon Leprince	亨利·西蒙·勒普兰斯
++	Q112835811		1997	Enrique Martín	恩里克·马丁
++	Q112861475		1997	A Literary Adventure	一件文学奇事	Una aventura literaria
++	Q112861489		1997	Phone Calls	通话	Llamadas telefónicas
++	Q112861510		1997	The Grub	毛毛虫	El Gusano
++	Q112911625		1997	Anne Moore's Life	安妮·穆尔的生平	Vida de Anne Moore
++	Q113072783		2001	Mauricio ("The Eye") Silva	“小眼”席尔瓦	El Ojo Silva
++	Q113072805		2001	Gómez Palacio	戈麦斯帕拉西奥
++	Q113072830		2001	Last Evenings On Earth	地球上最后的夜晚	Últimos atardeceres en la tierra
++	Q113101156		2001	Days of 1978	1978年的几天	Días de 1978
++	Q113101162		2001	Vagabond in France and Belgium	在法国和比利时闲逛	Vagabundo en Francia y Bélgica
++	Q113127585		2001	Dentist	牙科医生	Dentista
++	Q113127599		2001	Dance Card	邀舞卡	Carnet de baile
++	Q112873504		1997	Snow	雪	La nieve
++	Q112873508		1997	Another Russian Tale	又一个俄罗斯故事	Otro cuento ruso
++	Q112873526		1997	William Burns	威廉·伯恩斯
++	Q112892339		1997	Detectives	警探们
++	Q112892343		1997	Cell Mates	狱友们	Compañeros de celda
++	Q112892373		1997	Clara	克拉拉
++	Q112911504		1997	Joanna Silvestri	乔安娜·西尔维斯特里
++	Q113101165		2001	Prefiguration of Lalo Cura	拉罗神父的预想	Prefiguración de Lalo Cura
++	Q113124976		2001	Murdering Whores	行凶的婊子	Putas asesinas
++	Q113124980		2001	The Return	回归	El retorno
++	Q113124983		2001	Buba	布巴
++	Q113127591		2001	Photos	照片	Fotos
++	Q113134040		2001	Meeting with Enrique Lihn	与恩里克·林恩相遇	Encuentro con Enrique Lihn
 @	Q93166	书籍	米兰·昆德拉	Milan Kundera	昆德拉|ミラン・クンデラ|밀란 쿤데라	OL20887A
 +	Q917055	OL8972751W	1984	The Unbearable Lightness of Being	生命中不能承受之轻	Nesnesitelná lehkost bytí
 +	Q1156065	OL10402333W	1967	The Joke	玩笑	Žert
@@ -44905,7 +44932,7 @@
 +	Q42792193	tt2793502	2009	Serious Games 1: Watson Is Down	Serious Games 1: Watson Is Down
 +	Q55584144	tt0063345	1969	The Inextinguishable Fire	The Inextinguishable Fire
 @	Q7497768	影视	小川绅介	Shinsuke Ogawa	小川紳介|오가와 신스케	
-+				三里塚 第二砦の人々	三里塚 第二砦の人々
++			1971	三里塚 第二砦の人々	三里冢第二道防线的人们
 @	Q936935	影视	约翰·范·德·库肯	Johan van der Keuken	ヨハン・ファン・デル・クーケン|요한 판데르쾨컨	
 +	Q131395539	tt0189390	1967	Big Ben Webster in Europe	韦伯斯特在欧洲	韋伯斯特在歐洲
 +	Q3352143	tt9134614	1994	On Animal Locomotion	动物潜行速写	動物潛行速寫

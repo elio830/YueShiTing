@@ -32,7 +32,7 @@ namespace Journal
             box.ItemsSource = options;
             box.SelectedItem = Data.Filled(value) ? value : WorkTypes.Auto;
         }
-        internal static StackPanel ExperienceFields(Window owner, Work w, out Action apply, out EntryDraft draft, string context, string mode)
+        internal static StackPanel ExperienceFields(Window owner, Work w, out Func<bool> apply, out EntryDraft draft, string context, string mode, bool historical = false)
         {
             var experienceDate = UI.Box(w.Date);
             var score = UI.Box(w.Score.HasValue ? Data.ScoreText(w.Score) : "");
@@ -41,22 +41,35 @@ namespace Journal
             var attachments = new AttachmentEditor(owner, w.Attachments);
             var form = new ComboBox();
             SetTypes(form,w.Kind,WorkTypes.Of(w));
+            if(historical)
+            {
+                form.IsEnabled=false;
+                form.ToolTip="细分类属于整部作品，可在“编辑作品”中修改。";
+            }
+            var cinema = new CinemaPicker(experienceDate,w);
+            void UpdateCinema() => cinema.UpdateKind(w.Kind,UI.Val(form));
+            form.SelectionChanged += (s,e) => UpdateCinema();
+            UpdateCinema();
             draft = new EntryDraft(owner, context, mode, w, experienceDate, score, impression, notes, attachments,
                 () => new EntryDocument { Title = w.Title, Kind = w.Kind, Creator = w.Creator, Form = UI.Val(form) },
-                doc => SetTypes(form, w.Kind, doc.Form));
+                doc => { if(!historical)SetTypes(form,w.Kind,doc.Form); }, cinema);
             apply = () =>
             {
+                var selectedForm = UI.Val(form)==WorkTypes.Auto ? null : UI.Val(form);
+                if(!cinema.ConfirmChange(Window.GetWindow(cinema) ?? owner,w,w.Kind,selectedForm))return false;
                 w.Date = experienceDate.Text.Trim();
                 w.Score = string.IsNullOrWhiteSpace(score.Text) ? (decimal? )null : Data.Number(score.Text, "我的评分");
                 w.Impression = impression.Text.Trim();
                 w.Notes = notes.Text.Trim();
                 w.Attachments = attachments.Value();
-                w.Form = UI.Val(form)==WorkTypes.Auto ? null : UI.Val(form);
+                w.Form = selectedForm;
+                cinema.Apply(w);
                 Data.Validate(w);
+                return true;
             };
             bool adding = context.StartsWith("again/") || context.StartsWith("discovery/");
             var fields = UI.V(draft.Bar, UI.Field("体验时间（可留空，如高中时、2023年）", experienceDate),
-                EntryDate.UnderField(experienceDate, adding ? null : w),
+                EntryDate.UnderField(experienceDate, adding ? null : w), cinema,
                 RecordTime(w, adding),
                 UI.Pair(UI.Field("我的评分（0.0–10.0，可留空）", score), UI.Field("细分类", form)),
                 EntryRating.For(score), UI.Field("一句话短评", impression), UI.Field(JournalMedia.Reflection(w.Kind), notes), attachments);
@@ -64,15 +77,15 @@ namespace Journal
             return fields;
         }
 
-        public static void LogExperience(Window owner, Work w, Action<Work> save)
+        public static void LogExperience(Window owner, Work w, Action<Work> save, bool historical = false)
         {
             string context = (owner as Desk)?.NoteContext(w) ?? "note/" + w.Id;
             var fields = ExperienceFields(owner, w, out var apply, out var draft, context,
-                context.StartsWith("again/") ? "再记一次" : context.StartsWith("history/") ? "历史手记" : "写手记");
+                context.StartsWith("again/") ? "再记一次" : historical || context.StartsWith("history/") ? "历史手记" : "写手记", historical);
             Editor ed = null;
             ed = new Editor(owner, "写手记", w.Title + "   ·   " + w.Kind, () =>
             {
-                apply();
+                if (!apply()) return;
                 if (context.StartsWith("again/")) w.RecordedAt = Experience.Now;
                 save(w);
                 draft.Saved(ed);
@@ -89,6 +102,7 @@ namespace Journal
             var creator = UI.Box(w.Creator);
             var form = new ComboBox { IsEditable=true };
             var date = UI.Box(w.Date);
+            var cinema = new CinemaPicker(date,w);
             var score = UI.Box(w.Score.HasValue ? Data.ScoreText(w.Score) : "");
             var impression = UI.Box(w.Impression, 56);
             var notes = UI.Box(w.Notes, 120);
@@ -121,6 +135,9 @@ namespace Journal
                 v.Impression = impression.Text.Trim();
                 v.Notes = notes.Text.Trim();
                 v.Attachments = attachments.Value();
+                if(!cinema.ConfirmChange(ed,w,v.Kind,v.Form))return;
+                cinema.UpdateKind(v.Kind,v.Form);
+                cinema.Apply(v);
                 Data.Validate(v);
                 if (add)
                 {
@@ -140,7 +157,11 @@ namespace Journal
                 System.Windows.Automation.AutomationProperties.SetName(notes, JournalMedia.Reflection(k));
                 ((TextBlock)creatorLabel.Children[0]).Text = k == "书籍" ? "作者 / 编者" : k == "影视" ? "导演 / 主创" : "音乐人 / 团体";
                 SetTypes(form,k,k==w.Kind ? WorkTypes.Of(w) : null);
+                cinema.UpdateKind(k,form.Text);
             };
+            form.SelectionChanged += (s,e) => cinema.UpdateKind(UI.Val(kind),UI.Val(form));
+            form.AddHandler(System.Windows.Controls.Primitives.TextBoxBase.TextChangedEvent,
+                new TextChangedEventHandler((s,e)=>cinema.UpdateKind(UI.Val(kind),form.Text)), true);
             kind.SelectionChanged += (s, e) => labels();
             labels();
             draft = new EntryDraft(owner, add ? "manual" : EntryMatch.EditingKey(w), add ? "手动记录" : "编辑作品",
@@ -151,7 +172,8 @@ namespace Journal
                     title.Text = doc.Title;
                     creator.Text = doc.Creator;
                     SetTypes(form, doc.Kind, doc.Form);
-                });
+                    cinema.UpdateKind(doc.Kind,doc.Form);
+                }, cinema);
             draft.Attach(ed);
             ed.Fields.Children.Add(draft.Bar);
             ed.Fields.Children.Add(RecordTime(w, add));
@@ -160,6 +182,7 @@ namespace Journal
             ed.Fields.Children.Add(creatorLabel);
             ed.Fields.Children.Add(UI.Pair(UI.Field("我的评分（0.0–10.0）", score), UI.Field("体验时间（可留空）", date)));
             ed.Fields.Children.Add(UI.Pair(EntryRating.For(score), EntryDate.UnderField(date, add ? null : w)));
+            ed.Fields.Children.Add(cinema);
             ed.Fields.Children.Add(UI.Field("一句话短评", impression));
             ed.Fields.Children.Add(reflection);
             ed.Fields.Children.Add(attachments);

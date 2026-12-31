@@ -14,15 +14,15 @@ using static Journal.UI;
 
 namespace Journal
 {
-    internal enum TrailArea { Works, ExperienceTime, RecordTime, Writing, Media }
+    internal enum TrailArea { Works, ExperienceTime, RecordTime, Writing, Media, Screenings }
 
     // A match must belong to the selected experience. Searching past notes on
     // a work must not also return its other reads, screenings or listens.
     internal sealed class TrailQuery
     {
-        internal static readonly string[] Areas = { "作品与创作者", "体验时间", "记录时间", "短评和感想", "附件说明" };
+        internal static readonly string[] Areas = { "作品与创作者", "体验时间", "记录时间", "短评和感想", "附件说明", "观影标签" };
         internal static readonly string[] Hints = { "搜索作品名或创作者", "如大三上、2024年3月", "如2025年或2025-03-06",
-            "搜索短评或感想，多个词用空格分开", "搜索附件名、说明或分组文字" };
+            "搜索短评或感想，多个词用空格分开", "搜索附件名、说明或分组文字", "输入影院、重映或待补日期" };
         readonly TrailArea area;
         readonly TrailDate date;
         readonly string[] terms;
@@ -47,6 +47,8 @@ namespace Journal
                 if (area == TrailArea.ExperienceTime && text == "未填写") return !Data.Filled(x.When);
                 return ContainsAll(area == TrailArea.ExperienceTime ? x.When : actual.Label);
             }
+            if (area == TrailArea.Screenings)
+                return x.Cinema && ContainsAll("影院",x.ReRelease ? "重映" : null,x.Experienced.Exact ? null : "待补日期");
             if (area == TrailArea.Writing) return ContainsAll(x.Writing, x.Impression);
             if (area == TrailArea.Media && x.Media != null)
             {
@@ -111,13 +113,15 @@ namespace Journal
             if (text.Length == 0 && polarity == 0) return rows;
             var search = text.Length > 0 && scope == TrailArea.Works ? new SearchText(text, token) : null;
             var detail = text.Length > 0 && scope != TrailArea.Works ? new TrailQuery(scope, text) : null;
+            bool cinema = search != null && text == "影院";
+            bool reRelease = search != null && text == "重映";
             if (search != null) workIndex.Prepare(Catalog.CreditRevision, works.Length);
             var selected = new List<TrailEntry>();
             foreach (var x in rows)
             {
                 token.ThrowIfCancellationRequested();
                 if (polarity > 0 && site != null && Math.Sign(site.Difference(x)) != 2 - polarity) continue;
-                if (search != null && !workIndex.Matches(search, x.Work)) continue;
+                if (search != null && !(cinema && x.Cinema || reRelease && x.ReRelease) && !workIndex.Matches(search, x.Work)) continue;
                 if (detail != null && !detail.Matches(x)) continue;
                 selected.Add(x);
             }
@@ -225,9 +229,10 @@ namespace Journal
                 foreach (var row in showing.Skip(state.Page * step).Take(step))
                 {
                     var w = row.Work;
-                    var bold = Line(w.Title, 16, Ink, true);
+                    var caption = Desk.RecordCaption(w);
+                    var bold = Line(caption, 16, Ink, true);
                     var byline = summary.CreatorCaption(w);
-                    var detail = string.Join(" · ", new[] { w.Kind, byline, "第" + (row.Ordinal + 1) + "次" }.Where(Data.Filled));
+                    var detail = string.Join(" · ", new[] { w.Kind, CinemaVisit.Label(row.Cinema,row.ReRelease), byline, "第" + (row.Ordinal + 1) + "次" }.Where(Data.Filled));
                     var when = "体验于 " + (Data.Filled(row.When) ? row.When : "未填写") +
                         "   ·   记录于 " + row.Recorded.Label;
                     var title = V(bold, Gap(Line(detail, 12, Muted), 0, 3), Gap(Line(when, 12, Muted), 0, 3));
@@ -259,8 +264,8 @@ namespace Journal
                     var grid = Columns("29", "*");
                     At(grid, Icon(w.Kind, KindInk(w.Kind), 17), 0);
                     At(grid, Ends(Gap(title, 0, 0, 8), right), 1);
-                    var button = Plain("查看足迹 · " + w.Title + " · 第" + (row.Ordinal + 1) + "次", grid, () => open(row));
-                    button.ToolTip = $"打开《{w.Title}》第{row.Ordinal + 1}次记录";
+                    var button = Plain("查看足迹 · " + caption + " · 第" + (row.Ordinal + 1) + "次", grid, () => open(row));
+                    button.ToolTip = $"打开《{caption}》第{row.Ordinal + 1}次记录";
                     if (byline != Catalog.WrittenCredit(w)) button.ToolTip += "\n原署名 · " + Catalog.WrittenCredit(w);
                     button.Padding = new Thickness(12, 11, 15, 11);
                     body.Children.Add(Gap(Card(button, White, 0), 0, 0, 0, 8));

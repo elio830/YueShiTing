@@ -8,7 +8,7 @@ $ref = Join-Path ${env:ProgramFiles(x86)} 'Reference Assemblies\Microsoft\Framew
 if (!(Test-Path -LiteralPath "$ref\PresentationFramework.dll")) { throw 'Install .NET Framework 4.8 targeting pack.' }
 $refs = 'mscorlib','System','System.Core','System.Security','System.Xml','System.Runtime.Serialization','System.Net.Http','System.Web.Extensions','System.IO.Compression','System.Xaml','WindowsBase','PresentationCore','PresentationFramework' | ForEach-Object { "/r:$ref\$_.dll" }
 $sources = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' | ForEach-Object FullName)
-$refs += "/resource:$PSScriptRoot\zxing.dll,PhoneQrLibrary", "/resource:$PSScriptRoot\PhoneUpload.html,PhoneUpload"
+$refs += "/resource:$PSScriptRoot\zxing.dll,PhoneQrLibrary", "/resource:$PSScriptRoot\PhoneUpload.html,PhoneUpload", "/resource:$PSScriptRoot\参考译名.tsv,TitleHints", "/resource:$PSScriptRoot\书目版本.tsv,BookTranslations"
 if ($Test) { $out = Join-Path $root '测试\Journal.Tests.exe'; $entry = 'Journal.Checks'; $target = 'exe'; $sources += Join-Path $root '测试\Checks.cs' } else { $out = Join-Path $root $ReleaseName; $entry = 'Journal.Program'; $target = 'winexe' }
 $logo = "/resource:$PSScriptRoot\Logo.png,AppLogo"
 $refs += "/resource:$PSScriptRoot\海岸-日.jpg,CoastDay", "/resource:$PSScriptRoot\海岸-夜.jpg,CoastNight"

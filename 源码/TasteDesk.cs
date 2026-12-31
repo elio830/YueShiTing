@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -44,31 +43,6 @@ namespace Journal
             Update(null, null);
         }
 
-        // A save rebuilds the detail panel. Carry its return path only across
-        // that same-work refresh, without keeping a discarded page alive.
-        sealed class TasteReturn
-        {
-            internal string Id, Label;
-            internal int Ordinal, Generation, Earlier = -1;
-            internal Action Back;
-        }
-        TasteReturn pendingTaste;
-        ConditionalWeakTable<DockPanel, TasteReturn> tasteRoutes;
-        TasteReturn TakeTasteReturn(Work work, DockPanel root)
-        {
-            var route = pendingTaste;
-            pendingTaste = null;
-            if (route == null && tasteRoutes != null && page.Content is DockPanel previous)
-                tasteRoutes.TryGetValue(previous, out route);
-            if (route == null || route.Id != work.Id || route.Generation != libraryGeneration) return null;
-            int earlier = work.Experiences?.Count ?? 0;
-            if (route.Earlier >= 0 && earlier > route.Earlier) route.Ordinal = earlier;
-            route.Earlier = earlier;
-            if (tasteRoutes == null) tasteRoutes = new ConditionalWeakTable<DockPanel, TasteReturn>();
-            tasteRoutes.Add(root, route);
-            return route;
-        }
-
         void OpenTaste(TasteView view, CreatorHit person, List<Pick> loaded, Action back)
         {
             if (EditingRecord) { Notify("请先保存或取消当前记录。"); return; }
@@ -85,16 +59,7 @@ namespace Journal
                 if (!IsLoaded || generation != libraryGeneration) return;
                 if (pane.Record != null)
                 {
-                    var entry = pane.Record;
-                    string id = entry.Work.Id;
-                    if (!lib.Works.Any(w => w.Id == id)) { Notify("这部作品已不在作品库中。"); return; }
-                    pendingTaste = new TasteReturn
-                    {
-                        Id = id, Generation = generation, Ordinal = entry.Ordinal, Back = Return,
-                        Label = "‹  返回创作者档案"
-                    };
-                    try { ShowDetail(id); }
-                    finally { pendingTaste = null; }
+                    OpenEntryDetail(pane.Record,generation,"‹  返回创作者档案",Return);
                 }
                 else if (pane.Candidate != null)
                 {

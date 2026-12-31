@@ -613,7 +613,7 @@ namespace Journal
                     && (Val(kindBox) == "全部类别" || x.Kind == Val(kindBox))
                     && (musicForm.SelectedIndex<=0 || listForm(x)==Val(musicForm))
                     && (noteQuery!=null && Data.Filled(lib.Plan(x)?.Reason) && noteQuery.Matches(lib.Plan(x).Reason) ||
-                        (term == null ? directoryText.Contains(x) : term.Key.Length==0 || term.Matches(new[]{x.Title,x.Local,x.By,x.Year,x.Item?.Original,x.Item?.ChineseName,
+                        (term == null ? directoryText.Contains(x) : term.Key.Length==0 || term.Matches(new[]{x.Title,x.Local,ChineseTitles.SearchName(x),x.By,x.Year,x.Item?.Original,x.Item?.ChineseName,
                         x.Item?.CollectionName,x.Item?.Publisher,x.Item?.Translator,x.Item?.Isbn}.Concat(Catalog.WorkAliases(x)).ToArray())
                         || Catalog.PickSearchRank(term,x)>0))).ToList();
             };

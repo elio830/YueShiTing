@@ -11,7 +11,7 @@ namespace Journal
     // Text is from the selected period's aggregates; names are drawn only after the user selects a list.
     static class YearPoster
     {
-        static string Caption(string title)
+        internal static string Caption(string title)
         {
             string cut = title.Length > 160 ? title.Substring(0, char.IsHighSurrogate(title[159]) ? 159 : 160) : title;
             return new string(cut.Where(c => !char.IsControl(c)).ToArray());

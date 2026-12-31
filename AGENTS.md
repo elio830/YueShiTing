@@ -17,7 +17,9 @@
 | 调整年度报告和分享图 | `YearReview.cs`、`YearPoster.cs`、`ReportDocument.cs` | 切换范围恢复仅统计，检查HTML转义，验证图片尺寸及无手记附件 |
 | 调整大库检索和目录 | `QuickFind.cs`、`LibraryView.cs`、`LibraryIndex.cs`、`HomeItems.cs`、`HomeSearch.cs`、`CandidateFilter.cs`、`CandidateLabels.cs`、`CandidateIdentity.cs` | 快速输入、取消、替换库、分页回查、同名不同编号和无结果 |
 | 调整九宫格和海报 | `NineWorks.cs`、`Data.cs` | 保留已有顺序，验证替换、取消、撤销、换封面及导出 |
-| 扩展分享与手机上传 | `Sharing.cs`、`SharePackage.cs`、`PhoneTransfer.cs`、`PhoneUpload.html` | 默认隐私、预览确认、会话失效和附件限制 |
+| 影院和重映 | `CinemaPicker.cs`、`CinemaVisit.cs`、`CinemaYear.cs`、`CinemaPoster.cs` | 完整日期、再次观看、备份和分享的隐私边界 |
+| 中文译名与译本 | `FilmTitleLookup.cs`、`TranslatedBooks.cs`、`TitleHints.cs` | 同名异作、编号冲突、收录和单行本 |
+| 扩展分享与手机上传 | `Sharing.cs`、`SharePackage.cs`、`PhoneControls.cs`、`PhoneTransfer.cs`、`PhonePairing.cs`、`PhoneUpload.html`、`PhoneUsb.cs` | 默认隐私、预览确认、会话失效和附件限制 |
 
 ## 让本地目录更丰富
 

@@ -136,8 +136,7 @@ namespace Journal
             query = m.Name;
             kind = m.Kind;
             creator = m.Who;
-            if (online && m.Kind=="书籍" && (Catalog.DirectoryOnly(m) || m.Key.StartsWith("/ol/")))
-            { Search(Catalog.LookupTitle(FirstText(m.ChineseName,m.Name)),m.Kind,m.Who,true,seed:m); return; }
+            if (Catalog.BookWorkDirectory(m)) { SearchBook(Pick.From(m)); return; }
             actions.Visibility = m.Kind=="书籍" ? Visibility.Visible : Visibility.Collapsed;
             Select(m);
         }
@@ -342,8 +341,8 @@ namespace Journal
 
         public void Select(MatchItem m)
         {
-            if(ChoosingBook && editionHint!=null && Catalog.QueryIsbn(query)!=null && !Catalog.RelatedBook(editionHint,m) &&
-                !Confirm(owner,"这个 ISBN 查到的资料与原书不完全匹配。\n原书  《"+editionHint.Name+"》 "+editionHint.Who+
+            if(ChoosingBook && editionHint!=null && m.Kind=="书籍" && m.Key!=editionHint.Key && !Catalog.RelatedBook(editionHint,m) &&
+                !Confirm(owner,"这个版本的资料与原书不完全匹配。\n原书  《"+editionHint.Name+"》 "+editionHint.Who+
                     "\n查到  《"+m.Name+"》 "+m.Who+"\n仍要将这个版本用于原书吗？"))return;
             SelectItem(m,false);
         }
@@ -474,7 +473,12 @@ namespace Journal
             string identity = scores.Any(r => r.Site == "MusicBrainz") ? "MusicBrainz · 音乐资料" :
                 Catalog.EditionCandidate(m) ? Catalog.EditionSource(m)+"  /  已选版本" :
                 Catalog.DirectoryOnly(m) ? "目录条目  /  未确认平台版本" : "MATCHED RECORD   /   已匹配";
-            At(g, V(Eyebrow(identity, Rust), Gap(ChineseTitles.Label(Pick.From(m), online, 19, Ink), 0, 3, 0, 3), T(m.Line, 12, Muted)), 1);
+            var name=ChineseTitles.Label(Pick.From(m),online,19,Ink);
+            var metadata=V(Eyebrow(identity,Rust),Gap(name,0,3,0,3));
+            if(Catalog.EditionCandidate(m) && name.Text!=m.Name && !ChineseTitles.Chinese(m.Name))
+                metadata.Children.Add(Gap(T("此版书名  ·  "+m.Name,12,Muted),0,0,0,3));
+            metadata.Children.Add(T(m.Line,12,Muted));
+            At(g,metadata,1);
             body.Children.Add(Gap(g, 0, 0, 0, 8));
             if(s.ReferenceEdition)
                 body.Children.Add(Gap(T("参考出版版本 · 当前资料来自上方平台条目。可点「换个版本」选择你读过的版本。", 12, Muted), 0, 7));

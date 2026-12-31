@@ -38,7 +38,7 @@ namespace Journal
                 {
                     source = ChineseTitles.For(work);
                     var known = ChineseTitles.Known(source);
-                    shown = known ?? (Data.Filled(source.Local) ? source.Local : source.Title);
+                    shown = known ?? ChineseTitles.Suggested(source) ?? (Data.Filled(source.Local) ? source.Local : source.Title);
                     if (online && known == null && !stop.IsCancellationRequested) _ = Localize();
                 }
                 return shown;
@@ -80,7 +80,7 @@ namespace Journal
         public string Tint => UI.ColorFor(UI.Tint(work.Kind));
         public string Sub
         {
-            get => sub ?? (sub = string.Join(" · ", new[] { WorkTypes.Of(work) ?? work.Kind, work.Creator }.Where(Data.Filled)));
+            get => sub ?? (sub = string.Join(" · ", new[] { WorkTypes.Of(work) ?? work.Kind, CinemaVisit.Summary(work), work.Creator }.Where(Data.Filled)));
             set => sub = value;
         }
         public string ShortReview { get; set; }
@@ -807,6 +807,11 @@ namespace Journal
             finally { if (coverRequests.TryGetValue(key, out var active) && active == request) coverRequests.Remove(key); }
         }
 
+        // A translated label is for display only. Keep the stored edition,
+        // original spelling and all identifiers available for lookup.
+        internal static string RecordCaption(Work work) => work.Kind=="音乐" ? work.Title :
+            ChineseTitles.Caption(ChineseTitles.For(work)) ?? work.Title;
+
         internal void SaveWork(Work v) => SaveWork(v, true);
 
         void SaveWork(Work v, bool openDetail, Snapshot selected = null)
@@ -854,7 +859,7 @@ namespace Journal
                 ShowDetail(v.Id);
             }
             if(v.ChartLookupQueued)StartChartQueue();
-            Notify("《" + v.Title + "》" + (i < 0 ? "已加入作品库" : "的修改已保存"));
+            Notify("《" + RecordCaption(v) + "》" + (i < 0 ? "已加入作品库" : "的修改已保存"));
         }
 
         void Change(Work w, Action<Work> edit)
@@ -876,7 +881,7 @@ namespace Journal
 
         void Delete(Work w)
         {
-            if(!Confirm(this,"将《"+w.Title+"》和全部体验记录移到“最近删除”？\n可以在“整理作品库”中单独恢复。原附件保留在本机。"))return;
+            if(!Confirm(this,"将《"+RecordCaption(w)+"》和全部体验记录移到“最近删除”？\n可以在“整理作品库”中单独恢复。原附件保留在本机。"))return;
             try
             {
                 MoveToTrash(w.Id);
@@ -906,12 +911,12 @@ namespace Journal
             Sidebar();
             var root = BasePage();
             root.Tag = resume;
-            var taste=TakeTasteReturn(w,root);
+            var route=TakeDetailReturn(w,root);
             page.Content = root;
             bool fromTrail = trailDetailId == id && trailGeneration == libraryGeneration;
             void BackToList()
             {
-                if(taste!=null){taste.Back();return;}
+                if(route!=null){route.Back();return;}
                 if (fromTrail) OpenFootprints(true);
                 else if (resume==null || !resume()) ShowHome();
             }
@@ -920,7 +925,7 @@ namespace Journal
                 if (Keyboard.Modifiers==ModifierKeys.Alt && (e.Key==Key.System ? e.SystemKey : e.Key)==Key.Left)
                 { e.Handled=true; BackToList(); }
             };
-            var back = Small(taste!=null ? taste.Label : fromTrail ? "‹  返回足迹明细" : "‹  返回作品库", BackToList);
+            var back = Small(route!=null ? route.Label : fromTrail ? "‹  返回足迹明细" : "‹  返回作品库", BackToList);
             back.HorizontalAlignment = HorizontalAlignment.Left;
             DockTop(root, Gap(back, 0, 0, 0, 10));
             var v = V();
@@ -937,7 +942,21 @@ namespace Journal
             scoreCard.VerticalAlignment = VerticalAlignment.Center;
             var name = ChineseTitles.Label(ChineseTitles.For(w), online, 32, Ink);
             name.FontFamily = UI.Serif;
-            var title = V(T(meta, 13, Accent(w.Kind), true), Gap(name, 0, 5, 0, 8));
+            FrameworkElement category = T(meta, 13, Accent(w.Kind), true);
+            if (w.Cinema)
+            {
+                var badge = Card(H(Icon("影视", GreenText, 14),
+                    Gap(T(CinemaVisit.Label(w.Cinema,w.ReRelease), 12, GreenText, true), 5)), Soft, 0, null);
+                badge.Padding = new Thickness(9,4,9,4);
+                badge.CornerRadius = new CornerRadius(6);
+                badge.VerticalAlignment = VerticalAlignment.Top;
+                badge.ToolTip = TrailDate.Experienced(w.Date).Exact
+                    ? "本次观影计入" + w.Date.Substring(0,4) + "年影院总结"
+                    : "补全体验日期后，这次观影会计入年度影院总结。";
+                category.VerticalAlignment = VerticalAlignment.Center;
+                category = Ends(Gap(category,0,0,8),badge);
+            }
+            var title = V(category, Gap(name, 0, 5, 0, 8));
             var when = WorkTimes(w, includeTime:true);
             if (Data.Filled(when)) title.Children.Add(T(when, 13, Muted));
             var actions = Wrap(Btn("编辑作品", () => Forms.WorkEdit(this, lib.Works.First(v => v.Id == id), false, SaveWork), true),
@@ -982,7 +1001,7 @@ namespace Journal
                 personal.Children.Add(T("还没有写下感想。点「编辑作品」，记住此刻最想留下的一句。", 13, Muted));
             var noteCard = Card(V(Gap(Ends(personalTitle, Small("写下感想", () => Forms.LogExperience(this, Data.Copy(lib.Works.First(z => z.Id == id)), SaveWork))), 0, 0, 0, 13), personal), White, 22);
             if (w.Experiences?.Count > 0)
-                personal.Children.Add(Gap(ExperienceHistory(w, taste?.Ordinal ?? (fromTrail ? trailOrdinal : -1)), 0, 18));
+                personal.Children.Add(Gap(ExperienceHistory(w, route?.Ordinal ?? (fromTrail ? trailOrdinal : -1)), 0, 18));
             bool stage = WorkTypes.IsMusical(w);
             var generation=libraryGeneration;
             if (!stage) details = new Lens(this, online, snap =>

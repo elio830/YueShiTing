@@ -72,13 +72,15 @@ namespace Journal
         internal readonly TrailDate Recorded, Experienced, SearchDate;
         internal readonly string When, Writing, Impression;
         internal readonly IReadOnlyList<JournalAttachment> Media;
-        internal readonly bool HasText;
+        internal readonly bool HasText, Cinema, ReRelease;
         internal TrailEntry(Work work, int ordinal, Experience earlier = null)
         {
             Work = work;
             Ordinal = ordinal;
             var entry = earlier ?? Experience.Current(work);
             Score = entry.Score;
+            Cinema = entry.Cinema && CinemaVisit.Eligible(work.Kind, work.Form);
+            ReRelease = Cinema && entry.ReRelease;
             When = entry.Date?.Trim();
             Recorded = TrailDate.Recorded(entry.RecordedAt, entry.RecordedOn);
             Experienced = TrailDate.Experienced(entry.Date);

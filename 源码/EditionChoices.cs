@@ -18,9 +18,37 @@ namespace Journal
 
         TextBox editionTerm;
 
+        internal void SearchBook(Pick pick)
+        {
+            var seed=Catalog.BookLookupSeed(pick);
+            Search(Catalog.LookupTitle(FirstText(seed.ChineseName,seed.Name)),"书籍",seed.Who,true,seed:seed);
+        }
+
+        IEnumerable<MatchItem> ShowCollections(IEnumerable<MatchItem> list)
+        {
+            if(editionHint==null || Catalog.ReferenceKey(query)!=null)return list;
+            var collections=Catalog.CollectedBookEditions(Pick.From(editionHint)).Take(3).ToList();
+            if(collections.Count==0)return list;
+            foreach(var book in collections)
+            {
+                var label=string.Join("  ·  ",new[]{book.Publisher,book.Year,book.TranslatorCredit,
+                    Data.Filled(book.Isbn)?"ISBN "+book.Isbn:null}.Where(Data.Filled));
+                var inclusion=book.Binding=="部分收录" ? "部分收录于" : "收录于";
+                var note=V(T(inclusion+"《"+book.Name+"》（合集）",14,Green,true),Gap(T(label,12,Muted),0,3),
+                    Gap(T("如需记录整本合集，请单独查找。这里保留当前作品的记录与评分。",12,Muted),0,3));
+                if(Data.Link(book.Page))note.Children.Add(Gap(Small("查看合集资料 ↗",()=>Browse(owner,book.Page)),0,4));
+                body.Children.Add(Gap(Card(note,Tint("书籍"),12,null),0,0,0,9));
+            }
+            // A collected volume must not masquerade as a standalone translation.
+            return list.Where(m=>!collections.Any(c=>Catalog.SameBookEdition(c,m) ||
+                Catalog.EditionIsbn(c.Isbn) is string isbn && isbn==Catalog.EditionIsbn(m.Isbn)));
+        }
+
         string EditionStatus(IEnumerable<MatchItem> items)
         {
             if(Catalog.QueryIsbn(query)!=null)return "按 ISBN 核对书名、作者和出版信息。";
+            if(Catalog.BookWorkDirectory(editionHint))
+                return "按出版社、译者或 ISBN 选版。原作年份与译本出版年可能不同。";
             var year=editionHint?.Year;
             if(Data.Filled(year) && !items.Any(m=>m.Year==year && Catalog.QueryExact(m,query)))
                 return $"原条目标注{year}年，当前未找到同名同年版。请核对出版社或用 ISBN 查找。";
@@ -55,7 +83,7 @@ namespace Journal
             }
             catch { if(t.IsCancellationRequested)return; rows=new List<MatchItem>(); }
             if(t.IsCancellationRequested)return;
-            var title=selected.Name;
+            var title=Catalog.LookupTitle(FirstText(Catalog.BookTitle(Pick.From(selected)),FirstText(selected.ChineseName,selected.Name)));
             if(rows.Count<=1)
             {
                 Search(title,"书籍",selected.Who,true,seed:selected);
@@ -67,14 +95,14 @@ namespace Journal
             Picked=null;Current=null;
             status.Text=EditionStatus(rows);
             body.Children.Clear();
-            EditionChoices(rows,false);
+            EditionChoices(ShowCollections(rows).ToList(),false);
             Buttons(Small("按书名重搜",()=>Search(title,"书籍",selected.Who,true,seed:selected)));
         }
 
         const int EditionPageSize=6;
         readonly SemaphoreSlim imageSlots=new SemaphoreSlim(3);
         readonly Dictionary<string,Task<byte[]>> thumbnails=new Dictionary<string,Task<byte[]>>();
-        static string ImageKey(MatchItem m)=>Catalog.EditionId(m)+"|"+m.Pic;
+        static string ImageKey(MatchItem m)=>Catalog.EditionId(m)+"|"+m.Pic+"|"+m.Isbn;
 
         byte[] ChoiceThumbnail(MatchItem m)
         {
@@ -88,7 +116,7 @@ namespace Journal
             try
             {
                 await imageSlots.WaitAsync(token);
-                try { return await Task.Run(()=>Catalog.BookThumbnail(m,online,token),token); }
+                try { return await Task.Run(()=>Catalog.PublicationThumbnail(m,online,token),token); }
                 finally { imageSlots.Release(); }
             }
             catch { return null; }
@@ -98,7 +126,8 @@ namespace Journal
         {
             var label=string.Join("  ·  ",new[]{m.Publisher,m.Year,m.Binding}.Where(Data.Filled));
             var author=string.Join("  /  ",new[]{m.Who,m.TranslatorCredit}.Where(Data.Filled));
-            var button=Btn("选择 "+m.Name+" "+label+" "+author+" "+m.Isbn,()=>{
+            var title=ChineseTitles.Chinese(m.Name) ? m.Name : ChineseTitles.Caption(Pick.From(m));
+            var button=Btn("选择 "+title+" "+label+" "+author+" "+m.Isbn,()=>{
                 Select(m);
                 heading.BringIntoView();
             });
@@ -117,9 +146,10 @@ namespace Journal
             art.Children.Add(cover);
             At(grid,art,0);
             var source=Catalog.EditionSource(m);
-            if(Data.Filled(editionHint?.Year) && editionHint.Year==m.Year)source+=" · 同年";
-            var detail=V(Ends(T(m.Name,14,Ink,true),Gap(T(source+"  ›",12,Rust,true),5)),
+            if(!Catalog.BookWorkDirectory(editionHint) && Data.Filled(editionHint?.Year) && editionHint.Year==m.Year)source+=" · 同年";
+            var detail=V(Ends(T(title,14,Ink,true),Gap(T(source+"  ›",12,Rust,true),5)),
                 Gap(T(Data.Filled(label)?label:"出版信息待核对",13,Green,true),0,3));
+            if(title!=m.Name)detail.Children.Add(Gap(T("此版书名  ·  "+m.Name,12,Muted),0,3));
             if(Data.Filled(author))detail.Children.Add(Gap(T(author,12,Muted),0,3));
             if(Data.Filled(m.Isbn))detail.Children.Add(Gap(T("ISBN "+m.Isbn,11,Muted),0,3));
             detail.VerticalAlignment=VerticalAlignment.Center;

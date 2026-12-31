@@ -289,7 +289,8 @@ namespace Journal
         }
 
         static readonly Lazy<List<Pick>> LocalTitles = new Lazy<List<Pick>>(() =>
-            jayArchive.Value.Concat(international.Value.Values.SelectMany(list=>list)).Concat(bookAuthors.Value.Values.SelectMany(p=>p)).Concat(new[] {
+            jayArchive.Value.Concat(international.Value.Values.SelectMany(list=>list)).Concat(bookAuthors.Value.Values.SelectMany(p=>p))
+                .Concat(translatedBooks.Value.Editions.Select(m=>{var p=Pick.From(m);AttachBookName(p);return p;})).Concat(new[] {
                 // Wikidata Q120971152: IMDb and Douban identifiers refer to this exact series.
                 new Pick { Kind = "影视", Form = "电视剧", Title = "The Long Season", Local = "漫长的季节", By = "辛爽",
                     Year = "2023", Imdb = "tt27628576", Url = "https://movie.douban.com/subject/35588177/" }

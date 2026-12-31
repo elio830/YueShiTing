@@ -63,6 +63,7 @@ namespace Journal
         public string ShareOriginId;
         [DataMember(IsRequired = true)]
         public string Kind, Title, Date;
+        [DataMember(EmitDefaultValue=false)] public bool Cinema, ReRelease;
         [DataMember]
         public string Creator, Form, Impression, Notes;
         [DataMember(EmitDefaultValue = false)]
@@ -242,6 +243,8 @@ namespace Journal
             Check(w != null && Guid.TryParseExact(w.Id, "N", out id) && Kinds.Contains(w.Kind) &&
                 (w.ShareOriginId == null || Guid.TryParseExact(w.ShareOriginId, "N", out id)), "作品标识或类别无效。");
             Check(Filled(w.Title), "请填写作品名称。");
+            // Validate the saved classification, never a mutable online guess.
+            CinemaVisit.Validate(w.Kind,w.Form,w.Cinema,w.ReRelease);
             Check(Experience.ValidTime(w.Date), "体验时间可留空，或填写不超过100字的单行文字。");
             Check(OwnScore(w.Score), "我的评分范围是 0.0–10.0，最多一位小数。");
             Check(w.Ratings != null && w.Clips != null, "作品的来源列表不完整。");
@@ -251,7 +254,11 @@ namespace Journal
             if (w.Experiences != null)
             {
                 Check(w.Experiences.Count <= 10000, "单部作品记录过多。");
-                foreach (var entry in w.Experiences) Experience.Validate(entry);
+                foreach (var entry in w.Experiences)
+                {
+                    Experience.Validate(entry);
+                    CinemaVisit.Validate(w.Kind,w.Form,entry.Cinema,entry.ReRelease);
+                }
             }
             if (w.ChartOrigin != null)
                 Check(Filled(w.ChartOrigin.Label) && w.ChartOrigin.Label.Length <= 600 && Filled(w.ChartOrigin.Site) && Link(w.ChartOrigin.Url), "榜单出处无效。");

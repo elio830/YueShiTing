@@ -32,7 +32,7 @@ def package(name, version, expected):
 def compile_app(work):
     src = work / '源码'
     src.mkdir()
-    for pattern in ['*.cs','build*.ps1','app.manifest','Journal.ico','Logo.png','海岸-日.jpg','海岸-夜.jpg','Theme.xaml','PhoneUpload.html','人物署名.tsv','原站阅读器/Reader.cs']:
+    for pattern in ['*.cs','build*.ps1','app.manifest','Journal.ico','Logo.png','海岸-日.jpg','海岸-夜.jpg','Theme.xaml','PhoneUpload.html','人物署名.tsv','参考译名.tsv','书目版本.tsv','原站阅读器/Reader.cs']:
         for file in (ROOT / '源码').glob(pattern):
             target = src / file.relative_to(ROOT / '源码')
             target.parent.mkdir(exist_ok=True)
