@@ -78,8 +78,8 @@ namespace Journal
             {
                 Title = "年度影院总结 · 阅视听", Owner = owner, ShowInTaskbar = false, Background = B(Paper),
                 WindowStartupLocation = WindowStartupLocation.CenterOwner, MinWidth = 625, MinHeight = 395,
-                Width = Math.Min(980, SystemParameters.WorkArea.Width),
-                Height = Math.Min(825, SystemParameters.WorkArea.Height)
+                Width = Math.Min(1060, SystemParameters.WorkArea.Width),
+                Height = Math.Min(870, SystemParameters.WorkArea.Height)
             };
             var root = new DockPanel { Margin = new Thickness(21, 16, 15, 14) };
             window.Content = root;
@@ -112,19 +112,20 @@ namespace Journal
                 {
                     string message = "记录电影时点选“影院”，再点“今天”或填写观影日期，例如" + s.Year.ToString("0000") + "-01-15。";
                     if (dated.Length > 0) message = "切换年份可查看其他年份的影院片单。";
-                    page.Children.Add(Card(V(Icon("影视", GreenText, 34),
+                    page.Children.Add(Cover(s.Year,"影院","按实际观影日期","我的影院年报"));
+                    page.Children.Add(Gap(V(
                         Gap(Centered($"{s.Year}年还没有影院场次", 21, Ink, true), 0, 12),
-                        Gap(Centered(message, 14, Muted), 0, 8)), Soft, 28, null));
+                        Gap(Centered(message, 14, Muted), 0, 8)), 0, 24));
                 }
                 else
                 {
-                    page.Children.Add(CinemaHeader(s));
+                    page.Children.Add(Cover(s.Year,"影院","按实际观影日期","我的影院年报",
+                        (s.Rows.Length.ToString(),"场观影"),(s.FilmCount.ToString(),"部电影"),(s.ReReleaseCount.ToString(),"场重映")));
+                    page.Children.Add(Gap(Ends(T($"{s.Days}个观影日   ·   分布在{s.Months.Count(n=>n>0)}个月",13,Muted),
+                        T(s.Rated>0 ? $"{s.Rated}场已评分   ·   均分 {Number(s.Average)}" : "暂无个人评分",13,GreenText,true)),5,13,5));
                     var sheet = new CinemaSheet(s, Visit);
                     page.Children.Add(Gap(sheet.Calendar(), 0, 12));
-                    var columns = Columns("61*", "12", "39*");
-                    At(columns, sheet.List(), 0);
-                    At(columns, FavoriteFilms(s, Visit), 2);
-                    page.Children.Add(Gap(columns, 0, 12));
+                    page.Children.Add(Facing(sheet.List(),FavoriteFilms(s, Visit),59));
                 }
                 if (s.Undated.Length > 0)
                 {
@@ -159,26 +160,6 @@ namespace Journal
             return b;
         }
 
-        static Border CinemaHeader(CinemaYear s)
-        {
-            var stats = Columns("*", "*", "*");
-            void Metric(int i, string stat, string note)
-            {
-                At(stats, V(Centered(stat, 18, i == 1 ? Rust : GreenText, true),
-                    Gap(Centered(note, 12, Muted), 0, 4)), i);
-            }
-            Metric(0, $"{s.FilmCount}部电影", "同一部只计一次");
-            Metric(1, $"{s.ReReleaseCount}场重映", "已含在总场次中");
-            Metric(2, Number(s.Average), s.Rated > 0 ? $"均分 · {s.Rated}场已评分" : "暂无个人评分");
-            var hero = Columns("36*", "64*");
-            At(hero, V(H(Icon("影视", GreenText, 18), Gap(T($"{s.Year}年  ·  按观影日期", 13, GreenText, true), 8)),
-                Gap(HeadingText($"{s.Rows.Length}场观影", 29), 0, 5),
-                Gap(T($"{s.Days}个观影日  ·  分布在{s.Months.Count(n => n > 0)}个月", 13, Muted), 0, 3)), 0);
-            stats.VerticalAlignment = VerticalAlignment.Center;
-            At(hero, stats, 1);
-            return Card(hero, Soft, 17, null);
-        }
-
         static Button Movie(TrailEntry row, Action<TrailEntry> open, string label, string suffix, bool showTag)
         {
             string title = CinemaYear.Title(row);
@@ -189,9 +170,18 @@ namespace Journal
             if (Data.Filled(suffix)) name.Children.Add(Gap(T(suffix, 12, Muted), 0, 2));
             var grid = Columns("Auto", "*", "Auto", "Auto");
             At(grid, Gap(T(label, 13, GreenText, true), 0, 0, 10), 0);
-            At(grid, name, 1);
+            var jacket=Jacket(row.Work,showTag ? 49:83,showTag ? 35:59);
+            var details=Columns("Auto","*");
+            At(details,Gap(jacket,0,0,12),0);
+            name.VerticalAlignment=VerticalAlignment.Center;
+            At(details,name,1);
+            At(grid, details, 1);
             if (showTag && row.ReRelease)
-                At(grid, Gap(Card(T("重映", 11, Rust, true), "#F4EAD8", 4, null), 6, 0, 1), 2);
+            {
+                var badge=Card(T("重映",11,Rust,true),"#F4EAD8",4,null);
+                badge.VerticalAlignment=VerticalAlignment.Center;
+                At(grid, Gap(badge,6,0,1), 2);
+            }
             string score = row.Score.HasValue ? Data.ScoreText(row.Score) : "未评分";
             At(grid, Gap(T(score, row.Score.HasValue ? 15 : 12, row.Score.HasValue ? Rust : Muted, true), 9), 3);
             var b = Small($"查看《{title}》第{row.Ordinal + 1}次体验", () => open(row));
@@ -207,7 +197,7 @@ namespace Journal
         static Border FavoriteFilms(CinemaYear s, Action<TrailEntry> open)
         {
             bool rated = s.Best.Length > 0;
-            var list = V(T(rated ? "影院评分榜" : "最早看的电影", 17, Ink, true),
+            var list = V(HeadingText(rated ? "影院评分榜" : "最早看的电影",19),
                 Gap(T(rated ? "每部取年内最近一次影院评分" : "从年初开始，按观影日期排列", 12, Muted), 0, 4, 0, 8));
             var picks = rated ? s.Best : s.Rows.Reverse().GroupBy(x => x.Work.Id).Select(g => g.First()).Take(3).ToArray();
             for (int i = 0; i < picks.Length; i++)
@@ -218,7 +208,7 @@ namespace Journal
             }
             if (s.RepeatFilms > 0)
                 list.Children.Add(Gap(T($"这一年，有{s.RepeatFilms}部电影在影院看了不止一场。", 12, GreenText), 0, 9));
-            return Card(list);
+            return Leaf(list);
         }
 
         // Only materialize the visible titles. A large journal still creates
@@ -231,7 +221,7 @@ namespace Journal
             readonly StackPanel list = V();
             readonly Button[] monthButtons = new Button[12];
             readonly StackPanel paging = H();
-            readonly TextBlock heading = T("", 17, Ink, true);
+            readonly TextBlock heading = HeadingText("", 19);
             readonly TextBlock position = T("", 12, Muted);
             readonly Button previous, next, reset, reruns;
             const int PageSize = 6;
@@ -283,8 +273,8 @@ namespace Journal
                     b.ToolTip = $"{number}月{count}场，其中重映{repeats}场";
                     bars.Children.Add(b);
                 }
-                var label = H(T("每月场次", 16, Ink, true), Gap(T("点击月份筛选片单", 12, Muted), 11));
-                return Card(V(Ends(label, H(T("● 其他场次", 12, GreenText), Gap(T("● 重映", 12, Rust), 12))), Gap(bars, 0, 6)), padding:13);
+                var label = H(HeadingText("每月场次", 19), Gap(T("点击月份筛选片单", 12, Muted), 11));
+                return Leaf(V(Ends(label, H(T("● 其他场次", 12, GreenText), Gap(T("● 重映", 12, Rust), 12))), Gap(bars, 0, 6)));
             }
 
             internal Border List()
@@ -294,7 +284,7 @@ namespace Journal
                 else layout.Children.Add(Gap(Ends(heading, H(reset, Gap(reruns, 6))), 0, 0, 0, 7));
                 layout.Children.Add(list);
                 Draw();
-                return Card(layout);
+                return Leaf(layout);
             }
 
             void Draw()

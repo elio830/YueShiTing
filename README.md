@@ -74,12 +74,18 @@
 
 ![审美画像按作品年代和创作者统计，作品和人物均为虚构示例](images/portrait.png)
 
-年度报告可以另存为离线HTML。挑一种海报样式，预览并保存PNG。默认只有统计数字，想分享作品名或创作者时再选相应的榜单。下图均来自虚构记录。
+### 把这一年装进一张海报
+
+在“我的足迹 → 年度报告”翻阅书影音总览，或单独看书籍、影视和音乐。点开作品封面可以看大图，也可以把年报保存为离线HTML。下图使用虚构记录。
+
+![年度书影音报告，展示月份分布和作品封面](images/year-overview.png)
+
+点“制作海报”预览并保存PNG。默认只显示统计数字，选“封面墙”可以带上最多6部作品。去“年度影院”另做一张日场或夜场海报，留住这一年在大银幕上看过的电影。
 
 <p align="center">
-  <img src="images/year-morning.png" alt="晨光海报，按平台展示评分差异" width="31%">
-  <img src="images/year-night.png" alt="夜航海报，含偏爱创作者" width="31%">
-  <img src="images/year-vinyl.png" alt="唱片海报，含各类最高分作品" width="31%">
+  <img src="images/year-morning.png" alt="年度作品封面墙" width="31%">
+  <img src="images/year-night.png" alt="年度影院夜场封面墙" width="31%">
+  <img src="images/year-vinyl.png" alt="唱片风格年报海报" width="31%">
 </p>
 
 ## 构成我的九部

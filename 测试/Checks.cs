@@ -1083,6 +1083,30 @@ namespace Journal {
                 Require(pic.PixelWidth==1680 && pic.PixelHeight==2240 && pic.IsFrozen,
                     "离线生成年度海报 "+(vinyl?"唱片":"晨光"));
             }
+            var book = new Work { Title="带封面",Kind="书籍",Date="2026-02-15",RecordedOn="2026-02-20",
+                Score=null,External=new Snapshot{Item=new MatchItem{Key="/test/book",Kind="书籍",Name="带封面"}},
+                Experiences=new List<Experience>{new Experience{Date="2026-01-12",RecordedOn="2026-01-14",Score=8.5m}} };
+            using(var stream=new MemoryStream())
+            {
+                var cover=BitmapSource.Create(60,90,96,96,PixelFormats.Bgra32,null,
+                    Enumerable.Repeat((byte)220,60*90*4).ToArray(),240);
+                NineWorks.WritePng(stream,cover);
+                book.External.Thumbnail=stream.ToArray();
+            }
+            var all=TrailEntry.Read(new[]{book,new Work{Title="未评",Kind="书籍",Date="2026-05-01"},
+                new Work{Title="跨年",Kind="书籍",Date="2025-12-15",Score=10m},
+                new Work{Title="其他",Kind="影视",Date="2026-05-02",Score=10m}});
+            var scope=new TrailSummary(all,true,2026,"书籍");
+            var wall=YearReview.Gallery(scope);
+            Require(wall.Length==2 && wall[0].Work==book && wall[0].Score==8.5m && wall[1].Score==null &&
+                scope.HighWorks==0 && !YearPoster.Choices(scope).Any(c=>c.Creators),
+                "封面墙按年份、种类和最后有效评分取作品，未评分排后且8.5分不计高分");
+            Require(ReportDocument.Html(scope,true,null,true).Contains("data:image/png;base64,") &&
+                !ReportDocument.Html(scope,true).Contains("data:image") && !ReportDocument.Html(scope,false,null,true).Contains("<img") &&
+                !ReportDocument.Html(scope,false,null,true).Contains("带封面"),"仅在具名且选择封面时内嵌图片");
+            book.External.Thumbnail=new byte[]{1,2,3};
+            Require(!ReportDocument.Html(scope,true,null,true).Contains("<img") &&
+                YearPoster.Picture(scope,true,YearPoster.Gallery,false).IsFrozen,"坏图回退后年报和海报仍可用");
             var cal=new FootprintCalendar(x.Timeline.Single(),_=>{},_=>{});
             cal.Measure(new Size(770,140)); cal.Arrange(new Rect(0,0,770,140));
             Require(cal.IndexAt(new Point(21,17))==0&&cal.IndexAt(new Point(21,5))==-1&&

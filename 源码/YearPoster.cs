@@ -51,6 +51,8 @@ namespace Journal
                 counts:sites.Select(c => (c.Higher, c.Tied, c.Lower)).ToArray());
         }
 
+        internal static readonly Listing Gallery = new Listing("封面墙","年度作品",
+            Array.Empty<(string Rank,string Name,string Caption)>());
         internal static Listing[] Choices(TrailSummary s)
         {
             var choices = new System.Collections.Generic.List<Listing>();
@@ -66,11 +68,41 @@ namespace Journal
             return choices.ToArray();
         }
 
+        internal static void PrintImage(DrawingContext dc,Work work,Rect field)
+        {
+            // Only called for explicit cover or named-work layouts, never for stats or creator lists.
+            var photo=YearReview.Art(work,540) ?? CardArtwork.MissingCover(work.Kind);
+            double scale=Math.Min(field.Width/photo.Width,field.Height/photo.Height);
+            double w=photo.Width*scale, h=photo.Height*scale;
+            var r=new Rect(field.X+(field.Width-w)/2,field.Y+(field.Height-h)/2,w,h);
+            dc.DrawRectangle(UI.B("#18142727"),null,new Rect(r.X+3,r.Y+5,r.Width,r.Height));
+            dc.DrawImage(photo,r);
+        }
+
+        static void Banner(DrawingContext dc,TrailSummary s,bool dark,bool vinyl)
+        {
+            var print=YearPrint.For(s.Kind,dark);
+            dc.DrawRectangle(UI.B(print.Paper),null,new Rect(0,0,840,250));
+            dc.DrawRectangle(print.Art,null,new Rect(230,0,610,250));
+            void Label(string label,double x,double y,double size,string color,bool title)
+            {
+                var face=new Typeface(title?new FontFamily("Cambria, Source Han Serif SC Heavy, STZhongsong, SimSun, Microsoft YaHei UI"):
+                    new FontFamily("Segoe UI, Microsoft YaHei UI"),FontStyles.Normal,FontWeights.Bold,FontStretches.Normal);
+                dc.DrawText(new FormattedText(label,CultureInfo.GetCultureInfo("zh-CN"),FlowDirection.LeftToRight,
+                    face,size,UI.B(color),2),new Point(x,y));
+            }
+            dc.DrawRectangle(UI.B(print.Accent),null,new Rect(52,51,26,3));
+            Label(vinyl?"阅视听    /    年度唱片":"阅视听    /    年度手记",92,38,18,print.Accent,false);
+            Label(s.Year.ToString("0000",CultureInfo.InvariantCulture),49,59,81,print.Ink,true);
+            Label(YearReview.Title(s),52,167,33,print.Ink,true);
+        }
+
         internal static BitmapSource Picture(TrailSummary s, bool dark, bool showTitles, bool vinyl = false) =>
             Picture(s, dark, showTitles && s.Highlights.Length > 0 ? TopScores(s) : null, vinyl);
 
         internal static BitmapSource Picture(TrailSummary s, bool dark, Listing listing, bool vinyl)
         {
+            if (vinyl) dark = false;
             var year = s.Timeline.Single();
             const int width = 840, height = 1120;
             const double margin = 52, inner = width - 2 * margin;
@@ -84,6 +116,9 @@ namespace Journal
             var sea = Paint(dark ? "#89B2D8" : "#577C9A");
             var media = new[] { coast, sun, sea };
             var visual = new DrawingVisual();
+            RenderOptions.SetBitmapScalingMode(visual, BitmapScalingMode.HighQuality);
+            var covers = listing?.Heading=="各类最高分" ? s.HighlightsByKind :
+                listing?.Heading=="个人评分榜" ? s.Highlights : null;
             using (var dc = visual.RenderOpen())
             {
                 void Words(string text, double x, double y, double size, Brush color, double space,
@@ -202,7 +237,8 @@ namespace Journal
                             var row = listing.Rows[i];
                             var y = 898 + 43 * i;
                             Words(row.Rank, margin, y, 17, teal, 57, true, true);
-                            Words(Caption(row.Name), 116, y - 2, 20, black, 538, true);
+                            if(covers!=null) PrintImage(dc,covers[i].Work,new Rect(116,y-5,33,36));
+                            Words(Caption(row.Name),covers==null?116:162,y-2,20,black,covers==null?538:491,true);
                             Words(row.Caption, 664, y - 2, 21, coral, 124, true, true, TextAlignment.Right);
                         }
                     }
@@ -226,20 +262,46 @@ namespace Journal
                     Words("每月体验次数   /   按" + s.Basis, margin, 1057, 17, teal, 405, true);
                     Words(s.MonthCount + " 次有明确月份", 469, 1057, 17, teal, 319, true, false, TextAlignment.Right);
                 }
-                if (vinyl) Vinyl();
+                void Wall()
+                {
+                    var entries=YearReview.Gallery(s);
+                    int rows=entries.Length>3 ? 2:1;
+                    var color=vinyl?Paint("#BA492C"):sun;
+                    dc.DrawRectangle(vinyl?Paint("#F3E7CA"):paper,null,new Rect(0,0,width,height));
+                    Banner(dc,s,dark,vinyl);
+                    if(vinyl)
+                    {
+                        var center=new Point(720,288);
+                        dc.DrawEllipse(Paint("#132E2D"),null,center,68,68);
+                        for(int j=29;j<68;j+=6) dc.DrawEllipse(null,new Pen(Paint("#516F66"),1),center,j,j);
+                        dc.DrawEllipse(color,null,center,24,24);
+                        dc.DrawEllipse(paper,null,center,5,5);
+                    }
+                    Words("年度作品",margin,291,32,ink,219,true,true);
+                    Words(s.WorkCount+" 部作品    /    "+s.Entries.Length+" 次体验    /    均分 "+YearReview.Number(s.Average),
+                        240,303,18,muted,vinyl?400:548,false,false,vinyl?TextAlignment.Left:TextAlignment.Right);
+                    Rule(361);
+                    for(int i=0;i<entries.Length;i++)
+                    {
+                        var e=entries[i];
+                        int col=i%3, n=Math.Min(3,entries.Length-3*(i/3));
+                        double cell=inner/n, x=margin+col*cell, y=rows==1?422:390+(i/3)*317;
+                        double h=rows==1?388:206;
+                        PrintImage(dc,e.Work,new Rect(x+16,y,cell-32,h));
+                        Words(Caption(e.Work.Title),x+8,y+h+16,21,ink,cell-16,true,false,TextAlignment.Center);
+                        string label=e.Kind+"    /    "+(e.Score.HasValue?Data.ScoreText(e.Score)+" 分":"未评分");
+                        Words(label,x+8,y+h+54,17,color,cell-16,true,false,TextAlignment.Center);
+                    }
+                    Rule(1030);
+                    Words("阅视听    /    我的足迹",margin,1055,18,coast,265,true);
+                    Words("按"+s.Basis+"   ·   每部取年内最后一次评分",327,1055,17,muted,461,false,false,TextAlignment.Right);
+                }
+                if(listing==Gallery) Wall();
+                else if (vinyl) Vinyl();
                 else
                 {
                     dc.DrawRectangle(paper, null, new Rect(0, 0, width, height));
-                    var banner = (dark ? UI.NightArt : UI.LibraryArt).Value;
-                    RenderOptions.SetBitmapScalingMode(visual, BitmapScalingMode.HighQuality);
-                    dc.DrawRectangle(banner, null, new Rect(0, 0, width, 280));
-                    var tint = ((SolidColorBrush)paper).Color;
-                    var fade = new LinearGradientBrush(Color.FromArgb(0, tint.R, tint.G, tint.B), tint, new Point(0, 0), new Point(0, 1));
-                    dc.DrawRectangle(fade, null, new Rect(0, 218, width, 63));
-                    dc.DrawRectangle(sun, null, new Rect(margin, 50, 26, 3));
-                    Words("阅视听    /    年度手记", margin + 39, 38, 17, ink, 255, true);
-                    Words(s.Year.ToString("0000", CultureInfo.InvariantCulture), margin - 3, 61, 84, ink, 270, true, true);
-                    Words(YearReview.Title(s), margin, 182, 30, ink, 293, true, true);
+                    Banner(dc,s,dark,false);
 
                     void Metric(int index, string number, string caption, Brush brush)
                     {
@@ -307,7 +369,8 @@ namespace Journal
                             var row = listing.Rows[i];
                             int y = 856 + 58 * i;
                             Words(row.Rank, margin, y, 18, sun, 54, true, true);
-                            Words(Caption(row.Name), margin + 64, y - 4, 22, ink, 545, true);
+                            if(covers!=null) PrintImage(dc,covers[i].Work,new Rect(margin+65,y-15,42,48));
+                            Words(Caption(row.Name),margin+(covers==null?64:123),y-4,22,ink,covers==null?545:486,true);
                             Words(row.Caption, 670, y - 6, 24, coast, 118, true, true, TextAlignment.Right);
                         }
                     }

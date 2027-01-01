@@ -3,14 +3,11 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 using static Journal.UI;
 
@@ -114,83 +111,49 @@ namespace Journal
             {
                 Title = "年度报告 · 阅视听", Owner = owner, ShowInTaskbar = false, Background = B(Paper),
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
-                Width = Math.Min(1040, SystemParameters.WorkArea.Width),
+                Width = Math.Min(1060, SystemParameters.WorkArea.Width),
                 Height = Math.Min(870, SystemParameters.WorkArea.Height),
                 MinWidth = 670, MinHeight = 420
             };
-            var root = new DockPanel { Margin = new Thickness(19) };
+            var root = new DockPanel { Margin = new Thickness(20,14,12,12) };
             window.Content = root;
-            var heading = HeadingText("年度报告", 24);
+            var heading = HeadingText("年度报告", 23);
             var year = Name(Combo(years.Select(y => y + "年").ToArray(), chosen + "年"), "报告年份");
-            year.MinWidth = 95;
+            year.MinWidth = 96;
             year.MaxDropDownHeight = 290;
             var kind = Name(Combo(new[] { "全部类别" }.Concat(Data.Kinds).ToArray(), current.Kind ?? "全部类别"), "报告类别");
-            kind.MinWidth = 104;
+            kind.MinWidth = 107;
             var close = Small("关闭报告", () => window.Close());
             var export = Small("导出年报…", null);
             export.ToolTip = "保存可以离线打开的HTML年报";
-            export.IsEnabled = false;
-            var cinema = Small("影院年报", () =>
+            var poster = Btn("制作海报",null,true);
+            poster.ToolTip="预览、复制或保存年度海报";
+            void OpenTheater()
             {
                 if (year.SelectedIndex < 0) return;
                 var selected = ShowCinema(window, entries, years[year.SelectedIndex]);
                 if (selected == null) return;
                 window.Close();
                 OpenVisit(owner, selected, open);
-            });
+            }
+            var cinema=Small("影院年报", OpenTheater);
             cinema.ToolTip = "按实际观影日期回看这一年的影院片单和重映场次";
-            var actions = H(year, Gap(kind, 7), Gap(cinema, 9), Gap(export, 7), Gap(close, 7));
-            Desk.DockTop(root, Gap(Ends(heading, actions), 0, 0, 0, 13));
-            var body = Columns("42*", "16", "58*");
+            var toolbar = Ends(H(heading,Gap(year,15),Gap(kind,8)),
+                H(cinema, Gap(export,7),Gap(poster,7),Gap(close,7)));
+            toolbar.SizeChanged += (o,e) => heading.Visibility = e.NewSize.Width<695 ? Visibility.Collapsed : Visibility.Visible;
+            Desk.DockTop(root, Gap(toolbar,0,0,9,14));
             var detail = V();
-            var report = Scroll(Gap(detail, 0, 0, 6));
-            At(body, report, 0);
-            var preview = Name(new Image { Stretch = Stretch.Uniform }, "年度分享海报");
-            RenderOptions.SetBitmapScalingMode(preview, BitmapScalingMode.HighQuality);
-            var canvas = Card(preview, Rail, 12, null);
-            At(body, canvas, 2);
-            var mode = Name(Combo(new[] { "晨光", "夜航", "唱片" }, Night ? "夜航" : "晨光"), "海报配色");
-            mode.MinWidth = 92;
-            const string anonymous = "仅统计";
-            var show = Name(Combo(new[] { anonymous }), "海报内容");
-            show.MinWidth = 136;
-            show.ToolTip = "默认只展示统计信息。可选择个人评分榜、各类最高分、偏爱创作者或我与大众评分。";
-            YearPoster.Listing[] choices = Array.Empty<YearPoster.Listing>();
-            var enlarge = Small("放大预览", null);
-            var copy = Small("复制海报", null);
-            var save = Btn("保存海报", null, true);
-            var status = T("", 12, Muted);
-            var options = Gap(Desk.Wrap(mode, show, enlarge, copy, save), 0, 10);
-            var footer = V(options, Gap(status, 0, 5));
-            DockPanel.SetDock(footer, Dock.Bottom);
-            root.Children.Add(footer);
-            root.Children.Add(body);
+            var report = Scroll(Gap(detail,0,0,8));
+            detail.MaxWidth=1160;
+            var status = T("",13,Muted);
+            var notice = Gap(status,0,8,0,0);
+            DockPanel.SetDock(notice,Dock.Bottom);
+            root.Children.Add(notice);
+            root.Children.Add(report);
             TrailSummary view = null;
             CinemaYear cinemaView = null;
-            BitmapSource image = null;
             CancellationTokenSource job = null;
-            bool closed = false, expanded = false;
-
-            void Render()
-            {
-                image = null;
-                preview.Source = null;
-                save.IsEnabled = copy.IsEnabled = false;
-                if (view == null || view.Entries.Length == 0) return;
-                try
-                {
-                    var selected = show.IsEnabled ? choices.FirstOrDefault(item => item.Heading == Val(show)) : null;
-                    image = YearPoster.Picture(view, mode.SelectedIndex == 1, selected, mode.SelectedIndex == 2);
-                    preview.Source = image;
-                    copy.IsEnabled = save.IsEnabled = true;
-                    status.Foreground = B(selected == null || selected.Compares ? Muted : Rust);
-                    status.Text = selected == null ? "海报只含统计信息，不含作品名、署名、手记或照片。" :
-                        selected.Compares ? "按可比作品数显示最多3个平台，平均分差为我减平台（10分制），不含作品名或署名。" :
-                        (selected.Creators ? "海报含创作者姓名和高分作品数" : "海报含作品名和个人评分") + "，请在分享前确认。";
-                }
-                catch (Exception ex) { status.Text = "生成海报失败，" + ex.Message; }
-            }
-
+            bool closed = false;
             async void Refresh()
             {
                 if (closed || year.SelectedIndex < 0 || kind.SelectedIndex < 0) return;
@@ -202,79 +165,57 @@ namespace Journal
                     string k = kind.SelectedIndex == 0 ? null : Val(kind);
                     view = null;
                     cinemaView = null;
-                    export.IsEnabled = show.IsEnabled = false;
-                    choices = Array.Empty<YearPoster.Listing>();
-                    show.ItemsSource = new[] { anonymous };
-                    show.SelectedIndex = 0;
-                    Render();
+                    export.IsEnabled = poster.IsEnabled = false;
+                    status.Visibility=Visibility.Visible;
                     status.Text = "正在整理年度报告…";
                     detail.Children.Clear();
                     var token = pending.Token;
                     var data = current.Year == y && current.Kind == k ? current :
                         await Task.Run(() => new TrailSummary(entries, current.ByExperience, y, k, token, current.JoinCredits), token);
                     if (closed || job != pending || pending.IsCancellationRequested) return;
-                    if (k == null || k == "影视")
-                        cinemaView = new CinemaYear(entries, y);
+                    report.ScrollToTop();
+                    status.Text="";
+                    status.Visibility=Visibility.Collapsed;
                     if (data.Entries.Length == 0)
                     {
-                        status.Text = "这个年份和类别没有记录。请切换年份或类别。";
-                        detail.Children.Add(Gap(HeadingText("这一页还空着", 21), 0, 20));
+                        detail.Children.Add(Cover(y,k,"按"+data.Basis,Title(data)));
+                        detail.Children.Add(Gap(Centered("这一年还没有"+(k??"作品")+"记录",20,Ink,true),0,34));
+                        detail.Children.Add(Gap(Centered("换个年份或类别，回看其他作品。",14,Muted),0,8));
                         return;
                     }
-                    choices = YearPoster.Choices(data);
-                    show.ItemsSource = new[] { anonymous }.Concat(choices.Select(c => c.Heading)).ToArray();
-                    show.SelectedIndex = 0;
+                    if (k == null || k == "影视") cinemaView = new CinemaYear(entries,y);
+                    Compose(detail,data,cinemaView,OpenTheater);
                     view = data;
-                    export.IsEnabled = true;
-                    detail.Children.Add(Gap(T($"{y}  /  {k ?? "书影音"}  ·  按{view.Basis}", 13, GreenText, true), 0, 3, 0, 9));
-                    foreach (var chapter in Chapters(view, true, cinemaView))
-                    {
-                        var p = T(chapter.Value, 14, Ink);
-                        p.LineHeight = 24;
-                        detail.Children.Add(Gap(Card(V(T(chapter.Key, 16, GreenText, true), Gap(p, 0, 6)), padding:13), 0, 0, 0, 9));
-                    }
-                    report.ScrollToTop();
-                    show.IsEnabled = choices.Length > 0;
-                    Render();
+                    export.IsEnabled = poster.IsEnabled = true;
                 }
                 catch (OperationCanceledException) when (pending.IsCancellationRequested) { }
-                catch (Exception ex) { status.Text = "暂时无法显示报告，" + ex.Message; }
+                catch (Exception ex) { status.Visibility=Visibility.Visible; status.Text = "暂时无法显示报告，" + ex.Message; }
                 finally
                 {
                     if (job == pending) job = null;
                     pending.Dispose();
                 }
             }
-
-            void Zoom()
+            window.PreviewKeyDown += (o,e) =>
             {
-                expanded = !expanded;
-                body.ColumnDefinitions[0].Width = expanded ? new GridLength(0) : new GridLength(42, GridUnitType.Star);
-                body.ColumnDefinitions[1].Width = new GridLength(expanded ? 0 : 16);
-                report.Visibility = expanded ? Visibility.Collapsed : Visibility.Visible;
-                window.WindowState = expanded ? WindowState.Maximized : WindowState.Normal;
-                enlarge.Content = expanded ? "返回报告" : "放大预览";
-                Name(enlarge, (string)enlarge.Content);
-            }
-            enlarge.Click += (o, e) => Zoom();
-            window.PreviewKeyDown += (o, e) =>
-            {
-                if (e.Key != Key.Escape || year.IsDropDownOpen || kind.IsDropDownOpen ||
-                    show.IsDropDownOpen || mode.IsDropDownOpen) return;
+                if (e.Key != Key.Escape || year.IsDropDownOpen || kind.IsDropDownOpen) return;
                 e.Handled = true;
-                if (expanded) Zoom(); else window.Close();
+                window.Close();
             };
             year.SelectionChanged += (o, e) => Refresh();
             kind.SelectionChanged += (o, e) => Refresh();
-            show.SelectionChanged += (o, e) => { if (view != null) Render(); };
-            mode.SelectionChanged += (o, e) => Render();
+            poster.Click += (o,e) =>
+            {
+                if (view!=null)
+                    try { AnnualPoster.Open(window,view); } catch (Exception ex) { Warn(window,ex); }
+            };
             export.Click += (o, e) =>
             {
                 if (view == null) return;
                 var snapshot = view;
                 var visits = cinemaView;
                 var menu = new ContextMenu { PlacementTarget = export, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
-                void Choice(string label, bool names)
+                void Choice(string label, bool names, bool covers=false)
                 {
                     var option = new MenuItem { Header = label };
                     option.Click += (sender, args) =>
@@ -283,40 +224,23 @@ namespace Journal
                         try
                         {
                             var dialog = new SaveFileDialog { Filter = "HTML 年度报告 (*.html)|*.html", DefaultExt = ".html",
-                                AddExtension = true, FileName = snapshot.Year + "年 · " + Title(snapshot) + (names ? "（含名称）" : "（仅统计）") + ".html" };
+                                AddExtension = true, FileName = snapshot.Year + "年 · " + Title(snapshot) + (covers ? "（含封面）" : names ? "（含名称）" : "（仅统计）") + ".html" };
                             if (dialog.ShowDialog(window) != true) return;
-                            ReportDocument.Save(snapshot, names, dialog.FileName, visits);
-                            status.Text = "已导出" + (names ? "含作品和创作者名称的年报" : "仅含汇总数据的年报") + "，可离线打开。";
+                            ReportDocument.Save(snapshot, names, dialog.FileName, visits, covers);
+                            status.Visibility=Visibility.Visible;
+                            status.Text = "已导出" + (covers ? "含名称和可用封面的年报" : names ? "含作品和创作者名称的年报" : "仅含汇总数据的年报") + "，可离线打开。";
                         }
-                        catch (Exception ex) { status.Text = "导出失败，" + ex.Message; }
+                        catch (Exception ex) { status.Visibility=Visibility.Visible; status.Text = "导出失败，" + ex.Message; }
                     };
                     menu.Items.Add(option);
                 }
                 Choice("仅导出统计 · 不含作品名和署名", false);
                 Choice("导出含作品名、个人评分和创作者的年报", true);
+                if (snapshot.Highlights.Any(e=>e.Work.External?.Thumbnail?.Length>0))
+                    Choice("导出含名称、评分和本地封面的年报", true, true);
                 menu.IsOpen = true;
             };
-            copy.Click += (o, e) =>
-            {
-                if (image == null) return;
-                try { Clipboard.SetImage(image); status.Text = "海报已复制。"; }
-                catch (Exception ex) { status.Text = "复制失败，可改用保存海报。" + ex.Message; }
-            };
-            save.Click += (o, e) =>
-            {
-                if (image == null || view == null) return;
-                var snapshot = image;
-                try
-                {
-                    var dialog = new SaveFileDialog { Filter = "PNG 图片 (*.png)|*.png", DefaultExt = ".png",
-                        AddExtension = true, FileName = view.Year + "年 · " + Title(view) + ".png" };
-                    if (dialog.ShowDialog(window) != true) return;
-                    Data.AtomicExport(dialog.FileName, file => NineWorks.WritePng(file, snapshot), ".png");
-                    status.Text = "已保存 " + Path.GetFileName(dialog.FileName);
-                }
-                catch (Exception ex) { status.Text = "保存失败，" + ex.Message; }
-            };
-            window.Closed += (o, e) => { closed = true; job?.Cancel(); preview.Source = image = null; };
+            window.Closed += (o, e) => { closed = true; job?.Cancel(); detail.Children.Clear(); };
             window.Loaded += (o, e) => Refresh();
             window.ShowDialog();
         }
